@@ -137,8 +137,10 @@ func _process(_dt:float) -> bool:
 			capture("sky_hit")
 		299:
 			tap(KEY_CTRL)
-		316:
-			check(p[1].hp<100,"downward slam reaches ground")
+		306:
+			check(p[2].dive_windup>0 and p[1].hp==100,"slam warns before dealing damage")
+		330:
+			check(p[1].hp<100 and p[2].dive_recovery>0,"downward slam reaches ground and enters recovery")
 			capture("dive")
 		337:
 			start(2,{2:Vector2(-0.30,1.86),1:Vector2(0.88,-0.52)})
