@@ -1,10 +1,12 @@
 # 疯狂 emoji 乱斗 · 海岛战场
 
-[直接在线玩](https://62.234.188.16/emoji-rumble/) · [下载 Windows 64 位版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/EmojiRumble-Windows.zip) · [下载单文件 HTML](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/EmojiRumble.html) · [玩法与按键](发行版/怎么玩.txt)
+[直接在线玩](https://62.234.188.16/emoji-rumble/) · [下载 Windows 64 位版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/EmojiRumble-Windows.zip) · [下载单文件 HTML](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/EmojiRumble.html) · [玩法与按键](发行版/怎么玩.txt)
 
 用 Godot 4.5.1 制作的第三人称六人乱斗。电脑上可用 Chrome 或 Edge 直接在线玩。点击头像或按 A、D 选人，按回车开始和电脑对战。
 
-下载 [v1.4.0 发行版](https://github.com/QiYe0426/EmojiRumble/releases/tag/v1.4.0) 后，Windows 用户解压并双击 `疯狂 emoji 乱斗.exe`，浏览器用户双击 `EmojiRumble.html`。两种版本都能离线打电脑。
+下载 [v1.4.1 发行版](https://github.com/QiYe0426/EmojiRumble/releases/tag/v1.4.1) 后，Windows 用户解压并双击 `疯狂 emoji 乱斗.exe`，浏览器用户双击 `EmojiRumble.html`。两种版本都能离线打电脑。
+
+[命中顿帧与无敌闪烁演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/hitstop-invulnerability.mp4) 展示了命中时的短暂停顿和无敌提示。技能起手时受到攻击，角色会闪烁，同时保留金色霸体描边。
 
 **联机前请全员更新到协议 v6。** 新版 Windows 和网页可通过 6 位房间号互通。网页中按 Esc 释放鼠标，点菜单中的黄色按钮恢复视角控制。网页访客在房主开局后也需要点一次继续。
 
