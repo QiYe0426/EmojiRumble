@@ -1,6 +1,6 @@
 # 疯狂 emoji 乱斗 · 海岛战场
 
-[直接在线玩](https://62.234.188.16/emoji-rumble/) · [下载 Windows 64 位版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/EmojiRumble-Windows.zip) · [下载单文件 HTML](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/EmojiRumble.html) · [玩法与按键](发行版/怎么玩.txt)
+[直接在线玩](https://62.234.188.16/emoji-rumble/) · [下载 Windows 64 位版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/EmojiRumble-Windows.zip) · [下载单文件 HTML](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/EmojiRumble.html) · [玩法与按键](发行版/怎么玩.txt)
 
 用 Godot 4.5.1 制作的第三人称六人乱斗。Windows 版解压后双击 `疯狂 emoji 乱斗.exe`，网页版请在电脑上用 Chrome 或 Edge 打开。点击头像或按 A、D 选人，按回车开始和电脑对战。单文件 HTML 下载后可双击打开，离线也能打电脑。
 
@@ -8,11 +8,11 @@
 
 ![新版海岛俯瞰](发行版/新版海岛俯瞰.png)
 
-[六人特效同步对比](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/effects-comparison.mp4) 左边是上一版，右边是本版，按相同的输入和机位录制。对比视频为半速，[六人招式实机](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/six-fighters.mp4) 为原速。
+[六人特效同步对比](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/effects-comparison.mp4) 左边是上一版，右边是本版，按相同的输入和机位录制。对比视频为半速，[六人招式实机](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/six-fighters.mp4) 为原速。
 
-第一次玩可以先看 [实机演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/gameplay.mp4)。[小恶魔的魔影裂隙](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/shadow-rift.mp4) 先以原速播放，再用四分之一速回放横向吸扯，能看清内外圈的区别。[出拳与技能慢放](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/punch-skills.mp4) 展示出拳时机和技能范围。[冰块与空战演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/ice-air-combat.mp4) 展示推冰、举投、毒圈、空中交手和击飞。
+第一次玩可以先看 [实机演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/gameplay.mp4)。[小恶魔的魔影裂隙](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/shadow-rift.mp4) 先以原速播放，再用四分之一速回放横向吸扯，能看清内外圈的区别。[出拳与技能慢放](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/punch-skills.mp4) 展示出拳时机和技能范围。[冰块与空战演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/ice-air-combat.mp4) 展示推冰、举投、毒圈、空中交手和击飞。
 
-[吸力和连拳近景](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/pull-combo.mp4) 可对照原速和慢放观察形变与蓄力释放。[全场播报演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/announcer.mp4) 从对手视角展示得分、赛点和胜利。
+[吸力和连拳近景](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/pull-combo.mp4) 可对照原速和慢放观察形变与蓄力释放。[全场播报演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/announcer.mp4) 从对手视角展示得分、赛点和胜利。
 
 ## 开始对战
 
@@ -33,7 +33,7 @@
 
 ## 看动作，选时机
 
-[六人招式实机](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/six-fighters.mp4) 每人三秒，先看快拳，再看 R 技能。演示在游戏里固定开局站位，使用侧面跟拍，实际操作仍是第三人称。[蓄力冲拳慢放](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/charged-punch.mp4) 和 [命中与击飞慢放](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.3.0/knockback.mp4) 可以看清蓄力冲拳、空中攻击、落地和击飞。
+[六人招式实机](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/six-fighters.mp4) 每人三秒，先看快拳，再看 R 技能。演示在游戏里固定开局站位，使用侧面跟拍，实际操作仍是第三人称。[蓄力冲拳慢放](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/charged-punch.mp4) 和 [命中与击飞慢放](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/knockback.mp4) 可以看清蓄力冲拳、空中攻击、落地和击飞。
 
 | 角色 | 第一拳 | R 技能的发力动作 |
 | --- | --- | --- |
