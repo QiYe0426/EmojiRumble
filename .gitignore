@@ -1,0 +1,18 @@
+.godot/
+server/node_modules/
+*.tmp
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+export_credentials.cfg
+
+# 保留玩法说明、构建所需的许可和截图，导出文件和演示视频放在 GitHub Releases。
+/发行版/*
+!/发行版/.gdignore
+!/发行版/*.txt
+!/发行版/*.png
+/server/OPERATIONS.local.md

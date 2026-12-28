@@ -1,0 +1,777 @@
+extends Node
+## LAN (ENet) and Internet (WSS) share the same host simulation and snapshots.
+## Peer IDs own seats. Each seat chooses its fighter independently of the others.
+const Game = preload("res://match.gd")
+const Online = preload("res://online.gd")
+const PORT := 28426
+const SINGLE := 0
+const HOST := 1
+const GUEST := 2
+const STATE_VERSION := 6
+const HEADER_BYTES := 12
+const PLAYER_BYTES := 120
+const DROP_BYTES := 16
+const BOMB_BYTES := 32
+const CLOUD_BYTES := 20
+const MAX_PULL_SECONDS := 0.20
+const ACTIONS := (Game.JUMP | Game.DASH | Game.DOWN | Game.UP | Game.USE | Game.PICK |
+	Game.SKILL | Game.GUARD_DOWN | Game.GUARD_UP | Game.THROW_BTN | Game.DIVE | Game.CANCEL)
+const FACING_CUES := [Game.SWING, Game.SPECIAL, Game.GUARD_START, Game.BLOCK, Game.PARRY,
+	Game.THROW, Game.SLAM, Game.REFLECT, Game.LUNGE, Game.WINDUP, Game.PIERCE,
+	Game.ICE_GRAB, Game.ICE_THROW, Game.ICE_FORM]
+var mode := SINGLE
+var joined := false
+var seats := {}
+var preferred := 0
+var nickname := ""
+var skins := PackedByteArray([0,1,2,3,4,5])
+var names := PackedStringArray(["","","","","",""])
+var _human_mask := 0
+var game: Game
+var last_seen := {}
+var updates := 0
+var waiting := 0.0
+var round_id := 0
+var _action_sequence := 0
+var _accepted_actions := {}
+var _relay: Online
+var online := false
+var connecting := false
+var code := ""
+var lost_online := false
+
+signal assigned(slot: int)
+signal roster_changed
+signal lost(reason: String)
+signal started
+signal effect(cue: int, at: Vector3, who: int, value: int, victim: int)
+
+func _ready() -> void:
+	multiplayer.peer_disconnected.connect(_peer_left)
+	multiplayer.server_disconnected.connect(_fail.bind("房主已离开"))
+	multiplayer.connection_failed.connect(_fail.bind("未能连接，请检查房间地址"))
+	multiplayer.connected_to_server.connect(_introduce)
+
+func close() -> void:
+	mode = SINGLE
+	if _relay != null:
+		_relay.close()
+		_relay = null
+	online = false
+	connecting = false
+	code = ""
+	joined = false
+	waiting = 0.0
+	round_id = 0
+	seats.clear()
+	_human_mask = 0
+	for slot in Game.COUNT:
+		skins[slot] = slot
+		names[slot] = ""
+	last_seen.clear()
+	_accepted_actions.clear()
+	_action_sequence = 0
+	if multiplayer.multiplayer_peer != null:
+		multiplayer.multiplayer_peer.close()
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+
+func _fail(why: String) -> void:
+	if mode != GUEST and not online:
+		return
+	lost_online = online
+	close()
+	lost.emit(why)
+
+func _release_controls(f: Game.Fighter) -> void:
+	Game.cancel_inputs(f)
+
+func _process(dt: float) -> void:
+	if online:
+		_relay.poll()
+		if connecting:
+			waiting += dt
+			if waiting > 12.0:
+				_fail("联机超时，请检查网络后重试")
+	elif mode == GUEST and not joined:
+		waiting += dt
+		if waiting > 6.0:
+			_fail("连接超时，请确认在同一局域网")
+	if mode == HOST and not connecting:
+		for key in last_seen:
+			if Time.get_ticks_msec() - int(last_seen[key]) > 500:
+				_release_controls(game.players[seats[key]])
+
+func host(skin: int, bind_ip: String = "*") -> Error:
+	close()
+	var peer := ENetMultiplayerPeer.new()
+	peer.set_bind_ip(bind_ip)
+	var err := peer.create_server(PORT, Game.COUNT - 1)
+	if err != OK:
+		return err
+	multiplayer.multiplayer_peer = peer
+	mode = HOST
+	_host_seat(skin)
+	return OK
+
+func join(address: String, skin: int) -> Error:
+	close()
+	if not address.is_valid_ip_address():
+		return ERR_INVALID_PARAMETER
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_client(address, PORT)
+	if err != OK:
+		return err
+	preferred = skin
+	mode = GUEST
+	multiplayer.multiplayer_peer = peer
+	return OK
+
+func _introduce() -> void:
+	if mode == GUEST and not online:
+		_hello.rpc_id(1, preferred,STATE_VERSION,nickname)
+
+static func clean_name(raw: String) -> String:
+	# Limit network and HUD size, including pasted control characters.
+	var text := ""
+	for ch in raw.left(48):
+		var n := ch.unicode_at(0)
+		if n >= 32 and n <= 126 or n >= 0x3400 and n <= 0x9fff or ch == "·":
+			text += ch
+	return text.strip_edges().left(8)
+
+func _host_seat(skin: int) -> void:
+	preferred = skin
+	seats[1] = skin
+	_human_mask = 1 << skin
+	names[skin] = clean_name(nickname)
+
+func select_fighter(skin: int, label: String) -> void:
+	if game.active or mode == SINGLE or connecting or skin < 0 or skin >= Game.COUNT:
+		return
+	preferred = skin
+	nickname = clean_name(label)
+	if mode == HOST:
+		_admit(1, preferred, nickname)
+	elif joined:
+		if online:
+			_send_profile()
+		else:
+			_introduce()
+
+func _send_profile() -> void:
+	var data := PackedByteArray([1, Online.HELLO, preferred])
+	data.append_array(clean_name(nickname).to_utf8_buffer())
+	_relay.send(data)
+
+func host_online(skin: int) -> Error:
+	return _connect_online("", skin)
+
+func join_online(number: String, skin: int) -> Error:
+	if not Online.valid_code(number):
+		return ERR_INVALID_PARAMETER
+	return _connect_online(number, skin)
+
+func _connect_online(number: String, skin: int) -> Error:
+	close()
+	_relay = Online.new()
+	_relay.registered.connect(_registered)
+	_relay.departed.connect(_peer_left)
+	_relay.received.connect(_receive_frame)
+	_relay.failed.connect(_fail)
+	var err := _relay.open(number, STATE_VERSION)
+	if err != OK:
+		close()
+		return err
+	online = true
+	connecting = true
+	preferred = skin
+	mode = HOST if number.is_empty() else GUEST
+	return OK
+
+func _registered(number: String) -> void:
+	code = number
+	if mode == HOST:
+		_host_seat(preferred)
+		connecting = false
+		assigned.emit(preferred)
+	else:
+		_send_profile()
+
+func _receive_frame(data: PackedByteArray) -> void:
+	var sender := data[0]
+	var op := data[1]
+	if mode == HOST and sender >= 2 and sender <= Game.COUNT:
+		if op == Online.HELLO and data.size() >= 3 and data.size() <= 27 and data[2] < Game.COUNT:
+			_admit(sender, data[2],data.slice(3).get_string_from_utf8())
+		elif op == Online.INPUT and data.size() == 32:
+			_apply_input(data.decode_u32(2), data.decode_u32(6),
+				Vector2(data.decode_float(12), data.decode_float(16)), data.decode_u16(10) & ACTIONS,
+				Vector2(data.decode_float(20), data.decode_float(24)), data.decode_float(28), sender)
+		return
+	if mode != GUEST or sender != 1:
+		return
+	if not joined:
+		if op == Online.WELCOME and data.size() == 3 and data[2] < Game.COUNT:
+			connecting = false
+			_welcome(data[2], STATE_VERSION)
+		return
+	if op == Online.ROSTER:
+		_roster(data.slice(2))
+		return
+	if data.size() < 6:
+		return
+	var number := data.decode_u32(2)
+	match op:
+		Online.BEGIN:
+			if data.size() == 6 and number > round_id:
+				_begin(number)
+		Online.STATE:
+			_state(number, data.slice(6))
+		Online.CUE:
+			if data.size() == 31:
+				_receive_effect(data, number)
+
+func _receive_effect(data: PackedByteArray, number: int) -> void:
+	var cue := data[6]
+	var who := data[7]
+	var victim := data[8] - 1
+	var value := data.decode_s16(9)
+	var at := _vector(data, 11)
+	var heading := Vector2(data.decode_float(23), data.decode_float(27))
+	if cue > Game.MILESTONE or who >= Game.COUNT or victim >= Game.COUNT:
+		return
+	if not at.is_finite() or at.length_squared() > 65536 or not heading.is_finite() or heading.length_squared() > 1.1:
+		return
+	if cue in [Game.BLOCK, Game.PARRY, Game.REFLECT, Game.THROW, Game.SPECIAL, Game.WINDUP, Game.SKILL_RESULT] and (value < 0 or value >= Game.COUNT):
+		return
+	if cue in [Game.TAKE, Game.USE_ITEM] and (value < 0 or value > Game.HAMMER):
+		return
+	if cue in [Game.ICE_GRAB, Game.ICE_THROW, Game.ICE_FORM, Game.PIERCE, Game.HIT] and victim < 0:
+		return
+	if cue == Game.KNOCKOUT and (value < -1 or value >= Game.COUNT):
+		return
+	if cue == Game.MILESTONE and (value <= 0 or value > Game.LIMIT):
+		return
+	_ordered_event(number, cue, at, who, value, heading, victim)
+
+func _send_roster() -> void:
+	_human_mask = 0
+	for slot in seats.values():
+		_human_mask |= 1 << int(slot)
+	var payload := PackedByteArray([_human_mask])
+	for slot in Game.COUNT:
+		var label := names[slot].to_utf8_buffer()
+		payload.append(skins[slot])
+		payload.append(label.size())
+		payload.append_array(label)
+	apply_roster()
+	if online:
+		var message := PackedByteArray([0, Online.ROSTER])
+		message.append_array(payload)
+		_relay.send(message)
+	else:
+		_roster.rpc(payload)
+
+func apply_roster() -> void:
+	if mode == SINGLE:
+		return
+	for f in game.players:
+		f.human = bool(_human_mask & (1 << f.id))
+		if f.skin != skins[f.id]:
+			game.set_skin(f.id, skins[f.id])
+	roster_changed.emit()
+
+func _send_begin(to: int = 0) -> void:
+	if online:
+		_relay.send(Online.frame(to, Online.BEGIN, round_id, 6))
+	elif to:
+		_begin.rpc_id(to, round_id)
+	else:
+		_begin.rpc(round_id)
+
+func _peer_left(id: int) -> void:
+	if mode == HOST and seats.has(id):
+		var slot := int(seats[id])
+		names[slot] = ""
+		if not game.active:
+			skins[slot] = slot
+		game.players[seats[id]].human = false
+		_release_controls(game.players[seats[id]])
+		seats.erase(id)
+		last_seen.erase(id)
+		_accepted_actions.erase(id)
+		_send_roster()
+
+@rpc("any_peer", "call_remote", "reliable")
+func _hello(skin: int,version:int=0,label:String="") -> void:
+	if mode != HOST:
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if version!=STATE_VERSION:
+		multiplayer.multiplayer_peer.disconnect_peer(id)
+		return
+	_admit(id, skin, label)
+
+func _admit(id: int, skin: int, label: String) -> void:
+	if skin < 0 or skin >= Game.COUNT:
+		return
+	if seats.has(id):
+		if game.active:
+			return
+		var slot := int(seats[id])
+		var next_name := clean_name(label)
+		if skins[slot] == skin and names[slot] == next_name:
+			return
+		skins[slot] = skin
+		names[slot] = next_name
+		_send_roster()
+		return
+	for offset in Game.COUNT:
+		var candidate := posmod(skin + offset, Game.COUNT)
+		if not seats.values().has(candidate):
+			seats[id] = candidate
+			skins[candidate] = skin
+			names[candidate] = clean_name(label)
+			var f := game.players[candidate]
+			f.human = true
+			_release_controls(f)
+			if online:
+				_relay.send(PackedByteArray([id, Online.WELCOME, candidate]))
+			else:
+				_welcome.rpc_id(id, candidate,STATE_VERSION)
+			_send_roster()
+			if game.active:
+				_send_begin(id)
+				_send_state(id)
+			break
+
+@rpc("authority", "call_remote", "reliable")
+func _roster(payload: PackedByteArray) -> void:
+	if not joined or payload.is_empty() or payload[0] >= (1 << Game.COUNT):
+		return
+	var next_skins := PackedByteArray()
+	var next_names := PackedStringArray()
+	var i := 1
+	for slot in Game.COUNT:
+		if i+2 > payload.size() or payload[i] >= Game.COUNT:
+			return
+		var size := payload[i+1]
+		if size > 24 or i+2+size > payload.size():
+			return
+		next_skins.append(payload[i])
+		next_names.append(clean_name(payload.slice(i+2,i+2+size).get_string_from_utf8()))
+		i += 2+size
+	if i != payload.size():
+		return
+	_human_mask = payload[0]
+	skins = next_skins
+	names = next_names
+	apply_roster()
+
+@rpc("authority", "call_remote", "reliable")
+func _welcome(skin: int,version:int=0) -> void:
+	if version!=STATE_VERSION:
+		_fail("游戏版本不同，请和房主使用同一版游戏")
+		return
+	joined = true
+	assigned.emit(skin)
+
+func begin() -> void:
+	if mode == HOST:
+		round_id += 1
+		_accepted_actions.clear()
+		last_seen.clear()
+		_send_roster()
+		_send_begin()
+	elif mode == GUEST:
+		apply_roster()
+
+@rpc("authority", "call_remote", "reliable")
+func _begin(number: int) -> void:
+	round_id = number
+	_action_sequence = 0
+	started.emit()
+	apply_roster()
+
+func send_controls(dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, throw_range: float = 7.0) -> void:
+	if mode != GUEST or not joined or not game.active:
+		return
+	var movement := Vector2(dir.x, dir.z)
+	var heading := Vector2(look.x, look.z)
+	# Every direction references the last reliable action it followed. ENet orders
+	# each channel separately, so a move can otherwise overtake a press/release.
+	buttons &= ACTIONS
+	if buttons:
+		_action_sequence += 1
+	if online:
+		if buttons or Engine.get_physics_frames() % 2 == 0:
+			_relay.send(Online.input(round_id, _action_sequence, movement, buttons, heading, throw_range))
+	elif buttons:
+		_action.rpc_id(1, round_id, _action_sequence, movement, buttons, heading, throw_range)
+	elif Engine.get_physics_frames() % 2 == 0:
+		_move.rpc_id(1, round_id, _action_sequence, movement, heading, throw_range)
+
+@rpc("any_peer", "call_remote", "reliable", 1)
+func _action(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, throw_range: float) -> void:
+	_apply_input(number, sequence, dir, buttons & ACTIONS, look, throw_range)
+
+@rpc("any_peer", "call_remote", "unreliable_ordered", 2)
+func _move(number: int, sequence: int, dir: Vector2, look: Vector2, throw_range: float) -> void:
+	_apply_input(number, sequence, dir, 0, look, throw_range)
+
+func _apply_input(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, throw_range: float, id: int = 0) -> void:
+	if not id:
+		id = multiplayer.get_remote_sender_id()
+	if mode != HOST or not seats.has(id) or number != round_id or not game.active:
+		return
+	if not dir.is_finite() or not look.is_finite() or not is_finite(throw_range):
+		return
+	if absf(dir.x) > 1.01 or absf(dir.y) > 1.01 or look.length_squared() > 1.02:
+		return
+	var accepted := int(_accepted_actions.get(id, 0))
+	if buttons:
+		if sequence <= accepted:
+			return
+		_accepted_actions[id] = sequence
+	elif sequence != accepted:
+		return
+	last_seen[id] = Time.get_ticks_msec()
+	game.control(seats[id], Vector3(dir.x, 0, dir.y), buttons,
+		Vector3(look.x, 0, look.y).normalized(), clampf(throw_range, 3.0, 13.0))
+
+func send_effect(cue: int, at: Vector3, who: int, value: int, victim: int=-1) -> void:
+	if mode == HOST and seats.size() > 1:
+		var heading := Vector2.ZERO
+		if (cue in FACING_CUES or cue == Game.RUSH) and who >= 0 and who < game.players.size():
+			var f := game.players[who]
+			var direction := f.dash_dir if cue == Game.RUSH else f.facing
+			heading = Vector2(direction.x, direction.z)
+		if online:
+			_relay.send(Online.event(round_id, cue, at, who, value, heading, victim))
+		elif cue in [Game.WINDUP, Game.SPECIAL, Game.PIERCE, Game.SKILL_RESULT, Game.KNOCKOUT, Game.MILESTONE]:
+			_ordered_event.rpc(round_id, cue, at, who, value, heading, victim)
+		else:
+			_cue.rpc(round_id, cue, at, who, value, heading, victim)
+
+# Use the same reliable channel as round changes. The HUD counts contacts
+# before skill results and receives each KO before its score announcement.
+@rpc("authority", "call_remote", "reliable")
+func _ordered_event(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vector2, victim: int) -> void:
+	if not joined or number != round_id or who < 0 or who >= game.players.size():
+		return
+	if cue == Game.SKILL_RESULT:
+		game.players[who].cast_hits = value
+	if cue in [Game.SKILL_RESULT, Game.KNOCKOUT, Game.MILESTONE]:
+		effect.emit(cue, at, who, value, victim)
+	else:
+		_cue(number, cue, at, who, value, heading, victim)
+
+@rpc("authority", "call_remote", "unreliable", 3)
+func _cue(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vector2, victim: int) -> void:
+	if not joined or number != round_id or not game.active:
+		return
+	# The next snapshot may arrive after the visual effect is spawned.
+	if who >= 0 and who < game.players.size():
+		var direction := Vector3(heading.x, 0, heading.y)
+		if cue in FACING_CUES:
+			game.players[who].facing = direction
+		elif cue == Game.RUSH:
+			game.players[who].dash_dir = direction
+	effect.emit(cue, at, who, value, victim)
+
+func broadcast() -> void:
+	if mode == HOST and seats.size() > 1:
+		_send_state(0)
+
+func _send_state(to: int) -> void:
+	if online:
+		var packet := Online.frame(to, Online.STATE, round_id, 6)
+		packet.append_array(pack())
+		_relay.send(packet)
+	elif to:
+		_state.rpc_id(to, round_id, pack())
+	else:
+		_state.rpc(round_id, pack())
+
+static func _put_vector(data: PackedByteArray, i: int, p: Vector3) -> void:
+	data.encode_float(i, p.x)
+	data.encode_float(i+4, p.y)
+	data.encode_float(i+8, p.z)
+
+static func _vector(data: PackedByteArray, i: int) -> Vector3:
+	return Vector3(data.decode_float(i), data.decode_float(i+4), data.decode_float(i+8))
+
+static func _put_half_vector(data: PackedByteArray, i: int, v: Vector3) -> void:
+	data.encode_half(i, v.x)
+	data.encode_half(i+2, v.y)
+	data.encode_half(i+4, v.z)
+
+static func _half_vector(data: PackedByteArray, i: int) -> Vector3:
+	return Vector3(data.decode_half(i), data.decode_half(i+2), data.decode_half(i+4))
+
+# Keep positions and aim at full precision. Velocity for visual interpolation,
+# KO animation vectors and timers use half precision only on the guest.
+static func _put_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> void:
+	_put_vector(data, i, f.p)
+	_put_half_vector(data, i+12, f.v)
+	_put_half_vector(data, i+18, f.ko_dir)
+	data.encode_float(i+24, f.facing.x)
+	data.encode_float(i+28, f.facing.z)
+	data.encode_float(i+32, f.throw_range)
+	data.encode_float(i+36, f.strike_reach)
+	data.encode_u16(i+40, f.damage)
+	data.encode_half(i+42, f.ice_flight)
+	data[i+44] = f.hp
+	var pulling := f.pull_left > 0.0
+	data[i+45] = clampi(roundi(f.pull_left * 255.0 / MAX_PULL_SECONDS), 1, 255) if pulling else 0
+	# Each field fits in 3 bits. Score stops at five and optional IDs use zero for -1.
+	var links := ((f.held + 1) | f.score << 3 | (f.carried_by + 1) << 6 |
+		(f.carrying + 1) << 9 | (f.ice_thrower + 1) << 12)
+	data.encode_u16(i+46, links)
+	var flags := (int(f.grounded) | int(f.human) << 1 | int(f.hand > 0) << 2 |
+		int(f.diving) << 3 | int(f.charging) << 4 | int(f.guard_held) << 5 | int(f.dash_followup>0.0) << 6 |
+		int(f.punch_pending) << 7 | f.strike_kind << 8 | f.cast_hits << 10 |
+		int(f.cast_pending) << 13 | f.combo << 14)
+	data.encode_u16(i+48, flags)
+	data.encode_half(i+50, f.strike_angle)
+	data.encode_half(i+52, f.dead)
+	data.encode_half(i+54, f.shield)
+	data.encode_half(i+56, f.dash)
+	data.encode_half(i+58, f.cooldown)
+	data.encode_half(i+60, f.flash)
+	data.encode_half(i+62, f.power)
+	data.encode_half(i+64, f.fist)
+	data.encode_half(i+66, f.hammer)
+	data.encode_half(i+68, f.bolt)
+	data.encode_half(i+70, f.skill_cd)
+	data.encode_half(i+72, f.frozen)
+	data.encode_half(i+74, f.cast)
+	data.encode_half(i+76, f.stun)
+	data.encode_half(i+78, f.combo_left)
+	data.encode_half(i+80, f.guard)
+	data.encode_half(i+82, f.guard_cd)
+	data.encode_half(i+84, f.parry)
+	data.encode_half(i+86, f.throw_cd)
+	data.encode_half(i+88, f.hitstop)
+	data.encode_half(i+90, f.lunge)
+	data.encode_half(i+92, f.strike_delay)
+	data.encode_half(i+94, f.cast_length)
+	# The pull doubles as the hit direction but also preserves distance to the lane.
+	var impact := f.pull_vector if pulling else f.impact_dir
+	data.encode_float(i+96, impact.x)
+	data.encode_float(i+100, impact.z)
+	data.encode_float(i+104, f.travel)
+	_put_half_vector(data, i+108, f.ko_start)
+	data.encode_half(i+114, f.poisoned)
+	data[i+116] = f.skin
+	data[i+117] = clampi(roundi(255.0*f.dive_windup/Game.DIVE_WINDUP),0,255)
+	data.encode_half(i+118,f.dive_recovery)
+
+static func _read_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> void:
+	f.p = _vector(data, i)
+	f.v = _half_vector(data, i+12)
+	f.ko_dir = _half_vector(data, i+18)
+	f.facing = Vector3(data.decode_float(i+24), 0, data.decode_float(i+28))
+	f.throw_range = data.decode_float(i+32)
+	f.strike_reach = data.decode_float(i+36)
+	f.damage = data.decode_u16(i+40)
+	f.ice_flight = data.decode_half(i+42)
+	f.hp = data[i+44]
+	f.pull_left = data[i+45] * MAX_PULL_SECONDS / 255.0
+	var links := data.decode_u16(i+46)
+	f.held = (links & 7) - 1
+	f.score = (links >> 3) & 7
+	f.carried_by = ((links >> 6) & 7) - 1
+	f.carrying = ((links >> 9) & 7) - 1
+	f.ice_thrower = ((links >> 12) & 7) - 1
+	var flags := data.decode_u16(i+48)
+	f.grounded = bool(flags & 1)
+	f.human = bool(flags & 2)
+	f.hand = 1 if flags & 4 else -1
+	f.diving = bool(flags & 8)
+	f.charging = bool(flags & 16)
+	f.guard_held = bool(flags & 32)
+	f.dash_followup = 0.085 if flags & 64 else 0.0
+	f.punch_pending = bool(flags & 128)
+	f.strike_kind = (flags >> 8) & 3
+	f.cast_hits = (flags >> 10) & 7
+	f.cast_pending = bool(flags & 8192)
+	f.combo = flags >> 14
+	f.strike_angle = data.decode_half(i+50)
+	f.dead = data.decode_half(i+52)
+	f.shield = data.decode_half(i+54)
+	f.dash = data.decode_half(i+56)
+	f.cooldown = data.decode_half(i+58)
+	f.flash = data.decode_half(i+60)
+	f.power = data.decode_half(i+62)
+	f.fist = data.decode_half(i+64)
+	f.hammer = data.decode_half(i+66)
+	f.bolt = data.decode_half(i+68)
+	f.skill_cd = data.decode_half(i+70)
+	f.frozen = data.decode_half(i+72)
+	f.cast = data.decode_half(i+74)
+	f.stun = data.decode_half(i+76)
+	f.combo_left = data.decode_half(i+78)
+	f.guard = data.decode_half(i+80)
+	f.guard_cd = data.decode_half(i+82)
+	f.parry = data.decode_half(i+84)
+	f.throw_cd = data.decode_half(i+86)
+	f.hitstop = data.decode_half(i+88)
+	f.lunge = data.decode_half(i+90)
+	f.strike_delay = data.decode_half(i+92)
+	f.cast_length = data.decode_half(i+94)
+	var impact := Vector3(data.decode_float(i+96), 0, data.decode_float(i+100))
+	f.pull_vector = impact if f.pull_left > 0.0 else Vector3.ZERO
+	f.impact_dir = impact.normalized() if f.pull_left > 0.0 else impact
+	f.travel = data.decode_float(i+104)
+	f.ko_start = _half_vector(data, i+108)
+	f.poisoned = data.decode_half(i+114)
+	f.skin = data[i+116]
+	f.dive_windup = data[i+117] * Game.DIVE_WINDUP / 255.0
+	f.dive_recovery = data.decode_half(i+118)
+
+func _state_size(bombs: int, clouds: int) -> int:
+	return (HEADER_BYTES + game.players.size() * PLAYER_BYTES + game.drops.size() * DROP_BYTES +
+		bombs * BOMB_BYTES + clouds * CLOUD_BYTES)
+
+func pack() -> PackedByteArray:
+	var data := PackedByteArray()
+	data.resize(_state_size(game.bombs.size(), game.clouds.size()))
+	data.encode_float(0, game.clock)
+	data.encode_float(4, game.countdown)
+	data[8] = game.winner + 1
+	data[9] = game.bombs.size()
+	data[10] = game.clouds.size()
+	data[11] = STATE_VERSION
+	var i := HEADER_BYTES
+	for f in game.players:
+		_put_fighter(data, i, f)
+		i += PLAYER_BYTES
+	for d in game.drops:
+		_put_vector(data, i, d.p)
+		data.encode_half(i+12, d.delay)
+		data[i+14] = d.kind
+		data[i+15] = d.swapped_by + 1
+		i += DROP_BYTES
+	for b in game.bombs:
+		_put_vector(data, i, b.start)
+		_put_vector(data, i+12, b.end)
+		data.encode_u32(i+24, b.owner)
+		data.encode_float(i+28, b.age)
+		i += BOMB_BYTES
+	for c in game.clouds:
+		_put_vector(data, i, c.p)
+		data.encode_u16(i+12, c.owner)
+		data.encode_half(i+14, c.pulse)
+		data.encode_float(i+16, c.left)
+		i += CLOUD_BYTES
+	return data
+
+# The relay authenticates the sender's seat, but the host is another player.
+# Check the entire snapshot before mutating the scene, including indices used
+# for items, carried ice, bombs and the result screen.
+static func _sane(value: float) -> bool:
+	return is_finite(value) and absf(value) <= 1024.0
+
+static func _valid_snapshot(data: PackedByteArray) -> bool:
+	if data[8] > Game.COUNT or not _sane(data.decode_float(0)) or not _sane(data.decode_float(4)):
+		return false
+	var i := HEADER_BYTES
+	for player in Game.COUNT:
+		var links := data.decode_u16(i+46)
+		var flags := data.decode_u16(i+48)
+		if data[i+116] >= Game.COUNT or not _sane(data.decode_half(i+118)):
+			return false
+		if (links & 7) > Game.HAMMER+1 or data[i+44] > 100 or ((flags >> 8) & 3) > 2:
+			return false
+		for shift in [6,9,12]:
+			if ((links >> shift) & 7) > Game.COUNT:
+				return false
+		if ((links >> 6) & 7) == player+1 or ((links >> 9) & 7) == player+1:
+			return false
+		for offset in [0,4,8,24,28,32,36,96,100,104]:
+			if not _sane(data.decode_float(i+offset)):
+				return false
+		for offset in [12,14,16,18,20,22,42,108,110,112,114]:
+			if not _sane(data.decode_half(i+offset)):
+				return false
+		for offset in range(50,96,2):
+			if not _sane(data.decode_half(i+offset)):
+				return false
+		i += PLAYER_BYTES
+	for drop in Game.DROP_COUNT:
+		if data[i+14] > Game.HAMMER or data[i+15] > Game.COUNT or not _sane(data.decode_half(i+12)):
+			return false
+		for offset in [0,4,8]:
+			if not _sane(data.decode_float(i+offset)):
+				return false
+		i += DROP_BYTES
+	for bomb in data[9]:
+		if data.decode_u32(i+24) >= Game.COUNT:
+			return false
+		for offset in [0,4,8,12,16,20,28]:
+			if not _sane(data.decode_float(i+offset)):
+				return false
+		i += BOMB_BYTES
+	for cloud in data[10]:
+		if data.decode_u16(i+12) >= Game.COUNT or not _sane(data.decode_half(i+14)):
+			return false
+		for offset in [0,4,8,16]:
+			if not _sane(data.decode_float(i+offset)):
+				return false
+		i += CLOUD_BYTES
+	return true
+
+@rpc("authority", "call_remote", "unreliable_ordered", 4)
+func _state(number: int, data: PackedByteArray) -> void:
+	if not joined or number != round_id or not game.active:
+		return
+	if data.size() < HEADER_BYTES or data[11] != STATE_VERSION:
+		return
+	var bomb_count := data[9]
+	var cloud_count := data[10]
+	if bomb_count > Game.DROP_COUNT or cloud_count > Game.COUNT or data.size() != _state_size(bomb_count, cloud_count):
+		return
+	if online and (game.players.size() != Game.COUNT or game.drops.size() != Game.DROP_COUNT or not _valid_snapshot(data)):
+		return
+	updates += 1
+	game.clock = data.decode_float(0)
+	game.countdown = data.decode_float(4)
+	game.winner = data[8] - 1
+	var i := HEADER_BYTES
+	for f in game.players:
+		_read_fighter(data, i, f)
+		i += PLAYER_BYTES
+	for d in game.drops:
+		d.p = _vector(data, i)
+		d.delay = data.decode_half(i+12)
+		d.kind = data[i+14]
+		d.swapped_by = data[i+15] - 1
+		i += DROP_BYTES
+	# A reflected bomb can change owner and trajectory without changing its slot.
+	while game.bombs.size() < bomb_count:
+		game.bombs.append(Game.Bomb.new())
+	game.bombs.resize(bomb_count)
+	for b in game.bombs:
+		b.start = _vector(data, i)
+		b.end = _vector(data, i+12)
+		b.owner = data.decode_u32(i+24)
+		b.age = data.decode_float(i+28)
+		i += BOMB_BYTES
+	while game.clouds.size() < cloud_count:
+		game.clouds.append(Game.Cloud.new())
+	game.clouds.resize(cloud_count)
+	for c in game.clouds:
+		c.p = _vector(data, i)
+		c.owner = data.decode_u16(i+12)
+		c.pulse = data.decode_half(i+14)
+		c.left = data.decode_float(i+16)
+		i += CLOUD_BYTES
+
+static func addresses() -> String:
+	var ips := PackedStringArray()
+	for s in IP.get_local_addresses():
+		if s.begins_with("192.168.") or s.begins_with("10.") or (s.begins_with("172.") and int(s.get_slice(".", 1)) in range(16, 32)):
+			ips.append(s)
+	return "127.0.0.1" if ips.is_empty() else "   /   ".join(ips.slice(0, 3))
+
