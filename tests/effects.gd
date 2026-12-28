@@ -1,0 +1,75 @@
+extends SceneTree
+## Render the heaviest combinations without affecting game or physics time.
+const Fx = preload("res://impact.gd")
+const Frame = preload("res://impact_frame.gd")
+const Rules = preload("res://match.gd")
+const STEP := 1.0/120.0
+var camera := Camera3D.new()
+var fx := Fx.new()
+var frame := Frame.new()
+var errors := 0
+var peak := 0
+var checks := 0
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+func check(ok: bool, reason: String) -> void:
+	checks += 1
+	if not ok:
+		errors += 1
+		if errors<8:
+			printerr("FAIL ",reason)
+
+func _advance(ticks: int) -> int:
+	var most := 0
+	for tick in ticks:
+		fx._process(STEP)
+		frame.advance(STEP,camera)
+		var amount := fx._batch.visible_instance_count
+		check(amount<Fx.CAP,"stamp budget exceeded")
+		most = maxi(most,amount)
+	peak = maxi(peak,most)
+	return most
+
+func _run() -> void:
+	root.add_child(camera)
+	camera.position = Vector3(0,3,7)
+	camera.look_at(Vector3.UP)
+	camera.current = true
+	root.add_child(fx)
+	root.add_child(frame)
+	fx.local_id = 0
+	var density: Array[int] = []
+	for level in range(1,4):
+		fx.burst(Rules.HIT,Vector3.UP,0,18,Vector3.FORWARD,1,level)
+		density.append(_advance(12))
+		_advance(55)
+		check(fx._cues.is_empty() and fx._used==0,"contact cleared")
+	check(density[2]>density[1] and density[1]>density[0],"knockout, power and light use distinct layers")
+	for effect in [Rules.TOXIN,Rules.ICE_FORM,Rules.ICE_GRAB,Rules.ICE_THROW,Rules.ICE_BREAK,
+			Rules.SLAM,Rules.BOOM,Rules.PARRY,Rules.REFLECT]:
+		fx.burst(effect,Vector3.UP,0,0,Vector3.FORWARD,1)
+		check(_advance(23)>2,"element or defensive effect missing: %d"%effect)
+		fx.clear_all()
+	for i in Rules.COUNT:
+		fx.burst(Rules.SPECIAL,Vector3.UP+Vector3.RIGHT*(i-2)*.52,i,i,Vector3.FORWARD)
+	for n in 12:
+		fx.demon_step(1,Vector3(0.,0.,-.4*(n+1)),Vector3.FORWARD)
+	for i in Rules.COUNT:
+		fx.burst(Rules.HIT,Vector3.UP+Vector3.RIGHT*(i-2)*.52,i,32,Vector3.FORWARD,(i+1)%Rules.COUNT,2)
+		fx.burst(Rules.KNOCKOUT,Vector3.UP,i,(i+1)%Rules.COUNT,Vector3.FORWARD)
+	frame.punch(Vector3.UP,Color.RED,1.,.32)
+	frame.punch(Vector3.LEFT,Color.BLUE,.4,.15)
+	_advance(12)
+	check(frame.visible and frame._spot==Vector3.UP,"primary focus is stable")
+	check(peak>100,"simultaneous effects submitted")
+	_advance(133)
+	check(not frame.visible and fx._used==0 and fx._cues.is_empty(),"nothing lingers after combat")
+	frame.punch(Vector3.UP,Color.WHITE,.8,.2)
+	_advance(2)
+	frame.clear_all()
+	fx.clear_all()
+	check(not frame.visible and fx._batch.visible_instance_count==0,"restart clears visual effects")
+	print("FX checks ",checks,", peak ",peak,"/",Fx.CAP,", individual impacts ",density,", failures ",errors)
+	quit(1 if errors else 0)
