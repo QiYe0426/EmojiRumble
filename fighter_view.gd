@@ -92,7 +92,8 @@ void fragment() {
 		ALBEDO *= 1.-.94*edge;
 		EMISSION = mix(EMISSION,gold,edge);
 		EMISSION += vec3(1.,.77,.23)*(.24*sweep+.22*rim+.09*armor);
-	} else if (invulnerable > 0.) {
+	}
+	if (invulnerable > 0.) {
 		// Stable screen-door transparency keeps overlapping gloves, face
 		// and horns depth-tested without needing a second transparent pass.
 		float edge = 1.-smoothstep(.28,.46,facing);
@@ -104,7 +105,8 @@ void fragment() {
 		}
 		if (rank < veil) { discard; }
 		vec3 cyan = mix(vec3(.18,.86,1.),vec3(.97,1.,1.),smoothstep(.04,.29,facing));
-		float outline = edge*smoothstep(0.,.34,invulnerable);
+		// A hit during skill startup still veils the body. Keep its gold rim.
+		float outline = armor > 0. ? 0. : edge*smoothstep(0.,.34,invulnerable);
 		ALBEDO *= 1.-outline;
 		EMISSION = mix(EMISSION+vec3(.115,.21,.255)*invulnerable,cyan,outline);
 	}
