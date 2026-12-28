@@ -1,0 +1,16 @@
+{
+  "name": "emoji-rumble-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Room relay for the Godot game 疯狂 emoji 乱斗",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node relay.cjs",
+    "test": "node --test relay.test.cjs"
+  },
+  "dependencies": {
+    "ws": "8.23.2"
+  }
+}
