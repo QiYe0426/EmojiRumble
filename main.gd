@@ -961,12 +961,12 @@ func _update_world(dt: float) -> void:
 		var between:=subframe if f.hitstop<=0 else 0.0
 		if room.mode == Room.GUEST and a.position.distance_squared_to(f.p)<12 and dt>0 and f.hitstop<=0:
 			var predict:=Vector3.ZERO
-			if f.hitstop<=0 and f.carried_by<0:
+			if f.carried_by<0:
 				var lead:=0.020 if f.id==me else 0.012
 				if f.punch_pending:
 					lead*=smoothstep(0.0,0.07,f.fist-Game.RETURN_TIME)
 				predict=f.v*lead
-			a.position=a.position.lerp(f.p+predict,1.0-exp(-dt*(62.0 if f.hitstop>0 else 42.0)))
+			a.position=a.position.lerp(f.p+predict,1.0-exp(-dt*42.0))
 		else:
 			a.position=_local_position(f,between)
 		if _lifts.has(f.id):

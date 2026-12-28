@@ -697,6 +697,14 @@ func _test_dive() -> void:
 
 
 func _test_duplicate_skins() -> void:
+	var swapping := _arena(2)
+	swapping.control(0, Vector3.ZERO, Arena.SKILL, Vector3.RIGHT)
+	swapping.tick(DT)
+	_check(swapping.players[0].cast_pending, "bot skill starts before late join")
+	swapping.set_skin(0,3)
+	_tick(swapping,20)
+	_check(swapping.players[0].cast == 0 and not swapping.players[0].cast_pending and
+		swapping.players[1].hp == 100, "new fighter cannot inherit the previous fighter's pending hit")
 	for skin in Arena.COUNT:
 		var game := _arena(2)
 		for i in 2:

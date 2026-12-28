@@ -3,6 +3,7 @@ extends SceneTree
 const Fx = preload("res://impact.gd")
 const Frame = preload("res://impact_frame.gd")
 const Rules = preload("res://match.gd")
+const FighterView = preload("res://fighter_view.gd")
 const STEP := 1.0/120.0
 var camera := Camera3D.new()
 var fx := Fx.new()
@@ -32,7 +33,30 @@ func _advance(ticks: int) -> int:
 	peak = maxi(peak,most)
 	return most
 
+func _check_invulnerability() -> void:
+	var actor := FighterView.new()
+	root.add_child(actor)
+	for skin in Rules.COUNT:
+		actor.setup(skin)
+		actor.set_invulnerability(Rules.LIGHT_STOP,0,0)
+		var peak_flash := actor._invulnerable
+		check(peak_flash > .9,"contact flash")
+		for material in actor._paints:
+			check(is_equal_approx(material.get_shader_parameter("invulnerable"),peak_flash),"full rig flash")
+		actor.set_invulnerability(1./60.,0,0)
+		check(actor._invulnerable < peak_flash and actor._invulnerable > 0.,"fade on release")
+		actor.set_invulnerability(0,1./4.35,0)
+		var revival := actor._invulnerable
+		actor.set_invulnerability(0,.5/4.35,0)
+		check(revival > actor._invulnerable + .6,"spawn pulses")
+		actor.set_invulnerability(0,0,.08)
+		check(actor._invulnerable > .8,"dash flash")
+		actor.set_invulnerability(0,0,.024)
+		check(actor._invulnerable == 0.,"flash clears when vulnerable")
+	actor.queue_free()
+
 func _run() -> void:
+	_check_invulnerability()
 	root.add_child(camera)
 	camera.position = Vector3(0,3,7)
 	camera.look_at(Vector3.UP)

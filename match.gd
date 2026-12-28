@@ -272,6 +272,15 @@ func set_skin(slot: int, skin: int) -> void:
 	if slot < 0 or slot >= players.size() or skin < 0 or skin >= COUNT:
 		return
 	var f := players[slot]
+	# A late join can replace a bot during its windup. Never resolve that
+	# unfinished attack using a new fighter's hitbox or skill.
+	if skin != f.skin and (f.cast > 0 or f.fist > 0):
+		f.cast_pending = false
+		f.cast = 0.0
+		f.punch_pending = false
+		f.fist = 0.0
+		f.lunge_pending = false
+		f.lunge = 0.0
 	f.skin = skin
 	if f.fist <= 0 and not f.punch_pending:
 		f.strike_kind = 0
