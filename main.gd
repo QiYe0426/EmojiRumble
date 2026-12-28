@@ -42,6 +42,8 @@ var telegraph := Telegraph.new()
 var ui := PanelUI.new()
 var camera := Camera3D.new()
 var stage := Land.new()
+var _backdrop: CanvasLayer
+var _deferred_geometry: Array[GeometryInstance3D] = []
 var forts := Forts.new()
 var poison:=Poison.new()
 var _other_clouds := {}
@@ -202,11 +204,43 @@ func _ready() -> void:
 	ui.root = self
 	layer.add_child(ui)
 	if _web:
+		_preview_island()
 		_name_font.attach(ui.font)
 		_name_font.include_text(nickname)
 		ui.nickname.text_changed.connect(_name_font.include_text)
 	_home()
 	_loaded = true
+
+# The fixed menu camera can reuse a render of the island. Keep the actor and
+# sun live without compiling every terrain material before the first input.
+func _preview_island() -> void:
+	_backdrop = CanvasLayer.new()
+	_backdrop.layer = -2
+	add_child(_backdrop)
+	var image := TextureRect.new()
+	image.texture = load("res://preview.webp")
+	image.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_backdrop.add_child(image)
+	image.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for node in stage.get_children():
+		if node is WorldEnvironment:
+			node.environment.background_mode = Environment.BG_CANVAS
+			node.environment.background_canvas_max_layer = _backdrop.layer
+		elif node is GeometryInstance3D and node.visible:
+			_deferred_geometry.append(node)
+			node.hide()
+
+func _show_island() -> void:
+	if _backdrop == null:
+		return
+	for node in stage.get_children():
+		if node is WorldEnvironment:
+			node.environment.background_mode = Environment.BG_SKY
+	for mesh in _deferred_geometry:
+		mesh.show()
+	_deferred_geometry.clear()
+	_backdrop.queue_free()
+	_backdrop = null
 
 func _guard_shell() -> ImmediateMesh:
 	# A transparent forward cap. The bright edge stays visible from behind.
@@ -350,6 +384,9 @@ func _lobby() -> void:
 	local_ip = "" if room.online else Room.addresses()
 	status = ""
 	ui.update_field()
+	if _backdrop:
+		# Draw the roster before warming the arena for the first online match.
+		RenderingServer.frame_post_draw.connect(_show_island, CONNECT_ONE_SHOT|CONNECT_DEFERRED)
 
 func _apply_fighters() -> void:
 	for f in game.players:
@@ -401,6 +438,7 @@ func _disconnected(why: String) -> void:
 	ui.update_field()
 
 func _start() -> void:
+	_show_island()
 	if page == "lobby" and room.mode == Room.HOST:
 		_rename()
 	_clear_combat()

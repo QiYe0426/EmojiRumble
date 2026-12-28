@@ -40,8 +40,16 @@ func _run() -> void:
 	var invite := host.code
 	for i in range(1,6):
 		peers[i].join_online(invite,0)
-	if not await _until("five guests, no duplicate skins", func():
+	if not await _until("five guests, unique seats", func():
 		return host.seats.size()==6 and skins.size()==6 and _unique()): return
+	for i in 6:
+		peers[i].select_fighter(4, "雪狼阿澈")
+	if not await _until("six identical nicknames and fighters", func():
+		for i in 6:
+			for slot in 6:
+				if peers[i].skins[slot] != 4 or peers[i].names[slot] != "雪狼阿澈":
+					return false
+		return true): return
 	peers[6].join_online(invite,0)
 	if not await _until("room full", func(): return "已满" in errors.get(6,"")): return
 	host.game.reset(0)
@@ -50,6 +58,8 @@ func _run() -> void:
 	if not await _until("six players in round one", func():
 		for i in range(1,6):
 			if peers[i].round_id!=1 or peers[i].updates==0: return false
+			for f in peers[i].game.players:
+				if not f.human or f.skin != 4: return false
 		return true): return
 	var data := host.pack()
 	var old := peers[1].updates
@@ -79,7 +89,7 @@ func _run() -> void:
 		return true): return
 	peers[4].join_online(invite,0)
 	if not await _until("expired invitation", func(): return "不存在" in errors.get(4,"")): return
-	print("Online rooms OK: cancel, 6 distinct skins, full, invalid snapshots, disconnect, mid-match join, rematch, host quit, code expiry")
+	print("Online rooms OK: cancel, six unique seats with identical names and fighters, full, invalid snapshots, disconnect, mid-match join, rematch, host quit, code expiry")
 	quit()
 
 func _unique() -> bool:
