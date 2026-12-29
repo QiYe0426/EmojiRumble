@@ -1,5 +1,5 @@
 extends SceneTree
-## Six-second, two-shot replay. Run with --fixed-fps 60, 144 or 240.
+## Six-second, two-shot replay. Run with --fixed-fps 30, 60, 144 or 240.
 ## Add --write-movie clip.avi before --script, or pass a PNG directory after --.
 const Rules = preload("res://match.gd")
 const STEP: AABB = Rules.Cover.Forts.BLOCKS[12]
@@ -22,13 +22,13 @@ var starts: Array[int] = []
 var impacts: Array[int] = []
 var pending := false
 var expected := 0
-var last_hp := 100
+var last_hp := 0
 var pull_peak := 0.0
 var held_hand := 0
 var radius := 0.0
 var largest_change := 0.0
 var last_glove := Vector3.ZERO
-var last_tick:=-1
+var visible_hits:=0
 var checked:=-1
 var sample_time:=0.0
 var jab_samples:=0
@@ -37,7 +37,13 @@ var last_pull:=0.0
 var pull_samples:=0
 
 
+# Observe the game after every simulation step, including both steps that
+# can occur before a single 30 Hz pose. Keep mesh checks on real poses.
+class TickObserver extends Node:
+	signal stepped
 
+	func _physics_process(_dt: float) -> void:
+		stepped.emit()
 
 
 func _initialize() -> void:
@@ -45,6 +51,10 @@ func _initialize() -> void:
 		output = OS.get_cmdline_user_args()[0].trim_suffix("/") + "/"
 		DirAccess.make_dir_recursive_absolute(output)
 	world = load("res://main.tscn").instantiate()
+	var observer := TickObserver.new()
+	observer.process_physics_priority = world.process_physics_priority + 1
+	observer.stepped.connect(_after_tick)
+	world.add_child(observer)
 	root.add_child.call_deferred(world)
 	world.pose_sampled.connect(_after_pose.unbind(1))
 
@@ -80,7 +90,7 @@ func stage(duel: bool) -> void:
 			f.p = Vector3(STEP.position.x-(2.77 if f.id==1 else 0.88),0,STEP.get_center().z)
 			f.aim = Vector3.RIGHT if f.id == 1 else Vector3(-0.62,0,0.78).normalized()
 		else:
-			f.p = Vector3(0.75,0,1.46) if f.id == 1 else Vector3(-1.83,0,0)
+			f.p = Vector3(0.75,0,4.03) if f.id == 1 else Vector3(-1.06,0,0)
 			f.aim = Vector3.FORWARD if f.id == 1 else Vector3.BACK
 		f.p.y = Rules.level(f.p)
 		f.v = Vector3.ZERO
@@ -108,16 +118,16 @@ func _physics_process(_dt: float) -> bool:
 	return false
 
 
-func _process(_dt: float) -> bool:
-	if not world.is_node_ready():
-		return false
-	# Send each input exactly once per authority tick. The observer below
-	# measures intervening poses on displays faster than the simulation.
-	var tick:=Engine.get_physics_frames()
-	if last_tick==tick:
-		return false
-	last_tick=tick
+func _after_tick() -> void:
 	frame += 1
+	if frame==78:
+		var a: Rules.Fighter = world.game.players[1]
+		var b: Rules.Fighter = world.game.players[0]
+		check(a.cast_hits == 1 and b.hp == 0 and a.damage == 0,"one harmless outer pull")
+		check(absf(b.p.x-0.75)<0.02 and absf(b.p.z)<0.02,"perpendicular trajectory")
+	if frame>CUT:
+		_check_punch(world.game.players[1],world.game.players[0])
+	# Queue the next command only after checking the completed game step.
 	match frame:
 		1:
 			world.audio.muted = DisplayServer.get_name() == "headless"
@@ -135,7 +145,6 @@ func _process(_dt: float) -> bool:
 			mouse(true)
 		141,154,170,RELEASE:
 			mouse(false)
-	return false
 
 
 func _after_pose() -> void:
@@ -157,9 +166,7 @@ func _after_pose() -> void:
 			last_pull=victim._force
 		if checked==frame:
 			return
-		if frame == 78:
-			check(a.cast_hits == 1 and b.hp == 100 and a.damage == 0,"one harmless outer pull")
-			check(absf(b.p.x-0.75)<0.02 and absf(b.p.z)<0.02,"perpendicular trajectory")
+		if checked<78 and frame>=78:
 			check(pull_peak > 0.95 and not victim._deformed,"recovered after full stretch")
 	else:
 		var glide := smoothstep(CUT,RELEASE,visual_frame)
@@ -176,16 +183,18 @@ func _after_pose() -> void:
 			sample_time=world.get_process_delta_time()
 		if checked==frame:
 			return
-		_check_punch(a,b)
+		_check_glove(a,b)
+	for sample in SAMPLES:
+		if checked<sample and frame>=sample:
+			capture(SAMPLES[sample])
 	checked=frame
-	if SAMPLES.has(frame):
-		capture(SAMPLES[frame])
-	if frame == END:
+	if frame >= END:
 		if sample_time>0 and sample_time<0.009:
 			check(jab_samples>=11 and pull_samples>=14,"high-refresh display receives intermediate poses")
 		print("Distinct extensions of first jab: ",jab_samples,", pull changes: ",pull_samples)
 		check(starts.size()==5 and impacts.size()==5,"three quick taps, one held jab and one release")
-		check(b.hp == 100-(5*Rules.FIST_DAMAGE[1]+6+22),"three-hit finisher and full heavy damage")
+		check(visible_hits==impacts.size(),"every impact shown on screen")
+		check(b.hp == (5*Rules.FIST_DAMAGE[1]+6+22),"three-hit finisher and full heavy damage")
 		check(not a.charging and a.fist<=0 and a.power==0,"complete recovery")
 		print("Flow: ",errors," failures. Starts ",starts,", hits ",impacts,
 			", max release radius step %.4f m, "%largest_change,captures," captures")
@@ -193,10 +202,11 @@ func _after_pose() -> void:
 
 
 func _check_punch(a: Rules.Fighter, b: Rules.Fighter) -> void:
-	var actor = world.avatars[1]
 	if a.punch_pending and not pending:
 		starts.append(frame)
-		expected = frame+roundi(a.strike_delay*60.0)
+		var windup := 16 if frame>RELEASE else 9
+		check(roundi(a.strike_delay*60.0)==windup,"declared windup matches attack")
+		expected = frame+windup
 		check(a.strike_kind == (1 if frame>RELEASE else 0),"correct attack type")
 	if b.hp != last_hp:
 		impacts.append(frame)
@@ -205,9 +215,6 @@ func _check_punch(a: Rules.Fighter, b: Rules.Fighter) -> void:
 		check(is_equal_approx(a.hitstop,stop_ticks/60.0) and is_equal_approx(a.hitstop,b.hitstop),"matching impact pause")
 		check(Rules.invulnerable(a) and Rules.invulnerable(b),"both fighters protected on contact")
 		check(Rules.punch_pose(a).x>0.98,"contact at full extension")
-		var glove: Vector3 = actor.fist_position(a.hand)
-		check(glove.distance_to(b.p+Vector3.UP)<1.04,"visible glove reaches target")
-		capture("hit%d"%impacts.size())
 		last_hp = b.hp
 	pending = a.punch_pending
 	if frame==213:
@@ -215,18 +222,31 @@ func _check_punch(a: Rules.Fighter, b: Rules.Fighter) -> void:
 	if frame==RELEASE:
 		check(a.power>=0.999 and a.charging and impacts.size()==4,"heavy punch stored until mouse up")
 		held_hand = -a.hand
-	if frame>=RELEASE and frame<=RELEASE+17:
-		var fist: MeshInstance3D = actor._fists[1 if held_hand>0 else 0]
+
+
+func _check_glove(a: Rules.Fighter, b: Rules.Fighter) -> void:
+	var actor = world.avatars[1]
+	if visible_hits<impacts.size():
+		visible_hits+=1
+		var glove: Transform3D = actor._fists[1 if a.hand>0 else 0].global_transform
+		var gap:=preload("res://tests/glove_surface.gd")._gap(glove,world.avatars[b.id]._head.global_transform)
+		check(absf(gap)<.001,"visible glove touches target, gap "+str(gap))
+		capture("hit%d"%visible_hits)
+	if frame>=RELEASE-1 and frame<=RELEASE+17:
+		# At 30 Hz the last held pose may be one tick before mouse up.
+		var hand := -a.hand if frame<RELEASE else held_hand
+		var fist: MeshInstance3D = actor._fists[1 if hand>0 else 0]
 		# A stretched glove can change axes without losing volume.
 		var next := pow(absf(fist.basis.determinant()),1.0/3.0)
-		if frame==RELEASE:
+		if frame<=RELEASE:
 			check(next>0.37,"enlarged glove before release")
 		else:
-			var change := absf(next-radius)
+			var steps := frame-checked
+			var change := absf(next-radius)/steps
 			largest_change = maxf(largest_change,change)
 			check(change<0.055 and next>0.32,"no transient shrink on release")
 			check(a.hand==held_hand,"held glove performs the strike")
-			if frame==RELEASE+1:
-				check(fist.position.distance_to(last_glove)<0.20,"no pose reset on mouse up")
+			if checked<=RELEASE:
+				check(fist.position.distance_to(last_glove)<0.20*steps,"no pose reset on mouse up")
 		radius = next
 		last_glove = fist.position

@@ -3,8 +3,12 @@ extends RefCounted
 ## consumes positions, timers and events. No collision nodes per body part.
 const Terrain = preload("res://island.gd")
 const Cover = preload("res://cover.gd")
+const Bomb = preload("res://bomb_motion.gd")
 const COUNT := 6
 const LIMIT := 5
+const REPLAY_POINTS := 23
+const SWEEP_DURATION := 1.85
+const SWEEP_BANNER := .79
 const DURATION := 120.0
 const DASH_WAIT := 0.72
 const GUARD_CD := 1.45
@@ -13,10 +17,17 @@ const PARRY_TIME := 0.19
 const SLAM_RADIUS := 3.85
 const DIVE_WINDUP := 0.23
 const DIVE_RECOVERY := 0.34
+const WALL_STUN_BONUS := 0.70
+const LAUGH_FINISH := 200
+const LAUGH_FORCE := 21.5
 const LIGHT_STOP := 3.0 / 60.0
 const HEAVY_STOP := 5.0 / 60.0
 const POISON_RADIUS := 3.65
-const POISON_HEIGHT := 1.25
+const RING_OUT_RADIUS := Terrain.RADIUS + 8.0
+const MAX_PERCENT := 65535 # u16 in room snapshots
+const CONTACT_RADIUS := 1.45
+const HEAVY_RADIUS := 1.70
+const HAMMER_RADIUS := 2.05
 const ICE_TIME := 3.0
 const ICE_RANGE := 3.0
 const GRAVITY := 27.8
@@ -36,12 +47,21 @@ const THROW_BTN := 512
 const DIVE := 1024
 const CANCEL := 2048
 const THROW_DOT := 0.65
-const SKILL_NAMES := ["弹力震波","魔影裂隙","火箭重拳","冰霜射线","毒雾","心动牵引"]
-const SKILL_HINTS := ["震飞周围敌人","冲刺，将两侧敌人吸向路径","重拳轰飞前方敌人","冻成冰块，可推、举、投","留下持续伤害的毒圈","拉近前方敌人并回血"]
+const SKILL_NAMES := ["弹力震波","魔影裂隙","火箭重拳","冰霜锥","毒雾","心动牵引"]
+const SKILL_HINTS := ["震飞周围敌人","冲刺，将两侧敌人吸向路径","重拳轰飞前方敌人","冻成冰块，可推、举、投","留下持续伤害的毒圈","拉近前方敌人，降低自身百分比"]
 const SKILL_CD := [4.2, 3.8, 4.6, 5.6, 5.4, 5.2]
-const SKILL_RANGES := [4.5,5.6,4.9,10.0,3.65,7.0]
-const FIST_RANGE := [3.26,3.05,3.60,3.88,3.42,3.15]
-const FIST_ANGLE := [44.0,49.0,40.0,35.0,61.0,54.0]
+const SKILL_RANGES := [4.5,5.6,4.9,13.0,3.65,5.8]
+# Base radii at full reach. Ice keeps the width of its original 10 m cast.
+const DEVIL_WIDTH := 2.65
+const DEVIL_CORE := 1.02
+const DEVIL_EDGE := Terrain.RADIUS-0.12
+const ICE_TIP := 10.0*tan(deg_to_rad(10.0))
+const SKILL_ANGLES := [180.0, rad_to_deg(atan(DEVIL_WIDTH/SKILL_RANGES[1])), 36.0,
+	rad_to_deg(atan(ICE_TIP/SKILL_RANGES[3])), 180.0, 44.0]
+const FIST_RANGE := [6.225,5.91,6.735,7.155,6.465,6.06]
+const FIST_ANGLE := [56.0,61.0,52.0,47.0,73.0,66.0]
+const ASSIST_DISTANCE := [1.05,0.78,0.95]
+const JAB_PLANT := 4./9. # Tracking jabs plant on tick four, connect on tick nine.
 const FIST_TIME := [0.176,0.14,0.236,0.218,0.201,0.158]
 const FIST_DAMAGE := [15,12,21,15,14,13]
 const RUN_SPEED := [8.8,9.8,8.0,8.45,8.25,9.25]
@@ -54,15 +74,24 @@ const OUTER_ROUTES := [
 	[Vector2(0.0,-16.85), Vector2(-11.0,12.7), Vector2(7.0,10.5)],
 ]
 const HEAVY_BONUS := 0.56
-const REACH := [FIST_RANGE[0], FIST_RANGE[0]+HEAVY_BONUS, 4.45]
-const HALF_ANGLE := [FIST_ANGLE[0], FIST_ANGLE[0]+14.0, 78.0]
-const HEIGHT_LIMIT := [1.65,1.65,1.90]
+const REACH := [FIST_RANGE[0], FIST_RANGE[0]+HEAVY_BONUS, 7.50]
+const HALF_ANGLE := [FIST_ANGLE[0], FIST_ANGLE[0]+14.0, 84.0]
+const HEIGHT_LIMIT := [2.45,2.85,3.20]
 const PICK_RANGE := 1.95
 const BLAST_RADIUS := 3.8
+const HIGH_THROW := 7.0
+const BOMB_FLIGHT := Bomb.HIGH_TIME
+const BOMB_FUSE := Bomb.FUSE
+const BOMB_RADIUS := Bomb.RADIUS
+const BOMB_BAT_DISTANCE := [2.50, 3.15, 3.50]
+const BOMB_CONTACT := 0.92
 const BOMB := 0
 const BOLT := 1
+const PARALYSIS_TIME := .50
 const HEART := 2
 const HAMMER := 3
+const HAMMER_TIME := 8.0
+const HAMMER_REFRESH := 2.0
 const HIT := 0
 const SWING := 1
 const STEP := 2
@@ -95,24 +124,51 @@ const RETURN_TIME := 0.145
 const HIT_TIME := 0.38
 const DEVIL_START := 6.0/60.0
 const DEVIL_RUN := 12.0/60.0
-const DEVIL_WIDTH := 2.65
-const DEVIL_CORE := 1.02
-const CAST_LENGTH := [0.54,22.0/60,0.50,0.38,0.34,0.39]
-const CAST_DELAY := [16.0/60,DEVIL_START,17.0/60,12.0/60,10.0/60,13.0/60]
+const CAST_LENGTH := [0.54,22.0/60,0.50,0.58,0.34,0.39]
+const CAST_DELAY := [16.0/60,DEVIL_START,17.0/60,22.0/60,10.0/60,13.0/60]
 
 signal effect(kind: int, at: Vector3, who: int, value: int, victim: int)
 
 func _emit_effect(kind:int, at:Vector3, who:int, value:int, victim:int=-1) -> void:
 	effect.emit(kind,at,who,value,victim)
 
+# These records hold values only. A replay may begin after a victim has
+# moved, shattered out of an ice block, or already left the arena.
+class Contact:
+	var id := -1
+	var at := Vector3.ZERO
+	var facing := Vector3.FORWARD
+	var source := Vector3.ZERO
+	var time := 0.0
+	var dir := Vector3.ZERO
+	var frozen := false
+	# A cloud or an outer rift can touch ice without making or breaking it.
+	var stuck_in_ice := false
+	var ice_dir := Vector3.ZERO
+	var armored := false
+	var core := false
+	var velocity := Vector3.ZERO
+
+class Sweep:
+	var caster := -1
+	var skin := 0
+	var origin := Vector3.ZERO
+	var facing := Vector3.FORWARD
+	var airborne := false
+	var hand := 1
+	var power := 0.0
+	var hits: Array[Contact] = []
+
 class Fighter:
 	var id: int
+	var active := true
 	# The slot never changes. A local game defaults to one skin per slot.
 	var skin: int = -1:
 		get:
 			return id if skin < 0 else skin
 	var p := Vector3.ZERO
 	var v := Vector3.ZERO
+	var previous_p := Vector3.INF
 	var facing := Vector3.FORWARD
 	var aim := Vector3.ZERO
 	var desired := Vector3.ZERO
@@ -121,14 +177,19 @@ class Fighter:
 	var jumps := 2
 	var grace := 0.0
 	var jump_buffer := 0.0
-	var hp := 100
+	var hp := 0 # Accumulated damage percentage since respawn
 	var score := 0
 	var damage := 0
 	var dead := 0.0
 	var shield := 0.0
 	var attacker := -1
 	var last_hit := 0.0
+	var hit_origin := Vector3.ZERO
+	var hit_path := PackedVector3Array()
+	var separation_left := 0.
 	var stun := 0.0
+	var wall_armed := false
+	var wall_stun := 0.0
 	var dash := 0.0
 	var cooldown := 0.0
 	var flash := 0.0
@@ -141,14 +202,34 @@ class Fighter:
 	var recovery := 0.0
 	var hammer := 0.0
 	var bolt := 0.0
+	var paralysis := 0.0
+	var rift_bolt := false
 	var held := -1
+	var bomb_age := 0.0
 	var throw_range := 7.0
-	var strike_reach := 3.26
-	var strike_angle := 44.0
+	var strike_offset := Vector3.ZERO # From chest to fist at full extension
+	var strike_lock := -1 # Authoritative target during the current swing
+	var strike_bomb := false
+	var strike_kick := false
+	var strike_reach := FIST_RANGE[0]
+	var strike_angle := FIST_ANGLE[0]
 	var strike_kind := 0
 	var strike_delay := 0.0
 	var punch_pending := false
 	var impact_dir := Vector3.ZERO
+	# The force is captured at contact, not recomputed from a moving caster.
+	# Use the real control clocks so carrying ice, hitstop and overlapping
+	# stuns cannot let a second presentation timer drift out of sync.
+	var reaction_skin := -1
+	var reaction_dir := Vector3.ZERO
+	var reaction_left:float:
+		get:
+			match reaction_skin:
+				0,2,5: return stun
+				1: return pull_left
+				3: return frozen
+				4: return poisoned
+			return 0.
 	var cast_length := 0.0
 	var cast_hits := 0
 	var cast_pending := false
@@ -156,6 +237,10 @@ class Fighter:
 	var pierce_stopped := false
 	var travel := 0.0
 	var travel_limit := 0.0
+	# Authoritative sweep origin. A dash can climb a slope after release.
+	var devil_origin := Vector3.ZERO
+	var rift_record: Sweep
+	var rift_release_clock := 0.0
 	var recoil_velocity := Vector3.ZERO
 	var pad_ready := true
 	var next_use := 0.0
@@ -168,6 +253,7 @@ class Fighter:
 	var poisoned := 0.0
 	var pull_left := 0.0
 	var pull_vector := Vector3.ZERO
+	var pull_step := 0.0 # Fraction of the pull curve not yet applied during hit stop.
 	var ko_start := Vector3.ZERO
 	var ko_dir := Vector3.ZERO
 	var cast := 0.0
@@ -195,6 +281,7 @@ class Fighter:
 	var pickup_buffer := 0.0
 	var hold_time := 0.0
 	var charge_armed := false
+	var release_buffered := false
 	var dive_power := 0.0
 	var dash_followup := 0.0
 	var dash_steer := Vector3.ZERO
@@ -217,20 +304,19 @@ class Drop:
 	var swapped_by := -1
 
 class Cloud:
+	var record: Sweep
+	var elapsed := -1.0
+	var hit_mask := 0
+	var bolt := false # Eligible only on the release pulse.
 	var p := Vector3.ZERO
+	var airborne := false
 	var owner := 0
 	var left := 3.2
 	var pulse := 0.0
 
-class Bomb:
-	var start: Vector3
-	var end: Vector3
-	var owner: int
-	var age := 0.0
-	func position() -> Vector3:
-		var t := clampf(age / 0.62, 0.0, 1.0)
-		return start.lerp(end, t) + Vector3.UP * (0.45 + 9.5 * t * (1.0 - t))
-
+var player_count: int = COUNT:
+	set(value):
+		player_count = clampi(value, 2, COUNT)
 var players: Array[Fighter] = []
 var drops: Array[Drop] = []
 var bombs: Array[Bomb] = []
@@ -238,6 +324,12 @@ var clouds: Array[Cloud] = []
 var clock := DURATION
 var countdown := 2.4
 var winner := -1
+var winning_victim := -1 # A timeout has no final knockout.
+var winning_origin := Vector3.ZERO
+var winning_path := PackedVector3Array()
+var sweep: Sweep = null
+var sweep_owner := -1
+var sweep_left := 0.
 var rng := RandomNumberGenerator.new()
 var active := false
 
@@ -250,14 +342,21 @@ func reset(my_slot: int) -> void:
 	clock = DURATION
 	countdown = 1.3
 	winner = -1
+	winning_victim = -1
+	winning_path.clear()
+	sweep = null
+	sweep_owner = -1
+	sweep_left = 0.
 	active = true
 	for i in COUNT:
 		var f := Fighter.new()
 		f.id = i
-		f.human = i == my_slot
+		f.active = i < player_count
+		f.human = f.active and i == my_slot
 		players.append(f)
-		_spawn(f, (i - my_slot) * TAU / COUNT)
-		f.shield = 0
+		if f.active:
+			_spawn(f, (i - my_slot) * TAU / player_count)
+			f.shield = 0
 	var kinds := [0, 1, 2, 3, rng.randi_range(0,3), rng.randi_range(0,3)]
 	kinds.shuffle()
 	for i in DROP_COUNT:
@@ -275,6 +374,7 @@ func set_skin(slot: int, skin: int) -> void:
 	# A late join can replace a bot during its windup. Never resolve that
 	# unfinished attack using a new fighter's hitbox or skill.
 	if skin != f.skin and (f.cast > 0 or f.fist > 0):
+		f.rift_record = null
 		f.cast_pending = false
 		f.cast = 0.0
 		f.punch_pending = false
@@ -283,6 +383,8 @@ func set_skin(slot: int, skin: int) -> void:
 		f.lunge = 0.0
 	f.skin = skin
 	if f.fist <= 0 and not f.punch_pending:
+		f.strike_bomb = false
+		f.strike_kick = false
 		f.strike_kind = 0
 		f.strike_delay = 0.0
 		f.strike_reach = FIST_RANGE[skin]
@@ -304,30 +406,35 @@ func _spawn(f: Fighter, a: float) -> void:
 	f.facing = -f.p.normalized()
 	f.p.y = level(f.p)
 	f.v = Vector3.ZERO
+	f.previous_p = Vector3.INF
 	f.desired = Vector3.ZERO
 	f.aim = f.facing
-	f.hp = 100
+	f.hp = 0
 	f.dead = 0.0
 	f.shield = 1.10
 	f.attacker = -1
 	f.last_hit = 0
+	f.hit_path.clear()
 	f.jumps = 2
 	f.grounded = true
 	f.grace = 0.10
 	f.dash = 0
 	f.cooldown = 0.0
 	f.stun = 0
+	f.wall_armed = false
+	f.wall_stun = 0.0
 	f.flash = 0
 	f.recovery = 0
 	f.fist = 0
-	f.power = 0
-	f.charging = false
-	f.holding = false
+	_cancel_charge(f)
 	f.jab_buffer = 0
 	f.jump_buffer = 0
 	f.hammer = 0
 	f.bolt = 0
+	f.paralysis = 0.
+	f.rift_bolt = false
 	f.held = -1
+	f.bomb_age = 0.0
 	f.pad_ready = true
 	f.strike_reach = FIST_RANGE[f.skin]
 	f.strike_angle = FIST_ANGLE[f.skin]
@@ -335,8 +442,14 @@ func _spawn(f: Fighter, a: float) -> void:
 	f.strike_delay = 0.0
 	f.punch_pending = false
 	f.impact_dir = Vector3.ZERO
+	_reaction(f)
+	f.strike_offset = Vector3.ZERO
+	f.strike_lock = -1
+	f.strike_bomb = false
+	f.strike_kick = false
 	f.cast_length = 0.0
 	f.cast_hits = 0
+	f.rift_record = null
 	f.cast_pending = false
 	f.cast_mask = 0
 	f.pierce_stopped = false
@@ -351,6 +464,7 @@ func _spawn(f: Fighter, a: float) -> void:
 	f.ice_flight = 0.0
 	f.poisoned = 0.0
 	f.pull_left = 0.0
+	f.pull_step = 0.0
 	f.pull_vector = Vector3.ZERO
 	f.ko_dir = Vector3.ZERO
 	f.ko_start = Vector3.ZERO
@@ -377,8 +491,6 @@ func _spawn(f: Fighter, a: float) -> void:
 	f.dive_buffer = 0.0
 	f.item_buffer = 0.0
 	f.pickup_buffer = 0.0
-	f.hold_time = 0.0
-	f.charge_armed = false
 	f.dive_power = 0.0
 	f.dash_followup = 0.0
 	f.bot_guard = 0.0
@@ -406,7 +518,7 @@ func _clear_drop(d: Drop) -> bool:
 		if d != other and other.delay <= 0 and d.p.distance_squared_to(other.p) < 7.6:
 			return false
 	for f in players:
-		if f.p.distance_squared_to(d.p) < 3.0:
+		if f.active and f.p.distance_squared_to(d.p) < 3.0:
 			return false
 	return true
 
@@ -445,10 +557,19 @@ func control(id: int, dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, 
 	if not active or id < 0 or id >= COUNT or winner >= 0:
 		return
 	var f := players[id]
-	if f.dead > 0:
+	if not f.active or f.dead > 0:
 		return
-	if buttons & CANCEL or f.frozen>0 or f.pull_left>0:
+	if buttons & CANCEL:
 		cancel_inputs(f)
+		return
+	# A held punch is already armed. Record the release even if this
+	# frame rejects movement and all new attacks. Its stored power stays
+	# unchanged until _punch_input can commit the single follow-up.
+	if buttons & UP and f.holding:
+		f.holding=false
+		f.release_buffered=f.charge_armed and f.charging and hard_controlled(f)
+	if f.frozen>0 or f.pull_left>0 or f.paralysis>0:
+		_clear_buffers(f)
 		return
 	if f.carrying>=0:
 		buttons &= THROW_BTN|JUMP
@@ -460,13 +581,10 @@ func control(id: int, dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, 
 	f.throw_range = clampf(throw_range,3.0,13.0)
 	if can_turn(f):
 		f.facing = f.aim
-	# Keep releases even while frozen, paused or counting down.
 	if buttons & GUARD_UP:
 		f.guard_held = false
 		f.guard = minf(f.guard,f.parry)
-	if buttons & UP:
-		f.holding = false
-	if countdown > 0.10:
+	if countdown > 0.10 or hard_controlled(f):
 		return
 	if buttons & GUARD_DOWN and f.guard_cd <= 0.14:
 		f.guard_buffer = 0.16
@@ -486,21 +604,28 @@ func control(id: int, dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, 
 	if buttons & DASH and f.cooldown <= 0.16:
 		f.dash_buffer = 0.19
 		f.dash_steer = f.desired.normalized() if f.desired.length_squared()>0.01 else f.aim
-	if buttons & DOWN and not (f.charge_armed and buttons & UP):
+	if buttons & DOWN and not f.charge_armed:
 		# One queued tap survives the current jab. Never stack up several
 		# future punches, and don't extend this window through other stuns.
 		f.jab_buffer = maxf(0.20,f.recovery+0.02) if f.fist>0 and f.strike_kind==0 else 0.20
 		f.holding = not (buttons & UP)
 		f.hold_time = 0.0
 		f.charge_armed = false
-	if countdown>0 or f.frozen>0 or f.stun>0 or f.hitstop>0:
+	if countdown>0 or f.hitstop>0:
 		return
 	_immediate(f)
 
 static func cancel_inputs(f:Fighter) -> void:
 	# Losing focus or handing a fighter back to AI is not a release to attack.
+	_clear_buffers(f)
+	_cancel_charge(f)
+
+static func _clear_buffers(f:Fighter) -> void:
+	# Being hit cancels queued actions and the current swing. The other
+	# hand keeps its existing hold, including any release awaiting recovery.
 	f.desired=Vector3.ZERO
-	f.holding=false
+	if not f.charge_armed:
+		f.holding=false
 	f.jab_buffer=0
 	f.skill_buffer=0
 	f.jump_buffer=0
@@ -509,11 +634,13 @@ static func cancel_inputs(f:Fighter) -> void:
 	f.dash_buffer=0
 	f.throw_buffer=0
 	f.dive_buffer=0
-	_cancel_charge(f)
 	_lower_guard(f)
 
+static func hard_controlled(f:Fighter) -> bool:
+	return f.stun>0 or f.wall_stun>0 or f.paralysis>0 or f.frozen>0 or f.pull_left>0 or f.dive_recovery>0
+
 static func can_turn(f:Fighter) -> bool:
-	return f.fist <= 0.103 and f.cast<=0.063 and f.frozen<=0.0 and f.pull_left<=0 and f.hitstop<=0
+	return f.fist<=0.103 and f.cast<=0.063 and f.hitstop<=0 and not hard_controlled(f)
 
 static func devil_running(f:Fighter) -> bool:
 	if f.skin!=1 or f.cast<=0:
@@ -535,6 +662,9 @@ static func punch_pose(f:Fighter, elapsed:float=0.0) -> Vector2:
 	var left:=f.fist-(elapsed if f.hitstop<=0 else 0.0)
 	if f.punch_pending and f.strike_delay>0.0:
 		var u:=clampf(1.0-(left-RETURN_TIME)/f.strike_delay,0,1)
+		if f.strike_kind==0 and f.strike_angle>0.:
+			var pull:=smoothstep(0.,JAB_PLANT,u)*(1.-smoothstep(JAB_PLANT,.80,u))
+			return Vector2(smoothstep(JAB_PLANT,1.,u),pull)
 		var draw:=smoothstep(0.0,0.29,u)*(1.0-smoothstep(0.29,0.78,u))
 		return Vector2(smoothstep(0.21,1.0,u),draw)
 	var duration:=0.103 if f.strike_kind==0 else 0.133
@@ -546,9 +676,12 @@ static func _lower_guard(f:Fighter) -> void:
 	f.guard_held=false
 	f.guard_buffer=0
 
-static func _cancel_charge(f:Fighter) -> void:
+static func _cancel_charge(f:Fighter,keep_button:=false) -> void:
+	if not keep_button:
+		f.holding=false
 	f.charging=false
 	f.charge_armed=false
+	f.release_buffered=false
 	f.hold_time=0
 	f.power=0
 
@@ -611,7 +744,7 @@ func _nearest(f: Fighter, max_dist: float, facing_bias: float) -> int:
 	var choice := -1
 	var best := 99999.0
 	for g in players:
-		if g == f or g.dead > 0 or g.shield > 0:
+		if not g.active or g == f or g.dead > 0 or g.shield > 0:
 			continue
 		var dif := g.p - f.p
 		var dist := dif.length()
@@ -657,7 +790,9 @@ func _think(f: Fighter, dt: float) -> void:
 			flags |= JUMP
 		if here.length() > Terrain.RADIUS - 0.35:
 			flags |= DASH
-		control(f.id, -here.normalized(), flags)
+		if f.held==BOMB and f.bomb_age>=BOMB_FUSE-1.8:
+			flags |= USE
+		control(f.id, -here.normalized(), flags, -here.normalized(), HIGH_THROW)
 		return
 	if f.target < 0 or players[f.target].dead > 0 or players[f.target].shield > 0 or rng.randf() < 0.095:
 		f.target = _nearest(f, Terrain.RADIUS*2.0 + 1.0, 0.35)
@@ -673,7 +808,7 @@ func _think(f: Fighter, dt: float) -> void:
 		dir = offset.normalized()
 		look = dir
 		dist = offset.length()
-		var can_react:=f.bot_threat==f.target and f.reaction<=0 and f.stun<=0 and f.frozen<=0
+		var can_react:=f.bot_threat==f.target and f.reaction<=0 and not hard_controlled(f)
 		if can_react:
 			f.reaction=99.0
 		if can_react and rival.guard>0 and dist<THROW_RANGE and f.throw_cd<=0:
@@ -708,18 +843,23 @@ func _think(f: Fighter, dt: float) -> void:
 			flags |= SKILL
 			f.bot_special = SKILL_CD[f.skin]+rng.randf_range(0.6,2.6)
 	if f.held >= 0 and f.next_use <= 0:
-		if f.held == BOMB and dist < 13.0:
-			look = flat(players[f.target].p + players[f.target].v * 0.24 - f.p).normalized()
+		if f.held == BOMB and (dist < 13.0 or f.bomb_age >= BOMB_FUSE-1.8):
+			if f.target>=0:
+				look = flat(players[f.target].p + players[f.target].v * 0.24 - f.p).normalized()
+			else:
+				look = -here.normalized() if not here.is_zero_approx() else f.facing
+			dist = maxf(dist,BLAST_RADIUS+1.0)
 			flags |= USE
-		elif (f.held == HEART and f.hp <= 78) or f.held == BOLT or (f.held == HAMMER and dist < 6.5):
+		elif f.held != BOMB and _can_collect(f,f.held):
 			flags |= USE
-	if dist > 2.2 and f.held < 0:
+	# A bot carrying a bomb can still pursue bonuses. Preserve its aim on a throw.
+	if dist > 2.2 and not (flags & USE):
 		var best := minf(5.5, dist * 0.85)
 		for d in drops:
-			if d.delay > 0 or (d.kind == HEART and f.hp > 75):
+			if d.delay > 0 or not _available_drop(f,d.kind) or (d.kind == HEART and f.hp < 25):
 				continue
 			var delta := flat(d.p - f.p)
-			var cost := (delta.length()+absf(d.p.y-f.p.y)*0.6) * (0.42 if d.kind == HEART and f.hp < 50 else 1.0)
+			var cost := (delta.length()+absf(d.p.y-f.p.y)*0.6) * (0.42 if d.kind == HEART and f.hp > 50 else 1.0)
 			if cost < best:
 				best = cost
 				dir = delta.normalized()
@@ -749,66 +889,245 @@ static func angle_for(skin: int, kind: int) -> float:
 	return FIST_ANGLE[skin] + (14.0 if kind == 1 else 0.0)
 
 static func special_length(at: Vector3, facing: Vector3, skin: int) -> float:
+	var reach: float = SKILL_RANGES[skin]
+	if skin==1 and Cover.on_island(at):
+		# Stop the warning and both swept cones at the same edge as the
+		# body. A fighter already over water can still dash back to land.
+		var offset := flat(at)
+		var along := offset.dot(facing)
+		var margin := DEVIL_EDGE*DEVIL_EDGE-offset.length_squared()
+		reach=clampf(sqrt(maxf(0.,along*along+margin))-along,0.,reach)
 	if skin == 1 or skin == 3:
-		return Cover.clearance(at,facing,SKILL_RANGES[skin],0.56 if skin==1 else 0.04)
-	return SKILL_RANGES[skin]
+		return Cover.clearance(at,facing,reach,0.56 if skin==1 else 0.04)
+	return reach
 
 static func attack_type(f: Fighter) -> int:
 	if f.hammer > 0:
 		return 2
 	return 1 if f.power >= 0.54 or f.dash>0.0 or f.dash_followup>0.0 else 0
 
-static func vertical_limit(f:Fighter,kind:int) -> float:
-	if f.grounded:
-		return HEIGHT_LIMIT[kind]
-	return 1.10 if kind==2 else 0.90
+static func vertical_limit(_f:Fighter,kind:int) -> float:
+	return HEIGHT_LIMIT[kind]
 
 static func invulnerable(f: Fighter) -> bool:
-	return f.dead > 0 or f.shield > 0 or f.dash > 0.025 or f.hitstop > 0
+	return not f.active or f.dead > 0 or f.shield > 0 or f.dash > 0.025 or f.hitstop > 0
 
-static func in_sector(f: Fighter, g: Fighter, kind: int, facing: Vector3) -> bool:
-	if f == g or invulnerable(g):
+static func _clear_line(a:Vector3, b:Vector3) -> bool:
+	if Cover.blocked(a,b):
 		return false
-	var delta := g.p - f.p
-	var across := flat(delta)
-	var reach := reach_for(f.skin,kind)
-	if absf(delta.y) > vertical_limit(f,kind) or across.length_squared() > reach*reach:
-		return false
-	if not f.grounded and g.grounded and delta.y < -0.05:
-		return false
-	if facing.dot(across.normalized()) < cos(deg_to_rad(angle_for(f.skin,kind))):
-		return false
-	if Cover.blocked(f.p+Vector3.UP,g.p+Vector3.UP):
-		return false
-	# A ridge between the two heads blocks the blow.
-	for ratio in [0.27,0.5,0.73]:
-		var p := f.p.lerp(g.p,ratio)
-		if level(p) > p.y + 0.91:
+	# Solid ridges obstruct attacks. A segment over the water has no floor.
+	for ratio in [0.25,0.5,0.75]:
+		var p := a.lerp(b,ratio)
+		if flat(p).length_squared()<=Terrain.RADIUS*Terrain.RADIUS and level(p) > p.y:
 			return false
 	return true
+
+static func in_sector(f: Fighter, g: Fighter, kind: int, facing: Vector3) -> bool:
+	if not f.active or f == g or invulnerable(g):
+		return false
+	var delta := g.p - f.p
+	var reach := reach_for(f.skin,kind)
+	if absf(delta.y) > vertical_limit(f,kind) or delta.length_squared() > reach*reach:
+		return false
+	var across := flat(delta)
+	if across.length_squared()>0.0001 and facing.dot(across.normalized()) < cos(deg_to_rad(angle_for(f.skin,kind))):
+		return false
+	return _clear_line(f.p+Vector3.UP,g.p+Vector3.UP)
+
+static func contact_radius(kind:int) -> float:
+	return HAMMER_RADIUS if kind==2 else (HEAVY_RADIUS if kind==1 else CONTACT_RADIUS)
+
+# The broad sector selects one aim point. Facing stays planar so that aiming
+# above or below the horizon never translates the fighter or steers a jump.
+static func strike_target(f:Fighter,kind:int,facing:Vector3,roster:Array,preferred:int=-1) -> Fighter:
+	var best: Fighter
+	var cost := INF
+	for g:Fighter in roster:
+		if not in_sector(f,g,kind,facing):
+			continue
+		if g.id == preferred:
+			return g
+		var delta := g.p-f.p
+		var alignment := facing.dot(flat(delta).normalized())
+		var score := delta.length() + 2.4*(1.0-alignment)
+		if score < cost:
+			cost = score
+			best = g
+	return best
+
+static func follows_target(f:Fighter) -> bool:
+	# A zero aperture is a committed straight stroke, also in room snapshots.
+	if f.fist>.103:
+		return f.strike_angle>0.
+	return not f.charging and f.dash<=0. and f.dash_followup<=0.
+
+static func straight_offset(f:Fighter,kind:int,facing:Vector3,roster:Array) -> Vector3:
+	# Only the depth of first contact can change. A sidestep or jump out of
+	# the straight punch's path won't bend the trajectory or turn the body.
+	var distance := reach_for(f.skin,kind)
+	var radius := contact_radius(kind)
+	for g:Fighter in roster:
+		if g==f or invulnerable(g):
+			continue
+		var delta := g.p-f.p
+		var depth := delta.dot(facing)
+		if depth<=.0 or depth>=distance or (delta-facing*depth).length_squared()>radius*radius:
+			continue
+		if _clear_line(f.p+Vector3.UP,g.p+Vector3.UP):
+			distance=depth
+	return facing*distance
+
+func first_bomb(f:Fighter, path:Vector3, lead:float=0.0) -> Bomb:
+	if bombs.is_empty() or path.is_zero_approx():
+		return null
+	var first: Bomb
+	var origin := f.p+Vector3.UP
+	var axis := path.normalized()
+	var nearest := path.length()+0.0001
+	var planar := flat(path)
+	for b in bombs:
+		var age := b.age+lead
+		# Once clear of the throwing hand anyone can bat it. A spent
+		# fuse or a second hit on the same frame cannot intercept a swing.
+		if age>=BOMB_FUSE-0.00001 or (b.owner==f.id and age-b.thrown_at<0.12) or age-b.reflected_at<0.065:
+			continue
+		var pos := b.position(lead)
+		var delta := pos-origin
+		var depth := delta.dot(axis)
+		# Permit contact at the attacker's feet, but stop at the chosen
+		# opponent even if the bomb behind them overlaps the glove radius.
+		if depth < -BOMB_RADIUS or depth >= nearest or delta.dot(planar)>planar.length_squared()+0.0001:
+			continue
+		if (delta-axis*maxf(0.0,depth)).length_squared()>BOMB_CONTACT*BOMB_CONTACT:
+			continue
+		if _clear_line(origin,pos):
+			nearest = depth
+			first = b
+	return first
+
+func _aim_punch(f:Fighter, contact_kind:int=-1) -> bool:
+	var path: Vector3
+	var target: Fighter
+	if f.strike_angle<=0.:
+		path = straight_offset(f,f.strike_kind,f.facing,players)
+	else:
+		target = strike_target(f,f.strike_kind,f.facing,players,f.strike_lock)
+		path = target.p-f.p if target else f.facing*f.strike_reach
+	# Punches resolve before the bomb clock advances, so the exact remaining
+	# windup predicts the pre-tick position on the eventual contact frame.
+	var lead := maxf(0.0,f.fist-RETURN_TIME) if f.punch_pending else 0.0
+	var bomb := first_bomb(f,path,lead)
+	f.strike_bomb = bomb != null
+	f.strike_kick = f.grounded and bomb != null and bomb.grounded(lead)
+	if bomb:
+		f.strike_lock = -1
+		f.strike_offset = bomb.position(lead)-f.p-Vector3.UP
+		if contact_kind>=0:
+			_deflect(f,contact_kind,bomb,path)
+		return false
+	f.strike_lock = target.id if target else -1
+	f.strike_offset = path
+	return target != null or f.strike_angle<=0.
+
+func _assist_step(f:Fighter,dt:float,preview:bool=false) -> Vector3:
+	# Tracking jabs use the draw-back for travel. Do not impart
+	# velocity, add height, double up with a dash or pull someone off a ledge.
+	if not f.punch_pending or f.lunge_pending or f.strike_delay<=0.:
+		return Vector3.ZERO
+	var now := 1.-(f.fist-RETURN_TIME-(dt if preview else .0))/f.strike_delay
+	var plant := JAB_PLANT if f.strike_kind==0 and f.strike_angle>0. else 1.
+	var pulse := smoothstep(.0,plant,now)-smoothstep(.0,plant,now-dt/f.strike_delay)
+	if pulse<=.000001:
+		return Vector3.ZERO
+	var shift:Vector3
+	if f.strike_angle<=0.:
+		# Plant the lead foot even on a miss. No sideways correction,
+		# extra airborne thrust, or shove through a point-blank opponent.
+		if not f.grounded:
+			return Vector3.ZERO
+		shift=f.facing*minf(ASSIST_DISTANCE[1]*pulse,maxf(0.,f.strike_offset.length()-1.40))
+	else:
+		if f.strike_lock<0:
+			return Vector3.ZERO
+		var target := players[f.strike_lock]
+		if not in_sector(f,target,f.strike_kind,f.facing):
+			return Vector3.ZERO
+		var delta := flat(target.p-f.p)
+		var gap := delta.length()
+		if gap <= 1.90:
+			return Vector3.ZERO
+		var direction := delta/gap
+		var weight := smoothstep(1.90,4.15,gap)*clampf(1.+f.desired.dot(direction),0.,1.)
+		shift=direction*minf(gap-1.90,ASSIST_DISTANCE[f.strike_kind]*pulse*weight)
+	var next := f.p + shift
+	if flat(next).length() > Terrain.RADIUS-.20 and flat(next).length_squared()>flat(f.p).length_squared():
+		return Vector3.ZERO
+	if f.grounded and Cover.floor_at(next,f.p.y+.08,.24)<f.p.y-.40:
+		return Vector3.ZERO
+	return shift
+
+static func _poison_contains(at:Vector3, airborne:bool, target:Vector3) -> bool:
+	var delta := target-at
+	if (not airborne and delta.y<0.0) or delta.length_squared()>POISON_RADIUS*POISON_RADIUS:
+		return false
+	# Lift the sight ray just clear of the emitting deck.
+	return _clear_line(at if airborne else at+Vector3.UP*0.08,target)
+
+# Use full, unobstructed reach for the slope. A wall cuts off the cone
+# at its current width instead of expanding the short cast to full width.
+static func cone_radius(skin:int, along:float, core:=false) -> float:
+	var radius := ICE_TIP if skin==3 else (DEVIL_CORE if core else DEVIL_WIDTH)
+	return radius * clampf(along/SKILL_RANGES[skin],0.,1.)
+
+# Ice and the rift have flat ends. Rocket and heart have rounded ends.
+static func skill_contains(f:Fighter,g:Fighter) -> bool:
+	if not f.active or not g.active or f==g or f.dead>0 or g.dead>0:
+		return false
+	var source := f.p+Vector3.UP
+	var target := g.p+Vector3.UP
+	if f.skin==4:
+		return _poison_contains(f.p if f.grounded else source, not f.grounded, target)
+	var offset := target-source
+	var length := special_length(source,f.facing,f.skin)
+	if f.skin==1 or f.skin==3:
+		var along := offset.dot(f.facing)
+		if along<-.00001 or along>length+.00001:
+			return false
+		var axis := f.facing*along
+		var radius := cone_radius(f.skin,along)+.00001
+		if (offset-axis).length_squared()>radius*radius:
+			return false
+		if f.skin==1:
+			source+=axis
+	else:
+		if offset.length_squared()>length*length:
+			return false
+		if f.skin!=0 and offset.normalized().dot(f.facing)<cos(deg_to_rad(SKILL_ANGLES[f.skin])):
+			return false
+	return _clear_line(source,target)
 
 func _guarded(f:Fighter, g:Fighter) -> bool:
 	if g.guard<=0 or g.facing.dot(flat(f.p-g.p).normalized())<0.10:
 		return false
 	var where := g.p+Vector3.UP+g.facing*0.64
 	if g.parry>0:
-		f.stun=0.36
-		f.hitstop=0.065
+		f.stun=maxf(f.stun,0.36)
+		f.hitstop=maxf(f.hitstop,0.065)
 		f.v=-f.facing*6.5
 		f.fist=0
 		f.combo=0
 		f.combo_left=0.0
 		f.dash=0.0
 		f.lunge=0.0
-		f.jab_buffer=0
-		_cancel_charge(f)
+		f.recovery=0
+		_clear_buffers(f)
 		g.cooldown=0
 		g.recovery=0
 		g.guard_cd=minf(0.55,g.guard_cd)
 		_emit_effect(PARRY,where,g.id,f.id)
 	else:
 		g.v += flat(g.p-f.p).normalized()*6.8
-		f.hitstop=0.025
+		f.hitstop=maxf(f.hitstop,0.025)
 		g.guard=maxf(0,g.guard-0.19)
 		_emit_effect(BLOCK,where,g.id,f.id)
 	return true
@@ -816,7 +1135,7 @@ func _guarded(f:Fighter, g:Fighter) -> bool:
 func nearby_ice(f:Fighter) -> Fighter:
 	var best:=ICE_RANGE+0.001
 	var closest:Fighter
-	if f.frozen>0 or f.dead>0 or f.carrying>=0 or Cover.occupied(_lift_at(f),0.22):
+	if not f.active or f.frozen>0 or f.dead>0 or f.carrying>=0 or Cover.occupied(_lift_at(f),0.22):
 		return null
 	for ice in players:
 		if ice.frozen<=0 or ice.carried_by>=0 or ice.ice_flight>0 or invulnerable(ice):
@@ -850,6 +1169,11 @@ func _break_ice(ice:Fighter) -> void:
 	if ice.carried_by>=0:
 		_drop_ice(players[ice.carried_by])
 	ice.frozen=0
+	if ice.reaction_skin==3:
+		if ice.pull_left>0.:
+			_reaction(ice,1,ice.impact_dir)
+		else:
+			_reaction(ice)
 	ice.ice_thrower=-1
 	ice.ice_flight=0.0
 	_emit_effect(ICE_BREAK,ice.p+Vector3.UP,ice.id,0,ice.id)
@@ -861,8 +1185,7 @@ func _handle_ice(f:Fighter) -> bool:
 		ice.ice_thrower=f.id
 		ice.ice_flight=0.90
 		ice.frozen=maxf(1.0,ice.frozen)
-		ice.attacker=f.id
-		ice.last_hit=4.0
+		_credit_hit(f,ice)
 		ice.v=ice_velocity(f.facing)
 		f.recoil_velocity=-f.facing*3.5
 		_emit_effect(ICE_THROW,ice.p+Vector3.UP,f.id,0,ice.id)
@@ -904,7 +1227,7 @@ func _check_flight(ice:Fighter,prev:Vector3,dt:float) -> void:
 	if ice.grounded or collision or ice.ice_flight<=0:
 		_break_ice(ice)
 		ice.v=direction*3.0+Vector3.UP*1.4
-		ice.stun=0.12
+		ice.stun=maxf(ice.stun,0.12)
 		ice.grounded=false
 
 func _throw_enemy(f:Fighter) -> void:
@@ -927,14 +1250,15 @@ func _throw_enemy(f:Fighter) -> void:
 	f.strike_kind=1
 	f.strike_angle=minf(angle_for(f.skin,1),rad_to_deg(acos(THROW_DOT)))
 	f.strike_reach=THROW_RANGE
+	f.strike_offset=f.facing*THROW_RANGE
+	f.strike_bomb=false
+	f.strike_kick=false
 	if _handle_ice(f):
 		return
 	var grabbed:Fighter
 	var nearest:=THROW_RANGE+0.001
 	for g in players:
-		if g.cast_pending:
-			continue
-		if not in_sector(f,g,0,f.facing) and not in_sector(f,g,1,f.facing):
+		if g.cast_pending or absf(g.p.y-f.p.y)>1.65 or not in_sector(f,g,1,f.facing):
 			continue
 		var d:=flat(g.p-f.p)
 		if d.length()<nearest and d.normalized().dot(f.facing)>=THROW_DOT:
@@ -946,18 +1270,32 @@ func _throw_enemy(f:Fighter) -> void:
 		return
 	_lower_guard(grabbed)
 	_hit(f,grabbed,f.facing,14,15.5)
-	grabbed.v.y=8.4
-	grabbed.stun=0.235
+	grabbed.v.y=maxf(grabbed.v.y,8.4)
+	grabbed.stun=maxf(grabbed.stun,.32)
+	_electrify(f,grabbed,f.bolt>0.)
 	_emit_effect(THROW,grabbed.p+Vector3.UP,f.id,grabbed.id)
+
+# Each attack snapshots its charge once, so an area hit (or the inner
+# part of a multi-frame rift) can tag every victim of that same attack.
+# Only direct, unarmored contacts reach this point. Hazards and projectiles
+# use _hit independently and cannot spend a later charge.
+static func _electrify(f:Fighter, g:Fighter, charged:bool) -> void:
+	if not charged or g.cast_pending or g.dead>0. or not g.active:
+		return
+	f.bolt=0.
+	_clear_buffers(g)
+	g.paralysis=maxf(g.paralysis,PARALYSIS_TIME)
 
 func _slam(f:Fighter) -> void:
 	var power := f.dive_power
 	_cancel_dive(f)
 	f.dive_recovery = DIVE_RECOVERY
-	f.recovery = DIVE_RECOVERY
+	# A second punch cooldown here would pause in hit stop and outlast the landing.
+	f.recovery = 0.0
 	f.v = Vector3.ZERO
 	f.shield=0.0
 	_emit_effect(SLAM,f.p,f.id,0)
+	var charged := f.bolt>0.
 	for g in players:
 		if f==g or invulnerable(g):
 			continue
@@ -967,23 +1305,26 @@ func _slam(f:Fighter) -> void:
 		if _guarded(f,g):
 			continue
 		_hit(f,g,d.normalized() if d.length()>0.01 else f.facing,roundi(15+11*power),9.5+5.5*power,HEAVY_STOP)
+		_electrify(f,g,charged)
 
-func _deflect(f:Fighter,kind:int) -> void:
-	for i in bombs.size():
-		var old:=bombs[i]
-		var pos:=old.position()
-		var diff:=pos-f.p-Vector3.UP
-		if old.owner==f.id or absf(diff.y)>1.45 or flat(diff).length()>f.strike_reach+0.25:
-			continue
-		if flat(diff).length()>0.42 and flat(diff).normalized().dot(f.facing)<cos(deg_to_rad(angle_for(f.skin,kind)+8.0)):
-			continue
-		if Cover.blocked(f.p+Vector3.UP,pos):
-			continue
-		var b:=bomb_for(f,f.facing,f.throw_range,pos-Vector3.UP*0.45)
-		bombs[i]=b
-		f.lunge_pending=false
-		f.hitstop=maxf(f.hitstop,0.033)
-		_emit_effect(REFLECT,pos,f.id,old.owner)
+func _deflect(f:Fighter,kind:int,old:Bomb=null,path:Vector3=Vector3.ZERO) -> void:
+	if path.is_zero_approx():
+		path = f.strike_offset if not f.strike_offset.is_zero_approx() else f.facing*f.strike_reach
+	if not old:
+		old = first_bomb(f,path)
+		if not old:
+			return
+	# The glove stops on the near surface. Its impulse follows
+	# the original swing, including for off-center hits with a straight punch.
+	var heading := flat(path).normalized()
+	if heading.is_zero_approx():
+		heading = f.facing
+	var pos := old.position()
+	f.strike_kick = f.grounded and old.grounded()
+	bombs[bombs.find(old)] = bomb_for(f,heading,BOMB_BAT_DISTANCE[kind],pos-Vector3.UP*BOMB_RADIUS,old.age)
+	f.lunge_pending=false
+	f.hitstop=maxf(f.hitstop,0.033)
+	_emit_effect(REFLECT,pos,f.id,old.owner)
 
 func _strike(f: Fighter) -> void:
 	_lower_guard(f)
@@ -999,20 +1340,20 @@ func _strike(f: Fighter) -> void:
 		_emit_effect(LUNGE,f.p+Vector3.UP,f.id,0)
 	f.strike_reach = reach_for(f.skin,kind)
 	f.strike_kind=kind
-	f.strike_angle=angle_for(f.skin,kind)
+	f.strike_angle=0. if rushing or f.charging or f.power>0. else angle_for(f.skin,kind)
+	f.strike_lock=-1
 	var frames:=9
 	if kind==2 or strength>0.36:
 		frames=16
 	if rushing:
 		frames=12 if strength>0.36 else 8
-	if f.bolt>0:
-		frames-=1
 	f.strike_delay=frames/60.0
 	f.punch_pending=true
 	f.hand *= -1
 	f.fist = RETURN_TIME+f.strike_delay
+	_aim_punch(f)
 	var reset:=0.083 if kind==0 else 0.103
-	f.recovery = maxf(f.strike_delay+reset,(FIST_TIME[f.skin] + 0.105 * strength) * (0.85 if f.bolt > 0 else 1.0))
+	f.recovery = maxf(f.strike_delay+reset,FIST_TIME[f.skin]+0.105*strength)
 	f.charging = false
 	f.jab_buffer = 0
 	f.shield = 0
@@ -1021,9 +1362,15 @@ func _strike(f: Fighter) -> void:
 	f.lunge_strength=strength
 
 func _resolve_punch(f:Fighter) -> void:
-	if f.dead>0 or f.hitstop>0 or f.stun>0 or f.frozen>0 or f.fist<=0:
+	if f.fist<=0:
+		f.strike_bomb=false
+		f.strike_kick=false
 		return
-	if f.punch_pending and f.fist<=RETURN_TIME+0.0001:
+	if f.dead>0 or f.hitstop>0 or hard_controlled(f):
+		return
+	if f.punch_pending and f.fist>RETURN_TIME+0.0001:
+		_aim_punch(f)
+	elif f.punch_pending:
 		f.punch_pending=false
 		f.fist=RETURN_TIME
 		_emit_effect(SWING,f.p+Vector3.UP,f.id,f.strike_kind)
@@ -1033,10 +1380,19 @@ func _resolve_punch(f:Fighter) -> void:
 
 func _punch_contact(f:Fighter,kind:int,strength:float,rushing:bool) -> void:
 	var long_arm := kind==2
-	_deflect(f,kind)
+	if not _aim_punch(f,kind):
+		return
+	var contact := f.p+Vector3.UP+f.strike_offset
+	var radius := contact_radius(kind)
 	var landed := false
+	var charged := f.bolt>0.
 	for g in players:
-		if not in_sector(f, g, kind, f.facing):
+		if g==f or invulnerable(g):
+			continue
+		var chest := g.p+Vector3.UP
+		if f.strike_angle<=0. and (g.p-f.p).dot(f.facing)<=0.:
+			continue
+		if chest.distance_squared_to(contact)>radius*radius or not _clear_line(f.p+Vector3.UP,chest) or not _clear_line(contact,chest):
 			continue
 		f.lunge_pending=false
 		if _guarded(f,g):
@@ -1048,13 +1404,16 @@ func _punch_contact(f:Fighter,kind:int,strength:float,rushing:bool) -> void:
 			f.combo_left = 1.08
 			landed = true
 		var dir := flat(g.p - f.p).normalized()
+		if dir.is_zero_approx():
+			dir = f.facing
 		var finisher := f.combo==3
 		var damage: int = FIST_DAMAGE[f.skin] + roundi(22 * strength) + (12 if long_arm else 0) + (6 if finisher else 0) + (8 if rushing else 0)
 		if not f.human:
 			damage = roundi(damage * 0.83)
 		var force := (17.0 if finisher else 6.2) + strength * 12.0 + (5.6 if long_arm else 0.0) + (6.0 if rushing else 0.0)
 		var pause:=HEAVY_STOP if kind!=0 or force>11 else LIGHT_STOP
-		_hit(f, g, dir, damage, force,pause)
+		_hit(f, g, dir, damage, force,pause,true,true)
+		_electrify(f,g,charged)
 	if landed and f.stun<=0:
 		# One impulse per punch, independent of targets hit. Movement input
 		# remains responsive and cover still constrains the recoil.
@@ -1063,40 +1422,88 @@ func _punch_contact(f:Fighter,kind:int,strength:float,rushing:bool) -> void:
 		if rushing:
 			f.v-=f.facing*maxf(0,f.v.dot(f.facing)-2.5)
 
-func _hit(f: Fighter, g: Fighter, dir: Vector3, damage: int, force: float, pause:float=0.0, stop_attacker:=true) -> void:
+# Keep the positions at the instant score ownership changes. An attacker may
+# have walked away or respawned by the time the victim reaches the sea.
+static func _credit_hit(f:Fighter,g:Fighter) -> void:
+	g.attacker=f.id
+	g.last_hit=4.
+	g.hit_origin=f.p
+	g.hit_path=PackedVector3Array([g.p])
+
+func _save_finish(f:Fighter,g:Fighter) -> void:
+	winning_origin=g.hit_origin if not g.hit_path.is_empty() else f.p
+	if g.hit_path.is_empty() or g.hit_path[-1]!=g.p:
+		g.hit_path.append(g.p)
+	# Preserve exact endpoints and sample the intervening physics frames once,
+	# so the local camera and every spectator see the same trajectory.
+	var count:=mini(REPLAY_POINTS,g.hit_path.size())
+	winning_path.resize(count)
+	for i in count:
+		winning_path[i]=g.hit_path[roundi(float(i)*(g.hit_path.size()-1)/maxi(1,count-1))]
+
+func _hit(f: Fighter, g: Fighter, dir: Vector3, damage: int, force: float, pause:float=0.0,
+		stop_attacker:=true, wall_launch:=false, fixed_stun:=0.0) -> void:
 	# Check only the victim here. A single sweep or blast must finish testing
 	# all of its targets even after the first contact stops the attacker.
-	if winner >= 0 or invulnerable(g):
+	# Only a bomb may hit its own owner. A dash, guard, cast or hitstop
+	# cannot cancel that risk, and a self-hit never earns points or damage.
+	var self_blast := f==g
+	if winner>=0 or not f.active or g.dead>0 or (not self_blast and invulnerable(g)):
 		return
-	var armored := g.cast_pending and damage < g.hp
+	var armored := g.cast_pending and not self_blast
 	if not armored:
 		_interrupt(g)
-	g.hp -= damage
-	f.damage += damage
-	g.attacker = f.id
-	g.last_hit = 4.0
-	g.hitstop = pause if pause>0 else (HEAVY_STOP if force>11 else LIGHT_STOP)
+	g.hp = mini(MAX_PERCENT,g.hp+damage)
+	if self_blast:
+		g.dash = 0.0
+		g.shield = 0.0
+		g.attacker = -1
+		g.last_hit = 0.0
+		g.hit_path.clear()
+	else:
+		f.damage += damage
+		_credit_hit(f,g)
+	g.hitstop = maxf(g.hitstop,pause if pause>0 else (HEAVY_STOP if force>11 else LIGHT_STOP))
 	if stop_attacker and f.dead<=0:
 		f.hitstop = maxf(f.hitstop, g.hitstop)
 	g.impact_dir=dir
 	g.flash = HIT_TIME * (1.0 if force>11 else 0.78)
 	if not armored:
-		g.stun = 0.067 + force * 0.005
-		g.v = dir * (force * (1.0 + (100 - g.hp) * 0.004)) + Vector3.UP * (2.6 + force * 0.20)
+		# Smooth growth past 100%. Limit the top speed so a single 60 Hz
+		# step stays shorter than a fighter and cannot skip a thin wall.
+		var growth := g.hp / (g.hp+260.0)
+		var speed := force + minf(1.9*force+12.0,75.0-force)*growth
+		# The first part of the arc is forced, then steering and recovery
+		# moves return in midair. Higher percentages gain height as well as range.
+		var lift := 2.6 + force*.20 + growth*15.
+		# A follow-up redirects the body, but cannot cut short the previous
+		# control window. Heart and rift have fixed motion durations.
+		var duration := fixed_stun if fixed_stun>0 else minf(.115 + force*.0075 + growth*.86, 1.58*lift/GRAVITY)
+		g.stun = maxf(g.stun,duration)
+		g.wall_armed = wall_launch and f.skin==2
+		g.v = dir*speed + Vector3.UP*lift
 		g.grounded = false
 		g.jumps = mini(g.jumps, 1)
 	_emit_effect(HIT, g.p + Vector3.UP, f.id, damage, g.id)
-	if g.hp <= 0:
-		_out(g)
 
-func _interrupt(g:Fighter) -> void:
+static func _reaction(f:Fighter,skin:=-1,direction:=Vector3.ZERO) -> void:
+	f.reaction_skin=skin
+	f.reaction_dir=direction
+
+func _interrupt(g:Fighter, replace_motion:=true) -> void:
+	g.rift_record=null
 	_drop_ice(g)
-	_break_ice(g)
-	g.pull_left=0.0
+	if replace_motion:
+		g.wall_armed = false
+		_break_ice(g)
+		g.pull_left=0.0
+		g.pull_step=0.0
+		_reaction(g)
 	if g.cast_pending:
 		_emit_effect(SKILL_RESULT,g.p+Vector3.UP,g.id,0,g.id)
+	_clear_buffers(g)
 	g.punch_pending=false
-	g.jab_buffer=0
+	g.recovery=0.0
 	g.lunge_pending=false
 	g.cast=0.0
 	g.cast_pending=false
@@ -1104,40 +1511,49 @@ func _interrupt(g:Fighter) -> void:
 	g.recoil_velocity=Vector3.ZERO
 	_cancel_dive(g)
 	g.dash_followup = 0.0
-	_lower_guard(g)
-	_cancel_charge(g)
 	g.fist = 0
+	g.strike_bomb = false
+	g.strike_kick = false
 
-func _out(g: Fighter) -> void:
-	if winner >= 0:
+func _out(g: Fighter, finisher:=false) -> void:
+	if winner >= 0 or not g.active or g.dead > 0:
 		return
+	if g.held == BOMB:
+		_drop_bomb(g)
 	_interrupt(g)
+	_cancel_charge(g)
+	g.stun=0.0
+	g.wall_stun=0.0
 	g.dive_recovery=0.0
 	g.poisoned=0.0
+	g.paralysis=0.
+	g.bolt=0.
 	g.ko_start=g.p
 	g.ko_dir=flat(g.v).normalized()
 	if g.ko_dir.is_zero_approx():
 		g.ko_dir=flat(g.p).normalized() if flat(g.p).length()>0.01 else -g.facing
 	g.hp = 0
 	g.dead = KO_TIME
-	var killer := g.attacker if g.last_hit > 0 else -1
+	var killer := g.attacker if g.last_hit>0 and g.attacker>=0 and players[g.attacker].active else -1
 	if killer >= 0:
 		players[killer].score += 1
 		if players[killer].score >= LIMIT:
 			winner = killer
-	_emit_effect(KNOCKOUT, g.p + Vector3.UP * 0.8, g.id, killer)
+			winning_victim = g.id
+			_save_finish(players[killer],g)
+	_emit_effect(KNOCKOUT, g.p + Vector3.UP * 0.8, g.id, killer, g.id if finisher else -1)
 	if killer>=0:
 		var score:=players[killer].score
 		if score==1:
 			for other in players:
-				if other.id!=killer and other.score>0:
+				if other.active and other.id!=killer and other.score>0:
 					return
 		if score==1 or score==LIMIT-1 or score==LIMIT:
 			_emit_effect(MILESTONE,g.p,killer,score)
 
 func _special(f: Fighter) -> void:
+	_reaction(f)
 	_lower_guard(f)
-	_cancel_charge(f)
 	_cancel_dive(f)
 	f.lunge=0
 	f.dash=0
@@ -1166,108 +1582,146 @@ func _special(f: Fighter) -> void:
 	else:
 		_release_skill(f)
 
-func _result(f:Fighter) -> void:
-	if f.cast_hits==COUNT-1:
-		# Shared punctuation, only for a true sweep. Movement and controller
-		# state are never rewound and menu input remains live.
-		for g in players:
-			if g.dead<=0:
-				g.hitstop=maxf(g.hitstop,0.19)
+static func _start_record(f:Fighter) -> Sweep:
+	var record := Sweep.new()
+	record.caster=f.id
+	record.skin=f.skin
+	record.origin=f.p
+	record.facing=f.facing
+	record.airborne=not f.grounded
+	record.hand=f.hand
+	record.power=f.power
+	return record
+
+static func _contact(g:Fighter, source:Vector3, time:float, dir:Vector3, preserves_ice:=false) -> Contact:
+	var hit := Contact.new()
+	hit.id=g.id
+	hit.at=g.p
+	hit.facing=g.facing
+	hit.source=source
+	hit.time=time
+	hit.dir=dir
+	hit.armored=g.cast_pending
+	if preserves_ice and g.frozen>0.:
+		hit.stuck_in_ice=true
+		hit.ice_dir=g.reaction_dir if g.reaction_skin==3 else g.impact_dir
+	return hit
+
+func _result(f:Fighter, record:Sweep=null) -> void:
+	# A sweep extends the announcement, never the control lock.
+	if record:
+		f.cast_hits=record.hits.size()
+	if f.cast_hits==player_count-1:
+		# Signal handlers and the room transport consume this synchronously.
+		sweep=record
+		sweep_owner=f.id
+		sweep_left=SWEEP_DURATION
 	_emit_effect(SKILL_RESULT,f.p+Vector3.UP,f.id,f.cast_hits)
 
 func _release_skill(f:Fighter) -> void:
 	f.cast_pending=false
+	var record := _start_record(f)
 	var source:=f.p+Vector3.UP
-	var length:=special_length(source,f.facing,f.skin)
 	_emit_effect(SPECIAL,source,f.id,f.skin)
 	if f.skin==1:
-		f.travel_limit=length
+		f.rift_record=record
+		f.rift_release_clock=clock
+		f.rift_bolt=f.bolt>0.
+		f.devil_origin=f.p
+		f.travel_limit=special_length(source,f.facing,f.skin)
 		f.shield=DEVIL_RUN+0.075
 		f.v=Vector3.ZERO
 		return
 	if f.skin==4:
 		var cloud:=Cloud.new()
+		cloud.record=record
+		cloud.bolt=f.bolt>0.
 		cloud.owner=f.id
-		cloud.p=f.p
-		cloud.p.y=Cover.floor_at(f.p,f.p.y+0.1)
+		cloud.airborne=not f.grounded
+		cloud.p=source if cloud.airborne else f.p
 		for i in range(clouds.size()-1,-1,-1):
 			if clouds[i].owner == f.id:
 				clouds.remove_at(i)
 		clouds.append(cloud)
 		return
+	var charged := f.bolt>0.
+	var finishers := 0
 	for g in players:
-		if g==f or invulnerable(g) or winner>=0:
+		if winner>=0 or invulnerable(g) or not skill_contains(f,g):
 			continue
-		var offset:=flat(g.p-f.p)
-		var bearing:=offset.normalized()
-		var forward:=f.facing.dot(offset)
-		if absf(f.p.y-g.p.y)>1.7 or Cover.blocked(source,g.p+Vector3.UP):
-			continue
-		if f.skin==3:
-			if forward<0 or forward>length or absf(f.facing.cross(offset).y)>0.95:
-				continue
-		elif offset.length()>length:
-			continue
-		if level(f.p.lerp(g.p,0.5)) > (g.p.y + f.p.y) * 0.5 + 1.0:
-			continue
+		var offset:=g.p-f.p
+		var bearing:=flat(offset).normalized()
+		if bearing.is_zero_approx():
+			bearing=f.facing
 		var factor:=1.0 if f.human else 0.78
-		var before:=g.hp
+		# The number visible before the shockwave is the one that counts.
+		var finish := f.skin==0 and g.hp>=LAUGH_FINISH and not g.cast_pending
+		var hit := _contact(g,record.origin,0.,-offset.normalized() if f.skin==5 else bearing)
 		match f.skin:
 			0:
-				_hit(f,g,bearing,roundi(22*factor),16.5)
+				_hit(f,g,bearing,roundi(22*factor),LAUGH_FORCE)
 			2:
-				if bearing.dot(f.facing)>=cos(deg_to_rad(36.0)):
-					_hit(f,g,bearing,roundi(35*factor),19.5)
+				_hit(f,g,bearing,roundi(35*factor),19.5,0.0,true,true)
 			3:
 				_hit(f,g,bearing,roundi(16*factor),2.0)
 				if g.dead<=0 and not g.cast_pending:
-					cancel_inputs(g)
+					_clear_buffers(g)
 					g.frozen=ICE_TIME
 					g.v=Vector3.ZERO
-					_emit_effect(ICE_FORM,g.p+Vector3.UP,f.id,0,g.id)
+					hit.frozen=true
 			5:
-				if bearing.dot(f.facing)>=cos(deg_to_rad(55.0)):
-					_hit(f,g,-bearing,roundi(14*factor),5.0)
-					if g.dead<=0 and not g.cast_pending:
-						g.stun=0.25
-						g.v=-bearing*clampf((offset.length()-1.5)*3.32,0.0,17.4)
-					f.hp=mini(100,f.hp+9)
-		if g.hp<before:
-			f.cast_hits+=1
-	_result(f)
+				_hit(f,g,-bearing,roundi(14*factor),5.0,0.0,true,false,.25)
+				if g.dead<=0 and not g.cast_pending:
+					g.v=-offset.normalized()*clampf((offset.length()-1.5)*3.32,0.0,17.4)
+				f.hp=maxi(0,f.hp-9)
+		if not hit.armored:
+			_reaction(g,f.skin,hit.dir)
+		if hit.frozen:
+			_emit_effect(ICE_FORM,g.p+Vector3.UP,f.id,0,g.id)
+		_electrify(f,g,charged)
+		hit.velocity=g.v
+		record.hits.append(hit)
+		if finish:
+			finishers |= 1<<g.id
+		f.cast_hits+=1
+	_result(f,record)
+	# Finish resolving a simultaneous shockwave even on match point.
+	if finishers:
+		for g in players:
+			if finishers & (1<<g.id):
+				_out(g,true)
 
 func _devil_step(f:Fighter,dt:float) -> void:
-	# Move the body through the telegraphed lane. Sweep only this tick's
+	# Move the body through the telegraphed cone. Sweep only this tick's
 	# segment and mark each target once, including through hit stop.
 	var elapsed:=f.cast_length-f.cast-DEVIL_START
 	var t:=clampf((elapsed+dt)/DEVIL_RUN,0.0,1.0)
 	var advance:=maxf(0.0,f.travel_limit*(0.5-0.5*cos(t*PI))-f.travel)
 	var previous:=f.p
 	var next:=previous+f.facing*advance
-	if flat(next).length()>Terrain.RADIUS-0.12:
-		next=flat(next).limit_length(Terrain.RADIUS-0.12)+Vector3.UP*previous.y
-	f.p=Cover.resolve(previous,next)
-	if f.grounded:
-		var floor_y:=Cover.floor_at(f.p,previous.y+0.3,0.24)
-		if absf(floor_y-previous.y)<0.58:
-			f.p.y=floor_y
-		else:
-			f.grounded=false
+	if Cover.on_island(previous) and flat(next).length()>DEVIL_EDGE:
+		next=flat(next).limit_length(DEVIL_EDGE)+Vector3.UP*previous.y
+	var motion:=Cover.move_body(previous,next,f.grounded)
+	f.p=motion.p
+	f.grounded=motion.grounded
 	f.travel+=flat(f.p-previous).length()
-	var segment:=flat(f.p-previous)
+	# Project on the original ray. Using this frame's leading radius for
+	# every target would widen the cone by up to one entire movement step.
+	var start:=f.facing.dot(previous-f.devil_origin)
+	var finish:=f.facing.dot(f.p-f.devil_origin)
 	for g in players:
 		if f==g or invulnerable(g) or (f.cast_mask & (1<<g.id)) or winner>=0:
 			continue
-		var delta:=flat(g.p-previous)
-		var along:=f.facing.dot(delta)
-		if along < -0.001 or along>segment.length()+0.001:
+		var along:=f.facing.dot(g.p-f.devil_origin)
+		if along < start-.00001 or along>finish+.00001:
 			continue
-		var lateral:=delta-f.facing*along
+		var lane:=f.devil_origin+f.facing*along
+		var lateral:=g.p-lane
 		var across:=lateral.length()
-		var core:=across<=DEVIL_CORE+0.00001
-		if across>DEVIL_WIDTH+0.00001 or absf(g.p.y-f.p.y)>1.7:
+		if across>cone_radius(1,along)+.00001:
 			continue
-		if Cover.blocked(g.p-lateral+Vector3.UP,g.p+Vector3.UP):
+		var core:=across<=cone_radius(1,along,true)+.00001
+		if not _clear_line(lane+Vector3.UP,g.p+Vector3.UP):
 			continue
 		if not core and (g.carried_by>=0 or g.ice_flight>0 or g.cast_pending):
 			continue
@@ -1277,31 +1731,47 @@ func _devil_step(f:Fighter,dt:float) -> void:
 		var damage:=0
 		var inward:=-lateral.normalized() if across>0.001 else Vector3.ZERO
 		var grounded:=g.grounded
+		# The animation clock stops briefly on core contact. The match
+		# clock still advances, preserving the true spacing between hits.
+		var time := maxf(elapsed,f.rift_release_clock-clock)
+		var hit := _contact(g,f.p,maxf(0.,time),inward,not core)
+		hit.core=core
 		if core:
 			damage=23 if f.human else 18
 			# An earlier suction-only contact must not consume the dash's
 			# single impact pause. Later victims still have their own stop.
-			_hit(f,g,inward if not inward.is_zero_approx() else f.facing,damage,2.0,LIGHT_STOP,not f.pierce_stopped)
+			_hit(f,g,inward if not inward.is_zero_approx() else f.facing,damage,2.0,LIGHT_STOP,not f.pierce_stopped,false,DEVIL_RUN)
 			f.pierce_stopped=true
+			_electrify(f,g,f.rift_bolt)
 		elif g.frozen<=0:
 			_interrupt(g)
 		if g.dead<=0 and not g.cast_pending:
-			cancel_inputs(g)
+			_clear_buffers(g)
 			g.dash=0.0
 			g.pull_left=DEVIL_RUN
+			g.pull_step=0.0
 			g.pull_vector=-lateral
 			g.impact_dir=inward
-			g.stun=DEVIL_RUN
-			g.grounded=grounded
+			if g.frozen<=0.:
+				_reaction(g,1,inward)
+			g.stun=maxf(g.stun,DEVIL_RUN)
+			g.grounded=grounded and lateral.y>=-0.001
 			g.v=Vector3.ZERO
+		hit.velocity=g.v
+		if f.rift_record:
+			f.rift_record.hits.append(hit)
 		_emit_effect(PIERCE,g.p+Vector3.UP,f.id,damage,g.id)
 	if t>=0.999 or winner>=0:
 		f.cast=minf(f.cast,CAST_LENGTH[1]-DEVIL_START-DEVIL_RUN-0.002)
-		_result(f)
+		var record := f.rift_record
+		f.rift_record=null
+		_result(f,record)
 
 func _poison(dt:float) -> void:
 	for i in range(clouds.size()-1,-1,-1):
 		var cloud := clouds[i]
+		# A newly created cloud pulses on the release tick at t = 0.
+		cloud.elapsed=0. if cloud.elapsed<0. else cloud.elapsed+dt
 		cloud.left -= dt
 		cloud.pulse -= dt
 		if cloud.left<=0.00001:
@@ -1310,47 +1780,120 @@ func _poison(dt:float) -> void:
 		if cloud.pulse>0.00001:
 			continue
 		cloud.pulse=0.40
+		var owner := players[cloud.owner]
+		var charged := cloud.bolt and owner.bolt>0. and owner.dead<=0.
+		cloud.bolt=false
 		for g in players:
 			if winner>=0 or g.id==cloud.owner or invulnerable(g) or g.dash>0:
 				continue
-			if flat(g.p-cloud.p).length()>POISON_RADIUS or absf(g.p.y-cloud.p.y)>POISON_HEIGHT or Cover.blocked(g.p+Vector3.UP,cloud.p+Vector3.UP):
+			if not _poison_contains(cloud.p,cloud.airborne,g.p+Vector3.UP):
 				continue
-			g.hp -= 7
+			var hit: Contact
+			if cloud.record and not (cloud.hit_mask & (1<<g.id)):
+				hit=_contact(g,cloud.record.origin,cloud.elapsed,Vector3.ZERO,true)
+			g.hp=mini(MAX_PERCENT,g.hp+7)
 			players[cloud.owner].damage+=7
-			g.attacker=cloud.owner
-			g.last_hit=4.0
+			_credit_hit(players[cloud.owner],g)
 			g.poisoned=0.44
+			# A damage pulse does not change an existing physical reaction.
+			if not g.cast_pending and g.frozen<=0. and g.pull_left<=0. and g.stun<=0.:
+				_reaction(g,4)
+			if charged and not g.cast_pending:
+				# A cloud has no impact that could shatter ice or redirect a launch.
+				_interrupt(g,false)
+				_electrify(owner,g,true)
+			if hit:
+				hit.velocity=g.v
+				cloud.record.hits.append(hit)
 			_emit_effect(TOXIN,g.p+Vector3.UP,cloud.owner,7,g.id)
-			if g.hp<=0:
-				_out(g)
+			if not (cloud.hit_mask & (1<<g.id)):
+				cloud.hit_mask |= 1<<g.id
+				# Count distinct contacts on this cloud even if its owner respawns.
+				owner.cast_hits=0
+				for id in player_count:
+					owner.cast_hits+=int(bool(cloud.hit_mask & (1<<id)))
+				if owner.cast_hits==player_count-1:
+					_result(owner,cloud.record)
+
+static func _build_charge(f:Fighter,dt:float) -> void:
+	f.hold_time=minf(CHARGE_TIME, f.hold_time+dt)
+	if f.hold_time>=0.135:
+		f.charging=true
+		f.power=clampf((f.hold_time-0.135)/(CHARGE_TIME-0.135),0,1)
 
 func _punch_input(f:Fighter, dt:float) -> void:
 	# Fire on the press. A deliberate hold winds up the opposite hand for
 	# a follow-through. A quick release can never trigger a second attack.
 	if f.jab_buffer>0 and f.recovery<=0:
-		_cancel_charge(f)
+		_cancel_charge(f,true)
 		_strike(f)
 		f.charge_armed=f.holding and f.stun<=0
 		return
 	if not f.charge_armed:
 		return
-	f.hold_time=minf(CHARGE_TIME, f.hold_time+dt)
-	if f.hold_time>=0.135:
-		f.charging=true
-		f.power=clampf((f.hold_time-0.135)/(CHARGE_TIME-0.135),0,1)
-	# Full power is a stable state. Only a real release commits the blow,
-	# using the current aim and positions rather than the original jab's.
-	if not f.holding:
-		if f.hold_time>=0.235 and f.recovery<=0.02:
-			f.charge_armed=false
-			_strike(f)
+	if f.holding:
+		_build_charge(f,dt)
+		return
+	# A visible charge released under control has already been confirmed.
+	# The short-tap filter still applies to ordinary, uninterrupted jabs.
+	if not f.release_buffered and (f.hold_time<0.235 or f.recovery>0.02):
+		_cancel_charge(f)
+	elif f.recovery<=0.02:
+		f.charge_armed=false
+		f.release_buffered=false
+		_strike(f)
+
+static func steer_velocity(horizontal:Vector3, desired:Vector3, grounded:bool, dt:float) -> Vector3:
+	# Ease out of each change of input. Cap acceleration so a fighter
+	# recovering from a launch can't discard all momentum in a single tick.
+	var braking := desired.is_zero_approx()
+	var reversing := horizontal.dot(desired)<0.
+	var rate := (37. if braking else 25.) if grounded else (19. if braking else 14.)
+	var limit := (158. if grounded else 78.) * (1.47 if reversing or braking else 1.)
+	var change := (desired-horizontal)*(1.-exp(-rate*dt))
+	var velocity := horizontal+change.limit_length(limit*dt)
+	if not braking and not reversing:
+		# A rolling turn keeps most of the stride instead of bringing the
+		# fighter to a half-stop each time a diagonal key is pressed.
+		var floor_speed := minf(horizontal.length(),desired.length())
+		if velocity.length_squared()<floor_speed*floor_speed:
+			velocity=velocity.normalized()*lerpf(velocity.length(),floor_speed,.76)
+	return desired if velocity.distance_squared_to(desired)<.0225 else velocity
+
+static func _remaining(seconds:float, dt:float) -> float:
+	return seconds-dt if seconds>dt+.00001 else 0.0
+
+func _advance_control(f:Fighter, dt:float) -> void:
+	# All effects count down on the same clock, including during hit stop.
+	# Process the whole roster before any attack can set a new timer.
+	f.stun = _remaining(f.stun,dt)
+	f.wall_stun = _remaining(f.wall_stun,dt)
+	f.paralysis = _remaining(f.paralysis,dt)
+	f.dive_recovery = _remaining(f.dive_recovery,dt)
+	if f.stun<=0:
+		f.wall_armed = false
+	if f.frozen>0:
+		if f.frozen<=dt+.00001:
+			_break_ice(f)
 		else:
-			_cancel_charge(f)
+			f.frozen-=dt
+	if f.pull_left>0:
+		# Preserve the complete displacement without extending the lock
+		# if a contact pause blocks movement for part of the curve.
+		var before := 1.0-f.pull_left/DEVIL_RUN
+		f.pull_left = _remaining(f.pull_left,dt)
+		var after := 1.0-f.pull_left/DEVIL_RUN
+		f.pull_step += pull_progress(after)-pull_progress(before)
+	if f.reaction_skin>=0 and f.reaction_left<=0.:
+		_reaction(f)
 
 func _walk(f: Fighter, dt: float) -> void:
+	# Charge follows held input, including blocked frames and carried ice.
+	# Actual release still goes through the normal controllable branch below.
+	if f.charge_armed and f.holding and hard_controlled(f):
+		_build_charge(f,dt)
 	if f.hitstop>0:
 		return
-	f.dive_recovery = maxf(0.0, f.dive_recovery - dt)
 	if f.dive_windup > 0:
 		f.dive_windup = maxf(0.0, f.dive_windup - dt)
 		if f.dive_windup <= 0:
@@ -1366,11 +1909,8 @@ func _walk(f: Fighter, dt: float) -> void:
 	f.skill_cd = maxf(0,f.skill_cd-dt)
 	f.cast = maxf(0,f.cast-dt)
 	f.poisoned=maxf(0,f.poisoned-dt)
-	if f.frozen>0:
-		if f.frozen<=dt+0.00001:
-			_break_ice(f)
-		else:
-			f.frozen-=dt
+	if f.reaction_skin==4 and f.poisoned<=0.:
+		_reaction(f)
 	f.combo_left = maxf(0,f.combo_left-dt)
 	if f.combo_left<=0:
 		f.combo = 0
@@ -1379,14 +1919,16 @@ func _walk(f: Fighter, dt: float) -> void:
 	f.shield = maxf(0, f.shield - dt)
 	f.last_hit -= dt
 	f.flash = maxf(0, f.flash - dt)
-	f.stun = maxf(0, f.stun - dt)
 	f.recovery = maxf(0, f.recovery - dt)
 	f.fist = maxf(0, f.fist - dt)
 	f.hammer = maxf(0, f.hammer - dt)
-	f.bolt = maxf(0, f.bolt - dt)
 	f.next_use = maxf(0.0, f.next_use - dt)
 	if f.carried_by>=0:
 		return
+	# The free hand can cast while the other keeps charging, even during a
+	# rift dash. Releasing mid-cast banks the current power until recovery.
+	if f.cast>0 and f.charge_armed and f.holding and not hard_controlled(f):
+		_build_charge(f,dt)
 	if f.cast_pending and f.cast_length-f.cast+0.0001>=CAST_DELAY[f.skin]:
 		_release_skill(f)
 	if devil_running(f):
@@ -1398,21 +1940,19 @@ func _walk(f: Fighter, dt: float) -> void:
 		f.dash_followup=0.085
 	f.dash = maxf(0, f.dash - dt)
 	f.grace = maxf(0, f.grace - dt)
-	var pulled:=f.pull_left>0
+	var pulled:=f.pull_left>0 or f.pull_step>0
 	if pulled:
-		# Only the perpendicular projection changes. Integrate the ease curve
-		# over this tick so every target finishes on the original dash line.
-		var before:=1.0-f.pull_left/DEVIL_RUN
-		f.pull_left=f.pull_left-dt if f.pull_left>dt+0.00001 else 0.0
-		var after:=1.0-f.pull_left/DEVIL_RUN
-		var progress:=pull_progress(after)-pull_progress(before)
-		f.v=f.pull_vector*progress/dt+Vector3.UP*f.v.y
+		f.v=f.pull_vector*f.pull_step/dt
+		f.pull_step=0.0
 	elif f.frozen>0:
 		if f.ice_flight<=0:
 			f.v=flat(f.v).move_toward(Vector3.ZERO,dt*7.2)+Vector3.UP*f.v.y
 	elif f.cast>0.065:
 		f.v=Vector3.UP*f.v.y
-	elif f.stun <= 0 and f.frozen <= 0 and f.dive_recovery <= 0:
+	elif (f.paralysis>0. or f.wall_stun>0.) and f.stun<=0.:
+		# An unsteerable fighter coasts to rest like a neutral controller.
+		f.v=steer_velocity(flat(f.v),Vector3.ZERO,f.grounded,dt)+Vector3.UP*f.v.y
+	elif not hard_controlled(f):
 		_immediate(f)
 		if f.throw_buffer>0 and f.throw_cd<=0 and f.fist<=0.103:
 			_throw_enemy(f)
@@ -1457,8 +1997,7 @@ func _walk(f: Fighter, dt: float) -> void:
 				f.dash_dir=f.dash_dir.lerp(f.desired.normalized(),0.24).normalized()
 			f.v = f.dash_dir * 23.5 + Vector3.UP * f.v.y
 		else:
-			var speed: float = RUN_SPEED[f.skin] * (1.0 if f.human else 0.88) * (1.42 if f.bolt > 0 else 1.0)
-			var accel := 175.0 if f.grounded else 82.0
+			var speed: float = RUN_SPEED[f.skin] * (1.0 if f.human else 0.88)
 			if f.charging:
 				speed *= 0.94
 			if f.guard>0:
@@ -1469,13 +2008,9 @@ func _walk(f: Fighter, dt: float) -> void:
 			var horizontal:=flat(f.v)
 			if f.dash_followup>0:
 				horizontal=horizontal.limit_length(speed*1.12)
-			if f.lunge>0.06:
-				accel=42.0
-			elif horizontal.dot(desired)<0.0 or desired.is_zero_approx():
-				accel*=1.55
-			var velocity := horizontal.move_toward(desired, accel * dt)
+			var velocity := horizontal.move_toward(desired,42.*dt) if f.lunge>.06 else steer_velocity(horizontal,desired,f.grounded,dt)
 			f.v = velocity + Vector3.UP * f.v.y
-		if not f.diving and f.cast<=0.065:
+		if not f.diving and f.cast<=0.0:
 			_punch_input(f,dt)
 	f.jump_buffer -= dt
 	f.jab_buffer -= dt
@@ -1487,30 +2022,35 @@ func _walk(f: Fighter, dt: float) -> void:
 	f.dash_buffer -= dt
 	if f.hitstop>0 or f.dive_windup>0:
 		return
-	f.v.y -= GRAVITY * dt
+	if not pulled:
+		f.v.y -= GRAVITY * dt
 	var prev := f.p
-	f.p += (f.v+f.recoil_velocity) * dt
+	f.p += (f.v+f.recoil_velocity) * dt + _assist_step(f,dt)
 	if pulled and f.pull_left<=0:
 		# The final tick's average speed is not the exit velocity of the
 		# curve. Stop on the seam instead of carrying that speed past it.
-		f.v=Vector3.UP*f.v.y
+		f.v=Vector3.ZERO
 	f.recoil_velocity = f.recoil_velocity.move_toward(Vector3.ZERO,dt*48.0)
-	f.p = Cover.resolve(prev,f.p)
+	var motion := Cover.move_body(prev,f.p,f.grounded)
+	f.p = motion.p
 	if f.carrying>=0 and Cover.occupied(_lift_at(f),0.20):
 		f.p=prev
 		f.v=Vector3.ZERO
-	var cap := Cover.ceiling(f.p,prev.y+Cover.BODY_HEIGHT)
-	if f.v.y>0 and f.p.y + Cover.BODY_HEIGHT>cap:
-		f.p.y = cap - Cover.BODY_HEIGHT
+	else:
+		f.grounded = motion.grounded
+	if motion.ceiling_hit:
 		f.v.y = 0.0
-	var floor_y := Cover.floor_at(f.p,prev.y+0.08,0.24)
-	var inside := flat(f.p).length() <= Terrain.RADIUS
-	var above := prev.y >= level(prev)-0.15 or f.p.y >= floor_y-0.58
-	var stepping := f.grounded and prev.y-floor_y<0.53
-	if inside and (stepping or (above and f.p.y <= floor_y and f.v.y <= 0)):
-		f.p.y = floor_y
+	# A wall strike requires launch velocity into a solid side face. Floors,
+	# ceilings, climbing banks, body separation and crossing the rim do not count.
+	if f.stun>0.0 and f.v.dot(motion.wall_normal)<-0.25:
+		if f.wall_armed:
+			f.wall_armed = false
+			f.wall_stun = maxf(f.wall_stun,WALL_STUN_BONUS)
+			f.v = Vector3.UP*minf(0.0,f.v.y)
+		elif not pulled and f.ice_flight<=0.0:
+			f.v = f.v.slide(motion.wall_normal)
+	if f.grounded:
 		f.v.y = 0
-		f.grounded = true
 		f.grace = 0.11
 		f.jumps = 2
 		if f.diving:
@@ -1525,32 +2065,26 @@ func _walk(f: Fighter, dt: float) -> void:
 			f.v.y = 18.1
 			_emit_effect(PAD,f.p,f.id,0)
 	else:
-		if inside and f.p.y < floor_y - 0.15 and not above:
-			# Don't cut through the cliff when returning from over the sea.
-			f.p.x = prev.x
-			f.p.z = prev.z
-		f.grounded = false
 		if f.grace <= 0:
 			f.jumps = mini(f.jumps, 1)
-		if f.p.y < Terrain.SEA_LEVEL or flat(f.p).length() > Terrain.RADIUS + 6.0:
+		if not Cover.on_island(f.p) and (f.p.y <= Terrain.SEA_LEVEL or flat(f.p).length() >= RING_OUT_RADIUS):
 			_out(f)
 	if f.ice_flight>0:
 		_check_flight(f,prev,dt)
 
 static func _push_footing(f: Fighter, shift: Vector3) -> void:
-	var old := f.p
-	f.p = Cover.resolve(old,old+shift)
-	# A shove down a continuous slope keeps the feet planted. Falling off a
-	# box, bridge or island edge still goes through the normal gravity step.
-	if f.grounded and flat(f.p).length_squared() <= Terrain.RADIUS*Terrain.RADIUS and is_equal_approx(old.y,level(old)):
-		var ground := level(f.p)
-		if ground < old.y and is_equal_approx(ground,Cover.floor_at(f.p, old.y+0.12,0.24)):
-			f.p.y = ground
+	var motion := Cover.move_body(f.p,f.p+shift,f.grounded)
+	f.p = motion.p
+	f.grounded = motion.grounded and f.v.y<=0.0
 
 static func _separates(f:Fighter) -> bool:
-	return f.dead<=0 and f.hitstop<=0 and f.dash<=0 and not devil_running(f) and f.carried_by<0 and f.ice_flight<=0 and f.pull_left<=0
+	return f.active and f.dead<=0 and f.hitstop<=0 and f.dash<=0 and not devil_running(f) and f.carried_by<0 and f.ice_flight<=0 and f.pull_left<=0
 
 func _separate() -> void:
+	# A dash can end inside another body. Resolve deep overlaps over several
+	# steps, with one movement budget per fighter even in a six-player pile.
+	for f in players:
+		f.separation_left=.14
 	for f in players:
 		if not _separates(f):
 			continue
@@ -1571,23 +2105,49 @@ func _separate() -> void:
 				var speed:=clampf(pusher.v.dot(normal),0,8.4)
 				if speed>0.2 and not Cover.blocked(ice.p+Vector3.UP,pusher.p+Vector3.UP):
 					ice.v+=normal*maxf(0,speed-ice.v.dot(normal))
-					ice.attacker=pusher.id
-					ice.last_hit=4.0
-			var push := n * ((spacing - dist) * 0.5)
-			_push_footing(g,push)
-			_push_footing(f,-push)
-		if f.grounded and flat(f.p).length() <= Terrain.RADIUS:
-			var y := Cover.floor_at(f.p,f.p.y+0.12,0.24)
-			if f.p.y-y > 0.52:
-				f.grounded = false
-			else:
-				f.p.y = y
+					_credit_hit(pusher,ice)
+			var half:=(spacing-dist)*.5
+			var a:=minf(half,f.separation_left)
+			var b:=minf(half,g.separation_left)
+			if b>0.:
+				_push_footing(g,n*b)
+				g.separation_left-=b
+			if a>0.:
+				_push_footing(f,-n*a)
+				f.separation_left-=a
+
+static func _can_collect(f: Fighter, kind: int) -> bool:
+	match kind:
+		BOMB:
+			return f.held < 0
+		HEART:
+			return f.hp > 0
+		BOLT:
+			return f.bolt <= 0.0
+		HAMMER:
+			return f.hammer <= HAMMER_REFRESH
+	return false
+
+func _available_drop(f:Fighter, kind:int) -> bool:
+	if not _can_collect(f,kind):
+		return false
+	if kind != BOMB:
+		return true
+	# Reserve one projectile slot for each live fuse, including held bombs.
+	# A newly respawned pickup must never prevent a player throwing in time.
+	var reserved := bombs.size()
+	for holder in players:
+		if holder.active and holder.held==BOMB:
+			reserved += 1
+	return reserved < DROP_COUNT
 
 func nearby_drop(f: Fighter) -> Drop:
+	if not f.active or f.dead>0 or f.frozen>0 or f.carrying>=0 or f.carried_by>=0:
+		return null
 	var nearest: Drop
 	var best := PICK_RANGE * PICK_RANGE
 	for d in drops:
-		if d.delay > 0 or absf(d.p.y-f.p.y)>1.3:
+		if d.delay > 0 or absf(d.p.y-f.p.y)>1.3 or not _available_drop(f,d.kind):
 			continue
 		var dist := d.p.distance_squared_to(f.p)
 		if dist < best and not Cover.blocked(f.p+Vector3.UP,d.p+Vector3.UP):
@@ -1596,55 +2156,96 @@ func nearby_drop(f: Fighter) -> Drop:
 	return nearest
 
 func _collect(d: Drop, f: Fighter) -> void:
+	if d.delay>0 or not _available_drop(f,d.kind):
+		return
 	f.pickup_buffer=0
-	var old := f.held
-	f.held = d.kind
-	if old >= 0:
-		d.kind = old
-		d.swapped_by = f.id
-		d.life = 12.0
+	d.delay = rng.randf_range(3.2, 5.4)
+	if d.kind == BOMB:
+		f.held = BOMB
+		f.bomb_age = 0.0
+		f.next_use = 0.22
+		_emit_effect(TAKE, d.p + Vector3.UP, f.id, BOMB)
 	else:
-		d.delay = rng.randf_range(3.2, 5.4)
-	f.next_use = 0.22
-	_emit_effect(TAKE, d.p + Vector3.UP, f.id, f.held)
+		_use_item(f, d.kind)
 
-static func bomb_for(f: Fighter, dir: Vector3, length: float, launch:=Vector3.INF) -> Bomb:
+static func bomb_for(f: Fighter, dir: Vector3, length: float, launch:=Vector3.INF, reflected_at:float=-1.0) -> Bomb:
 	var b := Bomb.new()
 	b.owner = f.id
 	b.start = f.p + Vector3.UP * 0.88 if launch==Vector3.INF else launch
-	b.end = flat(f.p + dir * clampf(length,3.0,13.0)).limit_length(Terrain.RADIUS-0.16)
-	b.end.y = Cover.floor_at(b.end,b.start.y+2.25)
-	var last := b.start + Vector3.UP*0.45
-	# The ballistic guide and the authoritative throw use the same terrain samples.
-	for i in range(1,24):
-		b.age = i * 0.62 / 24.0
-		var pos := b.position()
-		if pos.y < level(pos)+0.28 or Cover.blocked(last,pos):
-			b.end = Vector3(last.x,Cover.floor_at(last,last.y+0.06),last.z)
-			break
-		last = pos
-	b.age = 0.0
+	b.age = reflected_at if reflected_at>=0.0 else f.bomb_age
+	b.thrown_at = b.age
+	if reflected_at>=0.0:
+		b.mode = Bomb.KICK if f.strike_kick else Bomb.BAT
+	else:
+		b.mode = Bomb.HIGH if length>=HIGH_THROW else Bomb.LOW
+		length = clampf(length,3.0,13.0)
+	b.launch(flat(dir).normalized(),length)
 	return b
 
-func _use_item(f: Fighter) -> void:
-	var kind := f.held
-	if kind < 0:
+func _drop_bomb(f:Fighter) -> void:
+	if Cover.on_island(f.p) and f.p.y>Terrain.SEA_LEVEL and bombs.size()<DROP_COUNT:
+		var b := Bomb.new()
+		b.owner = f.id
+		b.mode = Bomb.LOW
+		b.start = f.p+Vector3.UP*0.88
+		b.age = f.bomb_age
+		b.thrown_at = b.age
+		b.rebuild()
+		bombs.append(b)
+	f.held = -1
+	f.bomb_age = 0.0
+
+func _explode(owner:Fighter, center:Vector3) -> void:
+	_emit_effect(BOOM, center, owner.id, 0)
+	for g in players:
+		if not g.active or g.dead>0:
+			continue
+		var chest := g.p+Vector3.UP
+		if chest.distance_squared_to(center)>BLAST_RADIUS*BLAST_RADIUS:
+			continue
+		if chest!=center and not _clear_line(chest,center):
+			continue
+		var dir := flat(g.p-center)
+		if dir.length_squared()<0.01:
+			dir = -g.facing if g==owner else flat(g.p-owner.p)
+		_hit(owner,g,dir.normalized(),38,15.5,0.0,false)
+
+func _tick_bombs(dt:float) -> void:
+	# The fuse advances once per simulation tick, even during hitstop or ice.
+	for f in players:
+		if not f.active or f.held!=BOMB:
+			continue
+		f.bomb_age += dt
+		if f.bomb_age>=BOMB_FUSE-0.00001:
+			f.bomb_age = 0.0
+			f.held = -1
+			_explode(f,f.p+Vector3.UP)
+	for i in range(bombs.size()-1,-1,-1):
+		var b := bombs[i]
+		b.age += dt
+		if b.age>=BOMB_FUSE-0.00001:
+			bombs.remove_at(i)
+			_explode(players[b.owner],b.position())
+
+func _use_item(f: Fighter, pickup: int = -1) -> void:
+	var kind := f.held if pickup < 0 else pickup
+	if kind != BOMB and not _can_collect(f,kind):
 		return
 	match kind:
 		HEART:
-			if f.hp >= 100:
-				return
-			f.hp = mini(100, f.hp + 45)
+			f.hp = maxi(0, f.hp - 45)
 		BOLT:
-			f.bolt = 7.5
+			f.bolt = 1.
 		HAMMER:
-			f.hammer = 8
+			f.hammer = HAMMER_TIME
 		BOMB:
 			if bombs.size() >= DROP_COUNT:
 				return
 			bombs.append(bomb_for(f, f.aim, f.throw_range))
+			f.bomb_age = 0.0
 			f.shield = 0.0
-	f.held = -1
+	if pickup < 0:
+		f.held = -1
 	_emit_effect(USE_ITEM,f.p + Vector3.UP,f.id,kind)
 
 func tick(dt: float) -> void:
@@ -1654,11 +2255,21 @@ func tick(dt: float) -> void:
 		countdown = maxf(0, countdown - dt)
 		return
 	clock = maxf(0, clock - dt)
+	sweep_left=_remaining(sweep_left,dt)
 	# Advance both sides of an impact before simulation so avatar order
 	# cannot shorten a victim's freeze by one tick. Camera and input stay live.
 	for f in players:
+		if not f.active:
+			continue
+		f.previous_p=f.p
+		if f.last_hit>0. and f.dead<=0. and not f.hit_path.is_empty() and f.hit_path[-1]!=f.p:
+			f.hit_path.append(f.p)
 		f.hitstop = f.hitstop-dt if f.hitstop>dt+0.0001 else 0.0
+		if f.dead<=0:
+			_advance_control(f,dt)
 	for f in players:
+		if not f.active:
+			continue
 		if f.dead > 0:
 			f.dead -= dt
 			if f.dead <= 0:
@@ -1666,19 +2277,22 @@ func tick(dt: float) -> void:
 				_spawn(f, a)
 				_emit_effect(REVIVE, f.p, f.id, 0)
 			continue
-		if not f.human and f.frozen<=0 and f.pull_left<=0:
+		if not f.human and f.frozen<=0 and f.pull_left<=0 and f.paralysis<=0:
 			_think(f, dt)
 		_walk(f, dt)
 		if winner >= 0:
 			return
 	_separate()
 	for f in players:
+		if not f.active:
+			continue
 		if f.carried_by>=0:
 			f.p=_lift_at(players[f.carried_by])
 		_resolve_punch(f)
 		if winner>=0:
 			return
 	_poison(dt)
+	_tick_bombs(dt)
 	for d in drops:
 		if d.delay > 0:
 			d.delay -= dt
@@ -1689,27 +2303,14 @@ func tick(dt: float) -> void:
 		if d.life < 0:
 			_scatter(d)
 		for f in players:
-			if d.swapped_by==f.id:
-				if f.p.distance_squared_to(d.p)<2.0:
-					continue
-				d.swapped_by=-1
-			if f.dead <= 0 and f.held < 0 and f.frozen<=0 and f.carrying<0 and f.p.distance_squared_to(d.p) < 1.30 and not Cover.blocked(f.p+Vector3.UP,d.p+Vector3.UP):
-				if not f.human and d.kind == HEART and f.hp > 80:
-					continue
-				_collect(d, f)
-				break
-	for i in range(bombs.size() - 1, -1, -1):
-		var b := bombs[i]
-		b.age += dt
-		if b.age >= 0.67:
-			_emit_effect(BOOM, b.end + Vector3.UP * 0.6, b.owner, 0)
-			for g in players:
-				if g.id != b.owner and g.p.distance_to(b.end) < BLAST_RADIUS and not Cover.blocked(g.p+Vector3.UP,b.end+Vector3.UP*0.5):
-					var dir := flat(g.p - b.end)
-					if dir.length_squared() < 0.01:
-						dir = flat(g.p - players[b.owner].p)
-					_hit(players[b.owner], g, dir.normalized(), 38, 15.5)
-			bombs.remove_at(i)
+			if not f.active or f.dead>0 or f.frozen>0 or f.carrying>=0 or f.carried_by>=0:
+				continue
+			if f.p.distance_squared_to(d.p) >= 1.30 or not _available_drop(f,d.kind):
+				continue
+			if Cover.blocked(f.p+Vector3.UP,d.p+Vector3.UP):
+				continue
+			_collect(d, f)
+			break
 	if clock <= 0 and winner < 0:
 		winner = leader()
 		_emit_effect(MILESTONE,players[winner].p,winner,LIMIT)
@@ -1717,7 +2318,7 @@ func tick(dt: float) -> void:
 func leader() -> int:
 	var best := players[0]
 	for f in players:
-		if f.score > best.score or (f.score == best.score and f.damage > best.damage):
+		if f.active and (f.score > best.score or (f.score == best.score and f.damage > best.damage)):
 			best = f
 	return best.id
 

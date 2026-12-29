@@ -6,6 +6,7 @@ var frame := 0
 var checks := 0
 var failures := 0
 var file := ""
+var before_drag := ""
 
 func _initialize() -> void:
 	var expected := "user://test_controls_%d.cfg" % OS.get_process_id()
@@ -63,14 +64,19 @@ func _process(_dt: float) -> bool:
 		return false
 	frame += 1
 	match frame:
-		3:
+		2:
 			if world.settings_path != file or not world._automated:
 				printerr("Expected an isolated automation settings file.")
 				quit(1)
 				return false
 			world.audio.muted = true
+			world.ui.nickname.text = "队长"
+			world.activate("save_nickname")
+			before_drag = FileAccess.get_file_as_string(file)
+			_check(before_drag.contains("队长"),"nickname saved to isolated file")
+		4:
 			_value(1., "default")
-			_click(1050,55)
+			_click(781,55)
 			_check(world.popup=="settings","home settings")
 		6:
 			_press(Vector2(468,405),true)
@@ -81,22 +87,29 @@ func _process(_dt: float) -> bool:
 			_value(3.0,"drag outside the track clamps to maximum")
 			_drag(242,580)
 			_value(.2,"drag left clamps to minimum")
-			_check(not FileAccess.file_exists(file),"no writes while dragging")
+			_check(FileAccess.get_file_as_string(file)==before_drag,"no writes while dragging")
 			_press(Vector2(720,509),false)
 			_value(1.6,"release over Done still adjusts the slider")
 			_check(world.popup=="settings","drag does not trigger underlying buttons")
 			_check(FileAccess.file_exists(file),"release saves")
 			world.set_sensitivity(.3,false)
 			world.load_sensitivity()
+			_check(world.nickname=="队长","saving sensitivity preserves nickname")
 			_value(1.6,"reload from disk")
 			_click(916,354)
 			_value(1.0,"one-click reset")
 			_click(792,405)
 			_value(2.0,"click anywhere on the track")
-			_click(720,519)
+			_click(861,519)
 			_check(world.popup=="","close settings")
 		9:
 			_click(335,480)
+			_check(world.popup=="solo","select player count after choosing solo")
+		10:
+			_click(720,514)
+			_check(world.page=="select","hero selection")
+		11:
+			_click(312,723)
 			_check(world.page=="game","match start")
 		12:
 			var yaw: float = world.yaw
@@ -110,7 +123,7 @@ func _process(_dt: float) -> bool:
 			_value(2.0,"pause opens with shared setting")
 			_click(513,263)
 			_value(.45,"pause slider")
-			_click(720,562)
+			_click(620,562)
 			_check(world.popup=="help","combat help")
 		18:
 			_escape()

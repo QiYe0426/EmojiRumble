@@ -1,9 +1,12 @@
 extends MeshInstance3D
-## Two reusable sectors. A ground fan follows the island. The air fan has a
-## centre plane at fist height and a shell spanning the actual vertical reach.
+## The fan shows acquisition reach. The much smaller contact sphere at the
+## end of the dotted track is the area ultimately tested for damage.
 const Rules = preload("res://match.gd")
 const Land = preload("res://island.gd")
 const HEIGHT_SIZE := 193
+const VolumeGuide = preload("res://volume_guide.gd")
+var _wire := VolumeGuide.new()
+var locked_id := -1
 var surface := ImmediateMesh.new()
 var targets: Array[int] = []
 var arc_points := PackedVector3Array()
@@ -51,7 +54,8 @@ float ground(vec2 p) {
 
 void vertex() {
 	bearing = (UV.x * 2. - 1.) * half_angle;
-	float radius = mix(.56, reach, UV.y);
+	float cap = airborne ? sqrt(max(.0,reach*reach-pow(abs(VERTEX.x)*height_limit,2.))) : reach;
+	float radius = mix(.56, max(.56,cap), UV.y);
 	xy = vec2(sin(bearing), cos(bearing)) * radius;
 	vec2 pt = base_pos.xz + heading * xy.y + vec2(-heading.y, heading.x) * xy.x;
 	altitude = airborne ? VERTEX.x : 0.;
@@ -69,7 +73,7 @@ void vertex() {
 	}
 	vec3 dst = vec3(pt.x, y, pt.y);
 	vec3 delta = dst - base_pos;
-	bool valid = airborne || (abs(delta.y) <= height_limit && dot(pt, pt) <= island_radius * island_radius);
+	bool valid = airborne || (abs(delta.y) <= height_limit && dot(pt,pt) <= island_radius*island_radius && dot(delta,delta) <= reach*reach+.005);
 	vec3 eye = base_pos + vec3(0., 1., 0.);
 	vec3 inv = (step(vec3(0.),delta)*2.-1.) / max(abs(delta), vec3(.00001));
 	for (int i=0; i<box_count; ++i) {
@@ -110,7 +114,7 @@ void fragment() {
 	if (contact) { ink = vec3(1.,.28,.22); }
 	if (airborne && !powered && !contact) { ink = vec3(.45,.97,1.); }
 	vec3 tone = ink;
-	float alpha = mix(.055, .155, r/reach) + (contact ? .035 : 0.);
+	float alpha = mix(.025, .084, r/reach) + (contact ? .009 : 0.);
 	float border = max(stroke(end,.122,aa),stroke(edge,.082,aa_side));
 	float line = max(stroke(end-.05,.039,aa),stroke(edge-.035,.026,aa_side));
 	tone = mix(tone, vec3(.09,.16,.17), border);
@@ -143,9 +147,8 @@ void fragment() {
 		vec2 axis = q / max(.001, distance_to_target);
 		float along = dot(xy,axis);
 		float across = dot(xy,vec2(-axis.y,axis.x));
-		float path = stroke(across,.033,aa_side) * step(.0,along) * step(along,distance_to_target-.65);
 		float marker = stroke(length(xy-q)-.70,.055,aa);
-		float hot = max(marker, .79*path);
+		float hot = marker*.79;
 		tone = mix(tone,coral,hot);
 		alpha = max(alpha,hot);
 	}
@@ -162,11 +165,11 @@ void fragment() {
 			float ticks_y = stroke(mod(h+.125,.25)-.125,.015,dh) * stroke(along,.10,aa_side);
 			float accent = max(max(rib,ticks_y),max(band,rim));
 			tone = mix(ink,vec3(1.,.98,.90),accent*.22);
-			alpha = max(.048 + .058*pow(h,4.),accent*(contact ? .85 : .67));
+			alpha = max(.016+.014*pow(h,4.),accent*(contact ? .45 : .34));
 		} else if (part > .5) {
 			float rim = max(stroke(edge,.019,aa_side),stroke(end,.024,aa));
 			tone = ink;
-			alpha = .018 + rim*.54;
+			alpha = .007 + rim*.29;
 		} else {
 			alpha *= .86;
 		}
@@ -272,13 +275,14 @@ func _arc(o: Vector3, forward: Vector3, radius: float, angle: float, width: floa
 		_v(o + ray * (radius-width), col)
 	surface.surface_end()
 
-func update_guide(game: Rules, user: Rules.Fighter, facing: Vector3, distance: float) -> void:
+func update_guide(game: Rules, user: Rules.Fighter, facing: Vector3, distance: float, show_attacks:=true) -> void:
 	surface.clear_surfaces()
+	locked_id=-1
 	targets.clear()
 	arc_points.clear()
 	display_reach = 0.0
 	var slamming := user.diving or user.dive_windup > 0. or user.dive_recovery > 0.
-	_fan.visible = not slamming and user.guard <= 0.0
+	_fan.visible = show_attacks and not slamming and user.guard <= 0.0
 	origin = user.p
 	kind = Rules.attack_type(user)
 	direction = facing if Rules.can_turn(user) else user.facing
@@ -297,6 +301,17 @@ func update_guide(game: Rules, user: Rules.Fighter, facing: Vector3, distance: f
 				surface.surface_add_vertex(origin+ray*1.46+Vector3.UP*.96)
 			surface.surface_end()
 		return
+	if show_attacks:
+		_attack_guide(game,user)
+	if user.held == Rules.BOMB:
+		var b := Rules.bomb_for(user,facing,distance)
+		for i in range(1,19):
+			arc_points.append(b.point(i / 18.0))
+		origin = b.end
+		_arc(b.end,Vector3.FORWARD,0.47,PI,0.11,Color("ff6e38"),20)
+		_arc(b.end,Vector3.FORWARD,Rules.BLAST_RADIUS,PI,0.067,Color(1.0,0.84,0.25,0.92),72)
+
+func _attack_guide(game: Rules, user: Rules.Fighter) -> void:
 	var locked := user.fist > 0.103
 	if locked:
 		kind=user.strike_kind
@@ -308,13 +323,49 @@ func update_guide(game: Rules, user: Rules.Fighter, facing: Vector3, distance: f
 	if grabbing:
 		half_angle=minf(half_angle,acos(Rules.THROW_DOT))
 	var right := direction.cross(Vector3.UP)
-	for other in game.players:
-		var offset := Rules.flat(other.p - origin)
-		if grabbing and direction.dot(offset.normalized())<Rules.THROW_DOT:
-			continue
-		if offset.length_squared() <= display_reach*display_reach and Rules.in_sector(user,other,kind,direction):
-			_offsets[targets.size()] = Vector2(right.dot(offset), direction.dot(offset))
-			targets.append(other.id)
+	var direct := not grabbing and not Rules.follows_target(user)
+	var focus := Rules.strike_target(user,kind,direction,game.players,user.strike_lock if user.punch_pending else -1) if not direct else null
+	var line:=Rules.straight_offset(user,kind,direction,game.players) if direct else (
+		focus.p-origin if focus else direction*display_reach)
+	var lead:=maxf(.0,user.fist-Rules.RETURN_TIME) if user.punch_pending else .0
+	var bomb:=game.first_bomb(user,line,lead) if not grabbing else null
+	if bomb:
+		_fan.visible=not direct
+		focus=null
+		_wire.begin(surface,get_viewport().get_camera_3d(),Color("ffc427"))
+		_wire.contact(origin+Vector3.UP,bomb.position(lead),.44,user.punch_pending)
+		_wire.finish()
+	elif direct:
+		_fan.visible=false
+		var start := origin+Vector3.UP
+		var center := start+line
+		var radius := Rules.contact_radius(kind)
+		for other in game.players:
+			if other==user or Rules.invulnerable(other) or direction.dot(other.p-origin)<=0.:
+				continue
+			var chest := other.p+Vector3.UP
+			if center.distance_squared_to(chest)<=radius*radius and Rules._clear_line(start,chest) and Rules._clear_line(center,chest):
+				targets.append(other.id)
+		_wire.begin(surface,get_viewport().get_camera_3d(),Color("ffc427") if targets.is_empty() else Color("ff6533"))
+		_wire.straight(start,direction,line.length(),radius,user.punch_pending)
+		_wire.finish()
+	if focus and (not grabbing or focus.p.distance_to(origin)<=Rules.THROW_RANGE):
+		locked_id=focus.id
+		var offset := Rules.flat(focus.p-origin)
+		_offsets[0]=Vector2(right.dot(offset),direction.dot(offset))
+		targets.append(locked_id)
+		if not grabbing:
+			var radius := Rules.contact_radius(kind)
+			var center := focus.p+Vector3.UP
+			for other in game.players:
+				if other==focus or other==user or Rules.invulnerable(other):
+					continue
+				var chest := other.p+Vector3.UP
+				if center.distance_squared_to(chest)<=radius*radius and Rules._clear_line(origin+Vector3.UP,chest) and Rules._clear_line(center,chest):
+					targets.append(other.id)
+			_wire.begin(surface,get_viewport().get_camera_3d(),Color("ff583a") if kind==0 else Color("ffc427"))
+			_wire.contact(origin+Vector3.UP,center,radius,user.punch_pending)
+			_wire.finish()
 	var shape: Mesh = _ground if user.grounded else _air
 	if _fan.mesh != shape:
 		_fan.mesh = shape
@@ -326,15 +377,7 @@ func update_guide(game: Rules, user: Rules.Fighter, facing: Vector3, distance: f
 	_paint.set_shader_parameter("height_limit", Rules.vertical_limit(user,kind))
 	_paint.set_shader_parameter("powered", kind != 0)
 	_paint.set_shader_parameter("charge", user.power if user.charging else 0.0)
-	_paint.set_shader_parameter("enemy_count", targets.size())
-	if not targets.is_empty():
+	_paint.set_shader_parameter("enemy_count", 1 if locked_id>=0 else 0)
+	if locked_id>=0:
 		_paint.set_shader_parameter("offsets", _offsets)
-	if user.held == Rules.BOMB:
-		var b := Rules.bomb_for(user,facing,distance)
-		for i in range(1,19):
-			b.age = i * 0.62 / 18
-			arc_points.append(b.position())
-		origin = b.end
-		_arc(b.end,Vector3.FORWARD,0.47,PI,0.11,Color("ff6e38"),20)
-		_arc(b.end,Vector3.FORWARD,Rules.BLAST_RADIUS,PI,0.067,Color(1.0,0.84,0.25,0.92),72)
 

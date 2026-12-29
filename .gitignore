@@ -14,5 +14,6 @@ export_credentials.cfg
 /发行版/*
 !/发行版/.gdignore
 !/发行版/*.txt
+!/发行版/角色数据.html
 !/发行版/*.png
 /server/OPERATIONS.local.md

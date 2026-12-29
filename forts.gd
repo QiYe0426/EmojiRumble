@@ -36,15 +36,19 @@ var _colors := PackedColorArray()
 var _face := Transform3D.IDENTITY
 var _paint := ShaderMaterial.new()
 var _faded := ShaderMaterial.new()
-var _solid_meshes: Array[ArrayMesh] = []
-var _outlines: Array[BoxMesh] = []
+var _outlines: Array[MeshInstance3D] = []
+var _fade := PackedFloat32Array()
+var _hold := PackedFloat32Array()
 
 func _ready() -> void:
 	_paint.shader = Shader.new()
 	_paint.shader.code = """
 shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
+uniform float fade = 0.0;
 void fragment() {
+	// Keep the solid depth pass during the transition, including on WebGL.
+	if (fade > .0 && fract(52.982 * fract(dot(floor(FRAGCOORD.xy),vec2(.06711,.00584)))) < fade) { discard; }
 	vec3 tint = OUTPUT_IS_SRGB ? COLOR.rgb : pow(COLOR.rgb,vec3(2.2));
 	ALBEDO = .68*tint;
 	EMISSION = .52*tint;
@@ -57,15 +61,18 @@ void fragment() {
 	_faded.shader.code = """
 shader_type spatial;
 render_mode unshaded, cull_disabled, blend_mix, depth_draw_never;
+uniform float fade = 0.0;
 void fragment() {
 	vec2 tile = UV*vec2(3.,2.);
 	vec2 p = fract(tile);
 	vec2 edge = min(p,vec2(1.)-p)/max(fwidth(tile),vec2(.00001));
 	float wire = 1.-smoothstep(.7,1.5,min(edge.x,edge.y));
 	ALBEDO = mix(vec3(.09,.33,.46),vec3(.84,.98,1.),wire);
-	ALPHA = mix(.058,.42,wire);
+	ALPHA = mix(.058,.42,wire)*fade;
 }
 """
+	_fade.resize(BLOCKS.size())
+	_hold.resize(BLOCKS.size())
 	for i in BLOCKS.size():
 		var bounds: AABB = BLOCKS[i]
 		var part := MeshInstance3D.new()
@@ -74,25 +81,36 @@ void fragment() {
 		add_child(part)
 		parts.append(part)
 		_build(i, bounds.size)
-		var solid := _bake()
-		_solid_meshes.append(solid)
+		part.mesh = _bake()
+		part.material_override = _paint.duplicate()
 		var outline := BoxMesh.new()
 		outline.size = bounds.size - Vector3(.014,.03,.014)
-		_outlines.append(outline)
-		part.mesh = solid
-		part.material_override = _paint
+		var wire := MeshInstance3D.new()
+		wire.mesh = outline
+		wire.position = part.position
+		wire.material_override = _faded.duplicate()
+		wire.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		wire.visible=false
+		add_child(wire)
+		_outlines.append(wire)
 
 
-func set_obscured(index: int, obscured: bool) -> void:
-	var part := parts[index] as MeshInstance3D
-	if obscured == (part.material_override == _faded):
+func set_obscured(index:int, obscured:bool, dt:float, snap:bool) -> void:
+	# Hold briefly after the sightline clears so grazing a corner cannot
+	# flash a large opaque crate in and out on consecutive frames.
+	_hold[index]=.085 if obscured else (0. if snap else maxf(0.,_hold[index]-dt))
+	var goal:=1. if _hold[index]>0. else 0.
+	var amount:=goal if snap else move_toward(_fade[index],goal,dt*(10. if goal>0. else 6.))
+	if amount==_fade[index]:
 		return
-	if obscured:
-		part.mesh = _outlines[index]
-		part.material_override = _faded
-	else:
-		part.mesh = _solid_meshes[index]
-		part.material_override = _paint
+	_fade[index]=amount
+	var eased:=smoothstep(0.,1.,amount)
+	var part := parts[index] as MeshInstance3D
+	var wire:=_outlines[index]
+	part.visible=amount<1.
+	wire.visible=amount>0.
+	(part.material_override as ShaderMaterial).set_shader_parameter("fade",eased)
+	(wire.material_override as ShaderMaterial).set_shader_parameter("fade",eased)
 
 
 func _build(i: int, size: Vector3) -> void:

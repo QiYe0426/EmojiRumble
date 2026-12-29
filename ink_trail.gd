@@ -194,6 +194,9 @@ func sample(id: int, base: Vector3, tip: Vector3, facing: Vector3, hand: int,
 		# extension, then let it dry during contact and return.
 		stroke.tip = tip
 		stroke.age = minf(stroke.age,0.022)
+	elif extension>=.999:
+		# Contact may move during hit-stop as the struck face compresses.
+		stroke.tip = tip
 	elif stroke.age < .07 and extension >= stroke.peak - .01:
 		stroke.tip = stroke.tip.lerp(tip,1.-exp(-maxf(dt,0.)*48.))
 	stroke.frame = _frame

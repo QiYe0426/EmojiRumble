@@ -1,7 +1,11 @@
 extends Node3D
 ## Floating collectibles. The static meshes also work as props and projectiles.
 
+const BOMB_CENTER := Vector3(-.06,-.09,0.)
+const BOMB_SIZE := .438
+const FUSE_TIP := Vector3(.39,.43,.02)-BOMB_CENTER
 const COLORS := [Color("#ff8437"), Color("#ffda23"), Color("#ff4265"), Color("#58d6ff")]
+static var _fuse: ArrayMesh
 static var _icons: Dictionary = {}
 static var _rings: Dictionary = {}
 static var _spark: ArrayMesh
@@ -97,16 +101,32 @@ static func _make_ring(color: Color) -> ArrayMesh:
 
 
 static func _bomb(parts: Parts) -> void:
-	var center := Vector3(-0.06, -0.09, 0.0)
-	var direction := Vector3(0.48, 0.88, 0.0)
-	parts.ellipsoid(center, Vector3.ONE * 0.438, Color("#263052"), 0.0, 28)
+	var center := BOMB_CENTER
+	parts.ellipsoid(center, Vector3.ONE * BOMB_SIZE, Color("#263052"), 0.0, 28)
 	parts.ellipsoid(Vector3(-0.28, 0.139, 0.296), Vector3(0.116, 0.054, 0.026), Color("#b6cdea"), 0.76)
 	parts.ellipsoid(Vector3(-0.378, 0.018, 0.289), Vector3(0.034, 0.032, 0.022), Color("#e4fbff"))
+	_bomb_fuse(parts,center)
+
+
+static func make_fuse() -> MeshInstance3D:
+	# The live fuse pivots about the ball centre, independent of rolling.
+	if not _fuse:
+		var parts := Parts.new()
+		_bomb_fuse(parts, Vector3.ZERO)
+		_fuse = parts.finish()
+	var model := MeshInstance3D.new()
+	model.mesh = _fuse
+	model.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return model
+
+
+static func _bomb_fuse(parts: Parts, center: Vector3) -> void:
+	var direction := Vector3(0.48, 0.88, 0.0)
 	parts.rod(center + direction * 0.385, center + direction * 0.495, 0.14, Color("#586585"))
 	parts.rod(center + direction * 0.476, center + direction * 0.516, 0.138, Color("#ffb42e"))
 	var p := center + direction * 0.50
-	var q := Vector3(0.24, 0.533, 0.0)
-	var end := Vector3(0.39, 0.43, 0.02)
+	var q := center + Vector3(0.24, 0.533, 0.0)-BOMB_CENTER
+	var end := center + FUSE_TIP
 	var a := p
 	for step in range(1, 5):
 		var t := 0.25 * step

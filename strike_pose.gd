@@ -12,6 +12,7 @@ const CROSS := [
 	Vector3(0.82,0.18,0.09),Vector3(0.21,0.41,0.12),
 	Vector3(0.85,0.73,0.13), Vector3(0.57,-0.34,0.16)]
 var bend := Vector3.ZERO
+var kicking := false
 var _hand := 0
 var _combo := 0
 var _kind := 0
@@ -20,6 +21,8 @@ var _dash := false
 var _grab := false
 
 func sample(f: Rules.Fighter) -> void:
+	# A moving intercept may change from fist to foot during anticipation.
+	kicking=f.fist>0. and f.strike_kick
 	if f.fist <= 0:
 		_hand = 0
 		return
@@ -47,6 +50,41 @@ func sample(f: Rules.Fighter) -> void:
 		bend = Vector3(0.57,1.34,0.27)
 	bend.x *= _hand
 
+
+func kick_ball(actor, hand:int, pull:float, u:float, returning:bool, center:Vector3) -> void:
+	var lead:=1 if hand>0 else 0
+	var toe:MeshInstance3D=actor._shoes[lead]
+	var plant:MeshInstance3D=actor._shoes[1-lead]
+	var head:MeshInstance3D=actor._head
+	var side:=Vector3.RIGHT*hand
+	var wave:=sin(PI*u)
+	var follow:=wave if returning else 0.
+	var wind:=pull*(1.-u)
+	# Pull the kicking heel back, lean over the support foot and swing the
+	# opposite hand through. The boot sweeps low, then follows through high.
+	head.position+=side*(.18*wind-.17*u)+Vector3(0.,.18*wind+.24*u+.08*follow,-.52*u)
+	head.basis=Basis.from_euler(Vector3(.43*wind-.56*u,hand*(.48*wind-.48*u),
+		hand*(.36*u-.26*wind)))*head.basis
+	plant.position-=side*.13*u
+	plant.position.z+=.20*wind
+	plant.rotation.y-=hand*.52*u
+	var anchor:=side*lerpf(.27,.75,1.-smoothstep(.4,1.6,center.length()))+Vector3.UP*.34
+	var ray:=(center-anchor).normalized()
+	if ray.is_zero_approx():
+		ray=Vector3.BACK
+	var aim:=center-ray*.82
+	aim.y=maxf(aim.y,.27)
+	toe.position=toe.position.lerp(aim,u)
+	toe.position+=side*(.27*wind+.31*wave)+Vector3(0.,.47*wind+.13*wave+.42*follow,-.94*wind+.17*follow)
+	toe.scale=toe.scale.lerp(Vector3(.295,.253,.37),u)
+	toe.rotation+=Vector3(.83*wind-.35*u-.49*follow,atan2(ray.x,ray.z)*u,hand*.32*wave)
+	var arm:MeshInstance3D=actor._fists[lead]
+	var counter:MeshInstance3D=actor._fists[1-lead]
+	arm.position+=side*.25*u+Vector3(0.,.29*wind+.41*u,.53*wind-.67*u)
+	counter.position-=side*.24*wind
+	counter.position+=Vector3(0.,.26*wind+.49*u,-.48*wind+.64*u)
+
+
 func apply(actor, skin: int, hand: int, pull: float, u: float, returning: bool, kick: float) -> void:
 	var head: MeshInstance3D = actor._head
 	var lead := 1 if hand>0 else 0
@@ -67,7 +105,7 @@ func apply(actor, skin: int, hand: int, pull: float, u: float, returning: bool, 
 	# across the cheek before it returns to guard, even on a missed blow.
 	var elbow := Vector3(0.0,0.0,0.0)
 	var wind := pull*(1.0-u)
-	var bow := 0.18*wind
+	var bow := 0.32*wind
 	var rise := 0.0
 	var pitch := 0.0
 	var turn := 0.0
@@ -175,18 +213,24 @@ func apply(actor, skin: int, hand: int, pull: float, u: float, returning: bool, 
 		var weight := smoothstep(0.0,0.27,u)
 		elbow = elbow.lerp(Vector3(0.08,0.71,0.24),weight)
 		pitch = lerpf(pitch,-0.37*wind + 0.46*u,weight)
-	head.position += Vector3(hand*across,rise-0.065*wind,0.11*u-bow+0.08*whip)*amplitude
+	# Lean away from the target and open the guard before snapping forward.
+	# Wind vanishes at contact, including on a charged or elevated punch.
+	turn += .23*wind
+	tilt -= .11*wind
+	head.position += Vector3(hand*across,rise-0.105*wind,0.11*u-bow+0.08*whip)*amplitude
 	var stretch := clampf(1.0+squash*amplitude,0.68,1.30)
 	var width := 1.0/sqrt(stretch)
 	var pose := Basis.from_euler(Vector3(pitch,turn*hand,tilt*hand))
 	head.basis = pose * Basis.from_scale(Vector3(width,stretch,width)) * head.basis
-	front.position.z += stride
+	front.position += Vector3(hand*.10*wind,.0,stride-.16*wind)
 	front.rotation.x -= 0.33*whip-0.14*follow
 	rear.position += Vector3(-hand*0.10*u,lift_heel,-0.63*stride-0.14*wind)
 	rear.rotation += Vector3(1.29*lift_heel,hand*0.58*u,-hand*0.24*whip)
-	free.position += Vector3(-hand*back.x,back.y,back.z)
-	glove.position += Vector3(hand*elbow.x,elbow.y,elbow.z)*wind + bend*whip + return_arc*follow
-	glove.position.y = maxf(glove.position.y,0.24)
+	free.position += Vector3(-hand*back.x,back.y,back.z) + Vector3(-hand*.08,.15,.30)*wind
+	glove.position += Vector3(hand*(elbow.x+.28),elbow.y+.23,elbow.z-.40)*wind + bend*whip + return_arc*follow
+	glove.scale *= 1.+.12*wind
+	if not _air:
+		glove.position.y = maxf(glove.position.y,0.24)
 	# Rotate the stretched glove toward the tangent of its actual swing.
 	var path := Vector3(-hand*0.8,0.24,2.4)+(return_arc if returning else bend)*(PI*cos(PI*u))
 	glove.rotation = Vector3(-atan2(path.y,Vector2(path.x,path.z).length()),atan2(path.x,path.z),0)*wave

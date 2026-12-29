@@ -1,5 +1,5 @@
 extends SceneTree
-## Run once: godot --headless --path EmojiRumble --script res://tests/room_test.gd
+## Run once: godot --headless --audio-driver Dummy --path EmojiRumble --script res://tests/room_test.gd
 ## Starts its own headless client. Both processes have a wall-clock timeout.
 
 const Game = preload("res://match.gd")
@@ -83,7 +83,7 @@ func _boot() -> void:
 		return
 	phase = "lobby"
 	child = OS.create_process(OS.get_executable_path(), [
-		"--headless", "--path", ProjectSettings.globalize_path("res://"),
+		"--headless", "--audio-driver", "Dummy", "--path", ProjectSettings.globalize_path("res://"),
 		"--script", "res://tests/room_test.gd", "--log-file", "user://room_client_test.log",
 		"--quit-after", "1800", "--", "--client"
 	])
@@ -237,6 +237,8 @@ func _host_frame() -> void:
 				game.clouds.clear()
 				var host := game.players[HOST_SKIN]
 				host.hitstop = 0.0
+				host.hp = 0
+				host.strike_offset = Vector3.ZERO
 				host.lunge = 0.0
 				host.diving = false
 				host.dive_windup = 0.0
@@ -251,15 +253,15 @@ func _host_frame() -> void:
 				game.tick(DT)
 				game.drops[1].p = f.p + Vector3.RIGHT * 1.5
 				game.drops[1].p.y = Game.level(game.drops[1].p)
-				game.drops[1].kind = Game.BOMB
+				game.drops[1].kind = Game.HEART
 				game.drops[1].delay = 0.0
 				room.send_effect(Game.PAD, f.p, f.id, 41)
 				phase = "pickup"
 		"pickup":
 			if f.throw_range == 3.0:
 				game.tick(DT)
-				if f.held != Game.BOMB:
-					_fail("PICK did not replace held item")
+				if f.held != Game.BOMB or f.hp != 25 or game.drops[1].delay <= 0:
+					_fail("PICK must apply the heart and keep the bomb ready")
 					return
 				phase = "use"
 		"use":
@@ -279,22 +281,39 @@ func _host_frame() -> void:
 				target.v = Vector3.UP * f.v.y
 				target.frozen = 0.0
 				target.stun = 0.0
+				target.wall_stun = 0.
 				# Return the same bomb from the host so a guest punch can deflect it.
 				var bomb := game.bombs[0]
 				bomb.owner = HOST_SKIN
-				bomb.start = f.p + Vector3.LEFT + 0.88 * Vector3.UP
-				bomb.end = f.p
+				bomb.start = f.p + Vector3.LEFT + 1.16 * Vector3.UP
+				bomb.velocity = Vector3.RIGHT+Vector3.UP*10.5
+				bomb.mode = Game.Bomb.HIGH
+				bomb.thrown_at = 0.
 				bomb.age = 0.0
+				bomb.rebuild()
 				phase = "punch"
 		"punch":
 			if f.jab_buffer > 0:
 				game.tick(DT)
-				if f.fist <= 0 or not f.punch_pending or game.players[HOST_SKIN].hp != 100 or game.bombs[0].owner != HOST_SKIN:
+				if f.fist <= 0 or not f.punch_pending or game.players[HOST_SKIN].hp != 0 or game.bombs[0].owner != HOST_SKIN:
 					_fail("punch did not start with a harmless windup")
 					return
 				phase = "punch windup"
 		"punch windup":
 			if f.throw_range == 9.25:
+				if not _finish_punch(f):
+					return
+				if not f.strike_bomb or f.combo != 0 or game.players[HOST_SKIN].hp != 0:
+					_fail("the first jab must stop at the incoming bomb")
+					return
+				phase = "return confirmed"
+		"return confirmed":
+			if f.jab_buffer > 0:
+				# Resolve the buffered second jab once the ball has passed the host.
+				for frame in 30:
+					game.tick(DT)
+					if f.punch_pending:
+						break
 				if not _finish_punch(f):
 					return
 				phase = "swing confirmed"
@@ -460,7 +479,7 @@ func _host_frame() -> void:
 					game.tick(DT)
 					if devil.cast <= 0 and f.pull_left <= 0:
 						break
-				if devil.cast_hits != 2 or f.hp != 100 or game.players[HOST_SKIN].hp >= 100:
+				if devil.cast_hits != 2 or f.hp != 0 or game.players[HOST_SKIN].hp <= 0:
 					_fail("expected one damaged target and one suction-only target")
 					return
 				phase = "pierce end"
@@ -472,7 +491,7 @@ func _host_frame() -> void:
 		"freeze":
 			if f.throw_range == 8.0:
 				game.control(HOST_SKIN, Vector3.ZERO, Game.SKILL, Vector3.FORWARD)
-				for n in 13:
+				for n in 1+roundi(Game.CAST_DELAY[3]*60):
 					game.tick(DT)
 				if game.players[ICE_TARGET].frozen < 2.95:
 					_fail("ice skill did not freeze a target for three seconds")
@@ -606,8 +625,8 @@ func _prepare_pierce() -> void:
 	devil.dead = 0.0
 	devil.next_think = 5.0
 	devil.p = RUN_START
-	game.players[HOST_SKIN].p = RUN_START + Vector3(2.0, 0, 0.75)
-	game.players[GUEST_SKIN].p = RUN_START + Vector3(4.0, 0, -2.25)
+	game.players[HOST_SKIN].p = RUN_START + Vector3(2.0, 0, 0.25)
+	game.players[GUEST_SKIN].p = RUN_START + Vector3(4.0, 0, -1.6)
 	for f in [devil, game.players[HOST_SKIN], game.players[GUEST_SKIN]]:
 		f.p.y = Game.level(f.p)
 
@@ -668,6 +687,9 @@ func _prepare_round() -> void:
 	host.frozen = 0.375
 	host.cast = 0.125
 	host.stun = 0.25
+	host.wall_stun = .70
+	host.bolt = 1.
+	host.paralysis = .375
 	host.combo = 3
 	host.combo_left = 0.875
 	host.guard = 0.5
@@ -690,6 +712,8 @@ func _prepare_round() -> void:
 	host.cast_hits = 5
 	host.travel = 3.125
 	host.damage = 321
+	host.hp = 417
+	host.strike_offset = Vector3(1.25, -1.5, 2.5)
 	game.players[0].carried_by = 5
 	game.players[5].carrying = 0
 	game.players[1].ice_thrower = GUEST_SKIN
@@ -697,7 +721,9 @@ func _prepare_round() -> void:
 	var f := game.players[GUEST_SKIN]
 	f.p = Vector3(0, 0, 4)
 	f.p.y = Game.level(f.p)
-	f.held = Game.HEART
+	f.held = Game.BOMB
+	f.bomb_age = 1.25
+	f.hp = 70
 	f.throw_range = 5.25
 	f.strike_reach = 3.125
 	game.drops[0].kind = Game.HEART
@@ -706,19 +732,23 @@ func _prepare_round() -> void:
 		var bomb := Game.Bomb.new()
 		bomb.owner = i
 		bomb.start = Vector3(i, 2, 3)
-		bomb.end = Vector3(-1, 0, -3)
+		bomb.mode = i%4
+		bomb.thrown_at = 4.
+		bomb.age = 4.25
+		bomb.launch(Vector3.FORWARD,4.)
 		game.bombs.append(bomb)
 	for i in Game.COUNT:
 		var cloud := Game.Cloud.new()
 		cloud.p = CLOUD_ORIGIN + Vector3.RIGHT * i
 		cloud.owner = (GUEST_SKIN + i) % Game.COUNT
+		cloud.airborne = i % 2 == 1
 		cloud.left = 2.5
 		cloud.pulse = 0.125
 		game.clouds.append(cloud)
 	var packet := room.pack()
 	var size := packet.size()
 	print("Full ENet state: %d bytes" % size)
-	if packet[11] != 6 or not Room._valid_snapshot(packet):
+	if packet[11] != Room.STATE_VERSION or not Room._valid_snapshot(packet):
 		_fail("unexpected state protocol revision")
 	if size + 6 > 1200:
 		_fail("snapshot leaves too little room for transport headers")
@@ -753,14 +783,17 @@ func _client_frame() -> void:
 				if host.score != 2 or game.drops.size() != 6 or game.drops[0].kind != Game.HEART or game.drops[0].delay != 2.0:
 					_fail("bad score or pickup snapshot")
 					return
-				if f.held != Game.HEART or f.throw_range != 5.25 or f.strike_reach != 3.125:
+				if f.held != Game.BOMB or f.bomb_age != 1.25 or f.hp != 70 or f.throw_range != 5.25 or f.strike_reach != 3.125:
 					_fail("bad held item or range snapshot")
 					return
-				if host.skill_cd != 3.75 or host.frozen != 0.375 or host.cast != 0.125 or host.stun != 0.25:
+				if host.skill_cd != 3.75 or host.frozen != 0.375 or host.cast != 0.125 or host.stun != 0.25 or host.wall_stun != .70:
 					_fail("bad skill or status timers")
 					return
 				if host.combo != 3 or host.combo_left != 0.875:
 					_fail("bad combo snapshot")
+					return
+				if host.bolt!=1. or host.paralysis!=.375:
+					_fail("charge and paralysis must coexist in a snapshot")
 					return
 				if host.guard != 0.5 or host.guard_cd != 1.25 or host.parry != 0.0625 or host.throw_cd != 0.75:
 					_fail("bad defense timers")
@@ -780,10 +813,13 @@ func _client_frame() -> void:
 				if game.players[0].carried_by != 5 or game.players[5].carrying != 0 or f.carrying != -1 or f.carried_by != -1:
 					_fail("bad ice carry links")
 					return
+				if host.hp != 417 or host.strike_offset != Vector3(1.25, -1.5, 2.5):
+					_fail("damage percentage or 3D aim lost in snapshot")
+					return
 				if host.damage != 321 or game.players[1].ice_thrower != GUEST_SKIN or game.players[1].ice_flight != 0.4375:
 					_fail("bad damage or ice projectile snapshot")
 					return
-				if game.bombs.size() != 6 or game.bombs[5].owner != 5 or game.bombs[5].start != Vector3(5, 2, 3):
+				if game.bombs.size() != 6 or game.bombs[5].owner != 5 or game.bombs[5].start != Vector3(5, 2, 3) or game.bombs[5].age!=4.25 or game.bombs[5].thrown_at!=4. or game.bombs[5].mode!=Game.Bomb.LOW:
 					_fail("bad projectile snapshot")
 					return
 				if game.clouds.size() != Game.COUNT:
@@ -791,7 +827,7 @@ func _client_frame() -> void:
 					return
 				for i in Game.COUNT:
 					var cloud := game.clouds[i]
-					if cloud.p != CLOUD_ORIGIN + Vector3.RIGHT * i or cloud.owner != (GUEST_SKIN + i) % Game.COUNT or cloud.left != 2.5 or cloud.pulse != 0.125:
+					if cloud.airborne != (i % 2 == 1) or cloud.p != CLOUD_ORIGIN + Vector3.RIGHT * i or cloud.owner != (GUEST_SKIN + i) % Game.COUNT or cloud.left != 2.5 or cloud.pulse != 0.125:
 						_fail("wrong owner or timer on cloud %d" % i)
 						return
 				phase = "move"
@@ -847,7 +883,7 @@ func _client_frame() -> void:
 			else:
 				room.send_controls(Vector3.LEFT, 0, Vector3.FORWARD, 15.0)
 		"pickup":
-			if f.held == Game.BOMB and f.throw_range == 3.0 and cues.get(Game.PAD) == 41:
+			if f.held == Game.BOMB and f.hp == 25 and f.throw_range == 3.0 and cues.get(Game.PAD) == 41 and cues.get(Game.USE_ITEM) == Game.HEART:
 				# PICK was reliable action 1. Force both forms of cross-channel reordering.
 				room._move.rpc_id(1, room.round_id, 0, Vector2.RIGHT, Vector2.RIGHT, 12.0)
 				room._move.rpc_id(1, room.round_id, 2, Vector2.LEFT, Vector2.LEFT, 6.0)
@@ -882,7 +918,7 @@ func _client_frame() -> void:
 				if not _check_windup(f, 0, 9) or cues.has(Game.SWING) or cues.has(Game.REFLECT):
 					_fail("missing guest jab windup or contact happened early")
 					return
-				if game.players[HOST_SKIN].hp != 100 or game.bombs[0].owner != HOST_SKIN:
+				if game.players[HOST_SKIN].hp != 0 or game.bombs[0].owner != HOST_SKIN:
 					_fail("damage or deflection before jab contact")
 					return
 				phase = "swing"
@@ -891,11 +927,21 @@ func _client_frame() -> void:
 				room.send_controls(Vector3.ZERO, 0, Vector3.LEFT, 9.25)
 			elif f.fist > 0 and cues.has(Game.SWING) and cues.has(Game.REFLECT):
 				var bomb := game.bombs[0]
-				if bomb.owner != f.id or bomb.end.x >= f.p.x - 4.0 or cues[Game.REFLECT] != HOST_SKIN:
+				if bomb.owner != f.id or bomb.reflected_at<0.0 or absf(bomb.start.x-bomb.end.x-Game.BOMB_BAT_DISTANCE[0])>0.1 or cues[Game.REFLECT] != HOST_SKIN:
 					_fail("reflected bomb retained its prior owner or trajectory")
 					return
+				if not f.strike_bomb or f.strike_lock!=-1 or f.combo!=0 or game.players[HOST_SKIN].hp!=0 or f.hitstop<=0:
+					_fail("guest saw a punch travel through the bomb")
+					return
+				if (f.p+Vector3.UP+f.strike_offset).distance_to(bomb.start+Vector3.UP*0.45)>0.01:
+					_fail("guest did not see the glove stop at bomb contact")
+					return
+				room.send_controls(Vector3.ZERO,Game.DOWN|Game.UP,Vector3.LEFT)
+				phase = "followup"
+		"followup":
+			if f.combo>0:
 				var target := game.players[HOST_SKIN]
-				if f.combo != 1 or f.combo_left <= 0 or target.hp >= 100 or target.stun <= 0 or f.hitstop <= 0:
+				if f.strike_bomb or f.combo != 1 or f.combo_left <= 0 or target.hp <= 0 or target.stun <= 0 or f.hitstop <= 0:
 					_fail("landed hit did not replicate combo and stun")
 					return
 				if target.impact_dir.dot(Vector3.LEFT) < 0.99:
@@ -919,21 +965,21 @@ func _client_frame() -> void:
 					_fail("missing guest poison cloud")
 					return
 				var victim := game.players[HOST_SKIN]
-				if victim.hp != 93 or victim.poisoned <= 0 or game.clouds[0].pulse <= 0 or f.hp != 100:
+				if victim.hp != 7 or victim.poisoned <= 0 or game.clouds[0].pulse <= 0 or f.hp != 0:
 					_fail("poison damage, pulse or victim marker did not replicate")
 					return
 				room.send_controls(Vector3.FORWARD, Game.SKILL, SKILL_AIM)
 				phase = "restart"
 		"guard":
 			if f.guard_held and f.parry > 0 and cues.has(Game.GUARD_START) and cues.has(Game.PARRY):
-				if game.players[HOST_SKIN].stun <= 0 or f.hp < 100:
+				if game.players[HOST_SKIN].stun <= 0 or f.hp > 0:
 					_fail("parry failed to protect the guest")
 					return
 				room.send_controls(Vector3.ZERO, Game.UP, Vector3.RIGHT, 9.5)
 				phase = "blocking"
 		"blocking":
 			if f.guard > 0 and f.parry <= 0 and cues.has(Game.BLOCK):
-				if f.hp < 100 or f.guard_cd <= 0:
+				if f.hp > 0 or f.guard_cd <= 0:
 					_fail("normal block failed")
 					return
 				room.send_controls(Vector3.ZERO, Game.GUARD_UP, Vector3.RIGHT)
@@ -1034,7 +1080,7 @@ func _client_frame() -> void:
 				if target.pull_left <= 0 or target.pull_left > 0.2 or target.impact_dir.dot(Vector3.FORWARD) < 0.99:
 					_fail("first victim did not pull perpendicular to the dash")
 					return
-				if not target.pull_vector.is_equal_approx(Vector3.FORWARD * 0.75) or not target.impact_dir.is_normalized():
+				if not target.pull_vector.is_equal_approx(Vector3.FORWARD * 0.25) or not target.impact_dir.is_normalized():
 					_fail("the guest lost the original distance to the dash lane")
 					return
 				if roundi(devil.hitstop / DT) != 3:
@@ -1045,7 +1091,7 @@ func _client_frame() -> void:
 		"pierce end":
 			var devil := game.players[DEVIL]
 			if devil.cast <= 0 and cues.has(Game.SKILL_RESULT) and pierced.size() == 2:
-				if cues[Game.SKILL_RESULT] != 2 or devil.cast_hits != 2 or f.hp != 100 or game.players[HOST_SKIN].hp >= 100:
+				if cues[Game.SKILL_RESULT] != 2 or devil.cast_hits != 2 or f.hp != 0 or game.players[HOST_SKIN].hp <= 0:
 					_fail("skill result did not report both pierced opponents")
 					return
 				if f.pull_left > 0 or f.impact_dir.dot(Vector3.BACK) < 0.99 or absf(f.p.z) > 0.1 or absf(game.players[HOST_SKIN].p.z) > 0.1:
@@ -1118,5 +1164,6 @@ func _client_frame() -> void:
 func _check_windup(f: Game.Fighter, kind: int, frames: int) -> bool:
 	return (f.fist > Game.RETURN_TIME and f.strike_kind == kind and
 		roundi(f.strike_delay / DT) == frames and
-		is_equal_approx(f.strike_angle, Game.angle_for(f.id, kind)) and
-		is_equal_approx(f.strike_reach, Game.reach_for(f.id, kind)))
+		is_equal_approx(f.strike_angle, Game.angle_for(f.skin,0) if kind==0 else 0.) and
+		(kind==0 or (f.strike_lock==-1 and f.strike_offset.normalized().dot(f.facing)>.999)) and
+		is_equal_approx(f.strike_reach, Game.reach_for(f.skin, kind)))

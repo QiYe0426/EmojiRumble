@@ -7,6 +7,7 @@ shader_type spatial;
 render_mode unshaded, depth_draw_never, cull_back;
 uniform sampler2D frost : filter_linear_mipmap,repeat_disable;
 uniform vec3 state;
+uniform float foreground_fade = 0.;
 varying vec3 xyz;
 varying vec3 face;
 void vertex() {
@@ -33,6 +34,7 @@ void fragment() {
 	float light = max(etching,max(gleam,max(line,rimlight)));
 	ALBEDO = mix(dye, vec3(0.92,1.0,1.0),clamp(light+0.16*state.z,0.0,1.0));
 	ALPHA = clamp(0.245 + edge*0.24 + light*0.68 + bevel*0.15 + 0.11*rim + state.z*0.15,0.0,0.97);
+	ALPHA *= 1.0-foreground_fade;
 }
 """
 
@@ -137,6 +139,9 @@ func _ready() -> void:
 	add_child(_shards)
 	clear_all()
 
+
+func set_foreground_fade(amount:float) -> void:
+	_paint.set_shader_parameter("foreground_fade",amount)
 
 func clear_all() -> void:
 	_box.visible = false

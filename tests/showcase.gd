@@ -10,8 +10,8 @@ const JAB := 24
 const CAST := 83
 const TARGETS := [1, 0, 3, 2, 5, 4]
 const LANE := [-0.24, 0.38, -1.20, 0.84, 1.84, -2.23]
-const GAP := [2.30, 2.32, 2.35, 2.48, 1.94, 2.42]
-const SIDE := [0.08, 0.63, -0.10, 0.08, 0.05, -0.20]
+const GAP := [2.30, 2.32, 2.35, 2.48, 1.61, 2.42]
+const SIDE := [0.08, 0.26, -0.10, 0.08, 0.05, -0.20]
 const ELEVATION := [1.60, 2.13, 1.45, 1.57, 2.21, 1.54]
 const HERO_BEAT := [5, 7, 4, 7, 6, 16]
 
@@ -30,7 +30,7 @@ var focus := Vector3.ZERO
 var radius := 0.0
 var jab_contact := -1
 var skill_contact := -1
-var last_hp := 100
+var last_hp := 0
 var swings := 0
 var casts := 0
 var lowest_distance := INF
@@ -75,6 +75,7 @@ func _capture(label: String) -> void:
 
 func _stage() -> void:
 	world.me = shot
+	world.nickname = "海岛高手"
 	world.activate("play")
 	world.game.countdown = 0
 	world.game.clock = 108 - shot * 3
@@ -83,7 +84,8 @@ func _stage() -> void:
 	side = forward.cross(Vector3.UP)
 	var start := forward * (-1.35 if shot != 1 else -2.65)
 	for f: Rules.Fighter in world.game.players:
-		f.human = true
+		f.human = f.id == shot
+		f.next_think = 10.0
 		if f.id != shot and f.id != TARGETS[shot]:
 			f.dead = 100
 			continue
@@ -102,7 +104,7 @@ func _stage() -> void:
 	world._reset_orbit = true
 	jab_contact = -1
 	skill_contact = -1
-	last_hp = 100
+	last_hp = 0
 	swings = 0
 	casts = 0
 	lowest_distance = INF
@@ -224,7 +226,9 @@ func _after_pose(dt: float) -> void:
 	var skill := "skill%d" % shot
 	var arrival := CAST + 1 + roundi(Rules.CAST_DELAY[shot] * 60.0)
 	if beat == JAB + 4:
-		_check(a.punch_pending and b.hp == 100, "jab anticipation")
+		_check(a.punch_pending and b.hp == 0, "jab anticipation")
+		var hand: Vector3 = world.avatars[shot].fist_position(a.hand)
+		_check((hand-world.avatars[shot].position).dot(a.facing)<-.35, "visible glove draw before extension")
 		_capture(strike + "_windup")
 	if beat == JAB + 8:
 		_capture(strike + "_release")
@@ -232,15 +236,18 @@ func _after_pose(dt: float) -> void:
 		_capture(strike + "_recover")
 	if beat == CAST + 1 + roundi(Rules.CAST_DELAY[shot] * 32.0):
 		_check(a.cast_pending and casts == 0, "skill anticipation")
+		if shot == 3:
+			for glove in world.avatars[shot]._fists:
+				_check(glove.position.y>1.96, "ice gathers with both hands overhead")
 		_capture(skill + "_windup")
 	if beat == arrival - (0 if shot == 1 else 2):
 		_capture(skill + "_release")
 	if beat == arrival:
 		_check(casts == 1 and not a.cast_pending, "one release on the advertised frame")
-	if b.hp < last_hp:
+	if b.hp > last_hp:
 		if beat < CAST:
 			jab_contact = beat
-			_check(beat == JAB + 10 and b.hp == 100 - Rules.FIST_DAMAGE[shot], "jab hit and damage")
+			_check(beat == JAB + 10 and b.hp == Rules.FIST_DAMAGE[shot], "jab hit and damage")
 			_check(a.hitstop > 0 and b.hitstop > 0, "hit stop")
 			_capture(strike)
 		elif skill_contact < 0:
@@ -266,8 +273,8 @@ func _after_pose(dt: float) -> void:
 			1: _check(is_equal_approx(a.travel, Rules.SKILL_RANGES[shot]), "full dash")
 			3: _check(b.frozen > 0, "target encased in ice")
 			4: _check(not world.game.clouds.is_empty() and b.poisoned > 0, "active poison")
-			5: _check(a.hp == 90 and lowest_distance < 2.5, "healing and pull")
-		print("Shot %d: jab %d, skill %d, target HP %d" % [shot, jab_contact, skill_contact, b.hp])
+			5: _check(a.hp == 72 and lowest_distance < 2.5, "damage reduction and pull")
+		print("Shot %d: jab %d, skill %d, target percent %d" % [shot, jab_contact, skill_contact, b.hp])
 		if shot == Rules.COUNT - 1:
 			print("Showcase: %d frames, %d captures, %d failures" % [frame + 1, captures, errors])
 			quit(1 if errors else 0)

@@ -1,9 +1,9 @@
 extends MeshInstance3D
 ## A single ribbon mesh per active elimination, also recoverable from a snapshot.
 const COLORS := [Color("ffb532"),Color("ac65ff"),Color("ff4b46"),Color("51eaff"),Color("90e440"),Color("ff67bc")]
-const DURATION := 1.08
-const WIDTH := [0.89,0.76,0.39,0.14]
-const OPACITY := [0.33,0.93,0.88,0.96]
+const DURATION := 1.10
+const WIDTH := [.39,.29,.17,.055]
+const OPACITY := [.23,.82,.76,.95]
 var _mesh:=ImmediateMesh.new()
 
 func _ready() -> void:
@@ -19,8 +19,8 @@ func _ready() -> void:
 	visible=false
 
 static func path(origin:Vector3,dir:Vector3,q:float) -> Vector3:
-	var distance:=q*(6.5+9.0*q)
-	return origin+dir*distance+Vector3.UP*q*(10.4+3.0*q)
+	var distance:=q*(11.+10.*q)
+	return origin+dir*distance+Vector3.UP*q*(14.+3.*q)
 
 func _point(at:Vector3,color:Color) -> void:
 	_mesh.surface_set_color(color)
@@ -54,19 +54,19 @@ func _burst(at:Vector3,right:Vector3,up:Vector3,t:float,color:Color) -> void:
 		_triangle(pos-wide,pos-tip*1.62,pos+wide,col,Color(col,0))
 		_triangle(pos-wide,pos+tip,pos+wide,col,Color(Color.WHITE,1.0-t))
 
-func draw_flight(actor:Node3D,cam:Camera3D,at:Vector3,dir:Vector3,skin:int,age:float) -> void:
-	visible=age>0.10 and age<DURATION
-	actor.visible=age<0.93
+func draw_flight(actor:Node3D,cam:Camera3D,at:Vector3,dir:Vector3,skin:int,age:float,highlight:=false) -> void:
+	visible=age>.035 and age<DURATION
+	actor.visible=age<.82
 	if age>=DURATION:
 		return
-	var q:=clampf((age-0.10)/0.83,0.0,1.0)
+	var q:=clampf((age-.035)/.79,.0,1.)
 	var center:=at+Vector3.UP
 	var tip:=path(center,dir,q)
 	var axis:=dir.cross(Vector3.UP).normalized()
 	if axis.is_zero_approx():
 		axis=Vector3.RIGHT
 	var spin:=Basis(axis,TAU*1.33*q)*Basis(Vector3.UP,q*PI)
-	var weight:=1.0-0.33*q
+	var weight:=.026+.974*pow(1.-q,1.25 if highlight else 3.30)
 	var stretch:=Vector3(1.0-0.21*sin(PI*q),1.0+0.37*sin(PI*q),1)*weight
 	actor.basis=spin*Basis.from_scale(stretch)
 	actor.position=tip-actor.basis.y
@@ -75,14 +75,14 @@ func draw_flight(actor:Node3D,cam:Camera3D,at:Vector3,dir:Vector3,skin:int,age:f
 	_mesh.clear_surfaces()
 	_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 	var normal:=cam.global_basis.z
-	var along:=(dir*(6.5+18.0*q)+Vector3.UP*(10.4+6.0*q)).normalized()
+	var along:=(dir*(11.+20.*q)+Vector3.UP*(14.+6.*q)).normalized()
 	var right:=normal.cross(along).normalized()
 	if right.is_zero_approx():
 		right=cam.global_basis.x
 	var up:=right.cross(normal).normalized()
 	var color:Color=COLORS[skin]
-	var fade:=1.0-smoothstep(0.88,DURATION,age)
-	var distance:=minf(0.43,q)
+	var fade:=1.0-smoothstep(.69,.98,age)
+	var distance:=minf(.30,q)
 	var growth:=smoothstep(0.0,0.12,q)
 	var hot:=color.lerp(Color("fff4b5"),0.58)
 	# Ribbons grow behind the head. Side braids lag the core and detach as
@@ -105,11 +105,11 @@ func draw_flight(actor:Node3D,cam:Camera3D,at:Vector3,dir:Vector3,skin:int,age:f
 			var u:=q-distance*(1-p)
 			var point:=path(center,dir,u)-normal*(0.52-band*0.042)
 			var wave:=sin(28.0*u-age*7.0)
-			var pressure:=growth*sqrt(p)*(0.95+0.08*wave)
+			var pressure:=growth*sqrt(p)*(.95+.08*wave)*(1.-.76*q)
 			var opacity:=fade*p*alpha
 			if braid:
 				var sign_side:=1.0 if band==4 else -1.0
-				point+=right*sign_side*growth*(0.45+0.70*sin(PI*p)+wave*0.11)
+				point+=right*sign_side*growth*(.21+.40*sin(PI*p)+wave*.06)*(1.-.67*q)
 				pressure*=sin(PI*p)*1.38
 				opacity=fade*sin(PI*p)*alpha
 			else:
@@ -121,10 +121,10 @@ func draw_flight(actor:Node3D,cam:Camera3D,at:Vector3,dir:Vector3,skin:int,age:f
 			prev=point
 			old=offset
 			last=col
-	_burst(center,right,up,(age-0.10)/0.33,color)
+	_burst(center,right,up,(age-.035)/.31,color)
 	# Expanding rings of escaping air remain visible as the body leaves the frame.
 	for j in 7:
-		var life:=(age-0.10-j*0.105)/0.36
+		var life:=(age-.04-j*.1)/.34
 		if life<=0 or life>=1:
 			continue
 		var anchor:=path(center,dir,j*0.125)
@@ -143,8 +143,8 @@ func draw_flight(actor:Node3D,cam:Camera3D,at:Vector3,dir:Vector3,skin:int,age:f
 			if (k+j)%5==0:
 				var at_edge:=anchor+a*(outer+0.22)
 				_triangle(at_edge-a*size,at_edge-up*0.73,at_edge+a*size,col,Color(color,0))
-	var shine:=sin(PI*smoothstep(0.76,DURATION,age))
-	_burst(tip,right,up,(age-0.88)/0.20,hot)
+	var shine:=sin(PI*smoothstep(.71,DURATION,age))
+	_burst(tip,right,up,(age-.81)/.27,hot)
 	if shine>0:
 		for k in 8:
 			var a:=right*cos(PI*k/4)+up*sin(PI*k/4)
