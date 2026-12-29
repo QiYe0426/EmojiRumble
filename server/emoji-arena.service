@@ -1,0 +1,30 @@
+[Unit]
+Description=Emoji Rumble authoritative match server
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=true
+RuntimeDirectory=emoji-arena
+Environment=HOME=/run/emoji-arena EMOJI_PORT=28428 EMOJI_MAX_ROOMS=4
+WorkingDirectory=/opt/emoji-arena/current
+ExecStart=/opt/emoji-arena/bin/godot --headless --audio-driver Dummy --single-threaded-scene --path . --script res://server/authority.gd
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=8
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+MemoryMax=512M
+TasksMax=64
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
