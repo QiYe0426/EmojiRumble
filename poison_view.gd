@@ -1,12 +1,63 @@
 extends Node3D
-## One stationary spill. Build its clipped footprint once, then animate the
-## oily film and the bubble batch with the same clock as the damage pulses.
+## The cloud is stationary after release. Ground casts have an oily footprint
+## and upper dome. In the air the emitter fills both halves of the sphere.
 const Rules = preload("res://match.gd")
 const Cover = preload("res://cover.gd")
 const Land = preload("res://island.gd")
 const RAYS := 88
 const RINGS := 15
-const BUBBLES := 30
+const BUBBLES := 40
+
+const CANOPY := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never, fog_disabled;
+uniform float clock;
+uniform float beat;
+uniform float fade;
+uniform bool airborne;
+uniform vec3 low_corner[16];
+uniform vec3 high_corner[16];
+uniform int box_count;
+varying vec3 local_point;
+varying vec3 world_offset;
+
+void vertex() {
+	local_point = VERTEX;
+	world_offset = mat3(MODEL_MATRIX)*VERTEX;
+}
+
+void fragment() {
+	vec3 p = normalize(local_point);
+	if (!airborne && p.y < .0) { discard; }
+	// Intersect the same cover slabs as the authoritative damage ray.
+	vec3 eye = vec3(0.,airborne ? 0. : .08,0.);
+	vec3 d = world_offset - eye;
+	vec3 inv = (step(vec3(0.),d)*2.-1.) / max(abs(d),vec3(.00001));
+	for (int i=0; i<box_count; i++) {
+		vec3 a = (low_corner[i]-eye)*inv;
+		vec3 b = (high_corner[i]-eye)*inv;
+		vec3 lo = min(a,b);
+		vec3 hi = max(a,b);
+		if (max(max(lo.x,lo.y),max(lo.z,0.)) <= min(min(hi.x,hi.y),min(hi.z,1.))) { discard; }
+	}
+	float v = abs(dot(normalize(NORMAL),VIEW));
+	float rim = pow(1.-v,3.);
+	float y = abs(p.y);
+	float a = atan(p.z,p.x+.000001);
+	float ripple = .02*sin(a*7.+clock*2.)+.01*cos(a*11.-clock*3.);
+	float wave = 1.-smoothstep(.009,.043,abs(y-(beat*1.13-.09+ripple)));
+	float cells = sin(p.x*17.+p.z*6.2+clock*.72)*cos(p.y*11.1+p.x*4.7-clock*1.9);
+	float base = 1.-smoothstep(.008,.027,y);
+	float belt = step(.33,fract(3.81972*a-.27*clock))*(1.-smoothstep(.004,.011,abs(y-.07)));
+	vec3 acid = vec3(.78,1.,.25);
+	vec3 mist = mix(vec3(.43,.04,.68),vec3(.72,.24,.9),.48+.46*cells);
+	vec3 ink = mix(mist,vec3(.91,.69,1.),rim*.93+wave*.24);
+	ink = mix(ink,acid,max(max(base,belt),wave*.78));
+	float opacity = .067+.026*cells+.46*rim+.17*wave+.40*base+.35*belt;
+	ALBEDO = OUTPUT_IS_SRGB ? ink : pow(ink,vec3(2.2));
+	ALPHA = fade*opacity*(FRONT_FACING ? 1. : .59);
+}
+"""
 
 const POOL := """
 shader_type spatial;
@@ -103,6 +154,11 @@ void fragment() {
 
 static var _pool_shader: Shader
 static var _mist_shader: Shader
+static var _canopy_shader: Shader
+static var _sphere: SphereMesh
+var _dome := MeshInstance3D.new()
+var _shell := ShaderMaterial.new()
+var _air := false
 var _pool := MeshInstance3D.new()
 var _spray := MultiMeshInstance3D.new()
 var _field := ShaderMaterial.new()
@@ -118,6 +174,19 @@ func _ready() -> void:
 		_pool_shader.code = POOL
 		_mist_shader = Shader.new()
 		_mist_shader.code = VAPOUR
+		_canopy_shader = Shader.new()
+		_canopy_shader.code = CANOPY
+		_sphere = SphereMesh.new()
+		_sphere.radius = 1.
+		_sphere.height = 2.
+		_sphere.radial_segments = 44
+		_sphere.rings = 22
+	_shell.shader = _canopy_shader
+	_shell.render_priority = 1
+	_dome.mesh = _sphere
+	_dome.material_override = _shell
+	_dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_dome)
 	_field.shader = _pool_shader
 	_pool.material_override = _field
 	_pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -159,8 +228,9 @@ func update_clouds(game: Rules, dt: float, id: int = -1) -> void:
 		if visible:
 			clear_all()
 		return
-	if not visible or _where.distance_squared_to(cloud.p) > .0025 or cloud.left > _left+.10:
+	if not visible or _air!=cloud.airborne or _where.distance_squared_to(cloud.p)>.0025 or cloud.left>_left+.10:
 		_where = cloud.p
+		_air = cloud.airborne
 		_time = 0.
 		_build()
 		visible = true
@@ -168,10 +238,28 @@ func update_clouds(game: Rules, dt: float, id: int = -1) -> void:
 	_left = cloud.left
 	var beat := clampf(1.-cloud.pulse/.40,0.,1.)
 	var fade := smoothstep(.0,.24,_left)
-	for mat: ShaderMaterial in [_gas,_field]:
+	for mat: ShaderMaterial in [_gas,_field,_shell]:
 		mat.set_shader_parameter("clock",_time)
 		mat.set_shader_parameter("beat",beat)
 		mat.set_shader_parameter("fade",fade)
+
+
+func _float_bubbles(batch: MultiMesh, radius: float) -> void:
+	var used := 0
+	for i in BUBBLES:
+		var phase := fposmod(i*2.39996,TAU)
+		var r := radius*sqrt((i+.5)/BUBBLES)*.91
+		var h := sqrt(radius*radius-r*r)
+		var base := _where+Vector3(cos(phase)*r,-h*(.79+.05*cos(phase)),sin(phase)*r)
+		var mist := i%3==0
+		var size := (.57 if mist else .128)*(1.+.25*sin(phase))
+		var rise := minf(h*1.57,Cover.ceiling(base,base.y)-base.y-size)
+		if rise<.24 or Cover.blocked(_where,base):
+			continue
+		batch.set_instance_transform(used,Transform3D(Basis.IDENTITY,base))
+		batch.set_instance_custom_data(used,Color(phase,size,rise,float(mist)))
+		used+=1
+	batch.visible_instance_count=used
 
 
 func _build() -> void:
@@ -180,13 +268,30 @@ func _build() -> void:
 	var limits := PackedVector2Array()
 	var indices := PackedInt32Array()
 	var radius: float = Rules.POISON_RADIUS
-	var eye := _where+Vector3.UP
+	var eye := _where+Vector3.UP*.08
 	var offsets := PackedInt32Array()
 	var boxes: Array[AABB] = []
+	var lower := PackedVector3Array()
+	var upper := PackedVector3Array()
 	for box: AABB in Cover.Forts.BLOCKS:
-		if Cover.within(box,_where,radius):
+		if Cover.within(box,_where,radius) and box.end.y>=_where.y-radius and box.position.y<=_where.y+radius:
 			boxes.append(box)
+			lower.append(box.position-_where)
+			upper.append(box.end-_where)
+	_dome.position = _where
+	_dome.scale = Vector3.ONE*radius
+	_shell.set_shader_parameter("airborne",_air)
+	_shell.set_shader_parameter("box_count",mini(16,boxes.size()))
+	lower.resize(16)
+	upper.resize(16)
+	_shell.set_shader_parameter("low_corner",lower)
+	_shell.set_shader_parameter("high_corner",upper)
 	var batch := _spray.multimesh
+	batch.custom_aabb = AABB(_where-Vector3.ONE*(radius+1.),Vector3.ONE*(2.*radius+2.))
+	if _air:
+		_pool.mesh = null
+		_float_bubbles(batch,radius)
+		return
 	var used := 0
 	for i in RAYS:
 		var ray := Vector3.BACK.rotated(Vector3.UP,TAU*i/RAYS)
@@ -199,9 +304,9 @@ func _build() -> void:
 				break
 			p.y = Land.height_at(p.x,p.z)
 			for box in boxes:
-				if box.end.y > p.y and box.end.y <= _where.y+Rules.POISON_HEIGHT and Cover.within(box,p):
+				if box.end.y > p.y and box.end.y <= _where.y+radius and Cover.within(box,p):
 					p.y = box.end.y
-			if absf(p.y-_where.y)>Rules.POISON_HEIGHT or absf(p.y-previous.y)>.53:
+			if p.y<_where.y-1. or p.distance_squared_to(_where)>radius*radius or absf(p.y-previous.y)>.53:
 				break
 			var blocked := false
 			for box in boxes:
@@ -223,15 +328,15 @@ func _build() -> void:
 		var size := (.55 if mist else .11)*(.97+.36*cos(phase))
 		var index := first+roundi((last-2)*(.62+.36*sin(phase*2.18)))
 		var point := vertices[index]
-		var room := minf(Cover.ceiling(point,point.y)-point.y,Rules.POISON_HEIGHT)
-		var rise := minf(room-size,.47 if mist else 1.32+.17*sin(phase))
+		var top := sqrt(maxf(.0,radius*radius-Rules.flat(point-_where).length_squared()))+_where.y
+		var room := minf(Cover.ceiling(point,point.y),top)-point.y
+		var rise := minf(room-size,.61 if mist else 2.46+.63*sin(phase))
 		if rise < .13 or Cover.occupied(point,size-.45):
 			continue
 		batch.set_instance_transform(used,Transform3D(Basis.IDENTITY,point))
 		batch.set_instance_custom_data(used,Color(phase,size,rise,float(mist)))
 		used += 1
 	batch.visible_instance_count = used
-	batch.custom_aabb = AABB(_where-Vector3(radius+1.,4.,radius+1.),Vector3(radius*2.+2.,9.,radius*2.+2.))
 	# Adjacent rays stop independently. Never stretch a triangle from the
 	# edge of a box onto a lower floor, or across the box's silhouette.
 	offsets.append(vertices.size())
