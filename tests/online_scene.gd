@@ -180,7 +180,7 @@ func _guest_frame() -> void:
 			return
 		var host: Rules.Fighter = world.game.players[HOST_SKIN]
 		var caster: Rules.Fighter = world.game.players[GUEST_SKIN]
-		if not host.human or not caster.human or host.hp!=100 or caster.skill_cd>0. or absf(host.p.z+1.5)>.03:
+		if not host.human or not caster.human or host.hp!=0 or caster.skill_cd>0. or absf(host.p.z+1.5)>.03:
 			_fail("invalid initial host snapshot")
 			return
 		initial_updates = world.room.updates
@@ -208,7 +208,7 @@ func _event(kind: int, _at: Vector3, who: int, value: int, _victim: int) -> void
 func _frozen_hit() -> bool:
 	var target: Rules.Fighter = world.game.players[HOST_SKIN]
 	var caster: Rules.Fighter = world.game.players[GUEST_SKIN]
-	return target.hp==100-HIT_DAMAGE and target.frozen>0. and caster.damage==HIT_DAMAGE and caster.skill_cd>0.
+	return target.hp==HIT_DAMAGE and target.frozen>0. and caster.damage==HIT_DAMAGE and caster.skill_cd>0.
 
 
 func _lost(reason: String) -> void:

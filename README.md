@@ -1,187 +1,191 @@
 # 疯狂 emoji 乱斗 · 海岛战场
 
-[直接在线玩](https://62.234.188.16/emoji-rumble/) · [下载 Windows 64 位版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/EmojiRumble-Windows.zip) · [下载单文件 HTML](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/EmojiRumble.html) · [玩法与按键](发行版/怎么玩.txt)
+用 Godot 4.5.1 制作的第三人称海岛乱斗，支持 2 至 6 人。**累积伤害越高，受击时就飞得越远、越高。** 把对手打出场得 1 分，先拿 5 分获胜。
 
-用 Godot 4.5.1 制作的第三人称六人乱斗。电脑上可用 Chrome 或 Edge 直接在线玩。点击头像或按 A、D 选人，按回车开始和电脑对战。
+## 下载 v1.5.0
 
-下载 [v1.4.1 发行版](https://github.com/QiYe0426/EmojiRumble/releases/tag/v1.4.1) 后，Windows 用户解压并双击 `疯狂 emoji 乱斗.exe`，浏览器用户双击 `EmojiRumble.html`。两种版本都能离线打电脑。
+[Windows 64 位版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.5.0/EmojiRumble-Windows.zip) · [单文件网页版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.5.0/EmojiRumble.html) · [更新说明](https://github.com/QiYe0426/EmojiRumble/releases/tag/v1.5.0) · [玩法与按键](发行版/怎么玩.txt)
 
-[命中顿帧与无敌闪烁演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/hitstop-invulnerability.mp4) 展示了命中时的短暂停顿和无敌提示。技能起手时受到攻击，角色会闪烁，同时保留金色霸体描边。
+Windows 版解压后双击 `疯狂 emoji 乱斗.exe`。网页版下载后用电脑版 Chrome 或 Edge 打开 `EmojiRumble.html`。两版都可以离线打电脑。也可以用 Godot 4.5.1 打开源码中的 `project.godot`，按 F5 运行。
 
-**联机前请全员更新到协议 v6。** 新版 Windows 和网页可通过 6 位房间号互通。网页中按 Esc 释放鼠标，点菜单中的黄色按钮恢复视角控制。网页访客在房主开局后也需要点一次继续。
-
-![新版海岛俯瞰](发行版/新版海岛俯瞰.png)
-
-[六人特效同步对比](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/effects-comparison.mp4) 为历史演示，左右两侧按相同输入和机位录制，展示特效更新前后的区别。对比视频为半速，[六人招式实机](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/six-fighters.mp4) 为原速。
-
-第一次玩可以先看 [实机演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/gameplay.mp4)。[小恶魔的魔影裂隙](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/shadow-rift.mp4) 先以原速播放，再用四分之一速回放横向吸扯，能看清内外圈的区别。[出拳与技能慢放](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/punch-skills.mp4) 展示出拳时机和技能范围。[冰块与空战演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/ice-air-combat.mp4) 展示推冰、举投、毒圈、空中交手和击飞。
-
-[吸力和连拳近景](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/pull-combo.mp4) 可对照原速和慢放观察形变与蓄力释放。[全场播报演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/announcer.mp4) 从对手视角展示得分、赛点和胜利。
+[六名英雄全员命中实机演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.5.0/all-hit-orbit.mp4) 展示环绕镜头和不同技能的受击动作。[解冻反击特写](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.5.0/thaw-counter.mp4) 用四分之一速展示冰封期间保留蓄力、解冻后释放重拳的过程。
 
 ## 开始对战
 
-在同一座海岛上，打空对手的生命或把对手击落海里得 1 分。先拿到 5 分就获胜。2 分钟结束时按得分排名，同分比伤害。出局后会自动回场。场上所有人都能看到第一分、4 分赛点和最终胜者的播报。
+1. 第一次进入时输入昵称或点「随机」，再点「进入游戏」。昵称最多 8 个字，支持中文。点主页、选人页或房间右上角的昵称即可修改。游戏会在本机保存昵称和鼠标灵敏度。
+2. 主页点「单人乱斗」或「好友联机」，再选 2 至 6 人。人数包含你、好友和电脑。选 2 人就能单挑，标有红叉的座位不会参战。
+3. 在选人界面点击六边形头像，或按 A、D 左右移动，W、S 上下换行。方向键也能选人。左侧显示技能、冷却、拳距和移速。点「开始乱斗」或按回车开局。
 
-- **调视角**　点主页右上角的「灵敏度」，或对战时按 Esc。点击滑轨或拖动滑块，同时调整鼠标转向和俯仰速度。范围为 0.20× 到 3.00×，每格 0.05×。松手自动保存，「恢复默认」回到 1.00×。滚轮单独调镜头远近。
-- **看按键**　主页点「?」，对战中按 Esc 选「玩法与按键」。从帮助页按 Esc 回到菜单，点击继续战斗。单人菜单暂停对局，联机菜单只释放鼠标，对局仍在继续。
-- **异地联机**　房主进入「好友联机」创建房间，复制 6 位数字私发给朋友。朋友输入房间号，回车加入。支持中途加入，房主退出后号码失效。
-- **局域网联机**　Windows 版可在「好友联机」中切换到「局域网」。房主创建房间，朋友输入房主的局域网 IPv4 地址加入。
-- **房间选角**　开战前点击英雄卡查看技能、拳距和移速，选择会同步到右侧成员列表。多人可以选同一英雄。房主点「开始乱斗」即可开战，访客无需准备，空位由电脑补齐。
-- **改昵称**　在房间左下角输入最多 8 个字符，支持中文。点「保存」、按回车或点击输入框外即可保存。留空使用英雄名。重名时会自动加上座位编号，如「冰冰 #2」，可对照头顶血条、播报和结算榜认人。
+### 和朋友玩
 
-## 先试一招
+**联机请全员使用 v1.5.0。** 联机协议 v11 同步受击方向、冰封姿势、全员命中的现场记录和决胜一击的击飞轨迹。v1.4.1 及更早的版本无法加入新版房间。
 
-1. 选 **冰冰**，对准 10 米内的对手按 **R**。射线命中没有霸体的对手时，会将其冻成冰块，持续 3 秒。
-2. 走过去可以推冰。正对 3 米内的冰块按 **G** 把它举过头顶。任何角色都能举冰，举着时可以移动、转向和跳跃，移动速度降低 18%。
-3. 蓝点显示冰块的飞行轨迹，瞄准另一名对手再按 **G** 扔出冰块。砸中第三人会造成 24 点伤害。冰块撞地、撞墙、砸中人或受到直接攻击都会碎，时间到也会解冻。毒雾会扣血，但不会直接打碎冰块。
+- 房主点「好友联机」，在顶部选择「游玩人数」，点「创建房间」进入选人界面。把 6 位房间号私发给朋友。朋友输入号码加入，人数上限以房主设置为准。
+- Windows 版还可在「好友联机」中选择「局域网」。连接同一局域网后，朋友输入房主的局域网 IPv4 地址加入。
+- 多人可以选同一英雄，重名时会追加座位编号。房主点「开始乱斗」，电脑补齐已开放的空位。中途加入的朋友接替电脑，访客离开后电脑接管。房主退出会解散房间。
+- 网页访客在房主开局或重开后，点「点击继续战斗」恢复鼠标控制。单人模式打开菜单会暂停，联机时对局继续。
 
-空中平拳只能打到高度相近的对手，**无法从上方打中脚下站在地面的对手**。离地至少 0.38 米时按 **左 Ctrl**，先悬停蓄力约 0.23 秒，再快速下砸，落地震开半径 3.85 米内的对手。下砸起手能被打断，落地后有约 0.34 秒硬直。看见「下砸蓄力」可离开落点或面向落点格挡，等对方「落地硬直」时反击。
+## 得分与回场
 
-## 看动作，选时机
+每次上场从 **0%** 开始。受击和中毒都会增加百分比，超过 100% 仍能继续战斗。落海或飞出场外边界会出局。大笑的震波还能直接击飞命中前已达 200% 的对手。得分归出局前 4 秒内最后击中对手或推动其冰块的玩家。自己失足落海且近期无人击中时，其他玩家不得分。
 
-[六人招式实机](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/six-fighters.mp4) 每人三秒，先看快拳，再看 R 技能。演示在游戏里固定开局站位，使用侧面跟拍，实际操作仍是第三人称。[蓄力冲拳慢放](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/charged-punch.mp4) 和 [命中与击飞慢放](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/knockback.mp4) 可以看清蓄力冲拳、空中攻击、落地和击飞。
+海岛半径 23.76 米，水平出局边界在岛缘外 8 米。海面比岛中央低 7 米。被击飞时角色缩小，身后拖出一串烟。前段处于受击硬直，不能操作。硬直结束后即使没落地也能调整方向，有剩余跳跃次数时可以跳起再冲刺回岛。出局约 1.36 秒后，角色回到岛上并获得短暂无敌。
 
-| 角色 | 第一拳 | R 技能的发力动作 |
-| --- | --- | --- |
-| 大笑 | 屈膝蹬地，拳头从下方挑起 | 压低身体后跃起张开双手，震波向外扩散 |
-| 小恶魔 | 低身横勾，后手向身后甩开 | 贴地冲过，翻身交替穿刺，弯牙沿裂隙合拢 |
-| 暴脾气 | 举拳过顶，踏实前脚再下砸 | 转身蹬地，巨拳带着火焰冲出 |
-| 冰冰 | 跨步直刺，另一只手向后伸展 | 双手聚拢冰晶，发射冰霜射线 |
-| 晕乎乎 | 甩身转腰，拳头横扫 | 鼓气扑地，气泡在毒圈里爆开 |
-| 心动 | 垫步拍击，后脚翘起 | 飞吻张臂，再沿粉色丝线向回抱拢 |
+全场播报首分、4 分赛点和获胜者。两分钟内无人拿到 5 分时，得分最高者获胜。同分时比较整局造成的总伤害。
 
-同一轮连拳的第二拳会换手变线，第三拳带起身挑击。空中出拳会剪腿翻身，冲拳把重心向前送。命中时先看拳套与对手交界处的白星，再看弧光和击飞方向。挥空只有拳风和水墨拖尾。重击的烟会沿实际位移散开，抵墙时不会继续画出穿墙的轨迹。
+一招实际命中本局所有对手，才会开启全员特写。双人局命中另一个人就能触发，六人局要命中其余五人。小恶魔外圈成功吸附也算，毒雾按同一团雾首次伤到的不同对手计数。起手霸体能挡控制，受到伤害仍算命中。
 
-按下左键后，角色先向后收拳，再把拳头伸出去。**拳头伸到位时，才按双方当时的位置判定命中。** 对手可以在这段时间内走出拳距，你也可以侧移躲开来拳。自己的拳距扇形变红表示当前有人在范围内，左上角同时显示距离、开角和人数。
+全员命中时，镜头从玩家当前视角移向命中位置，先展示全景，再沿弧线绕过每位受击者，最后回到玩家身后。同一帧命中的角色同时受力，魔影和毒雾保留实际先后顺序。双人局特写持续 2.25 秒，每多一名对手增加 0.5 秒。特写期间对局计时、控制和炸弹引信同步暂停，回放不会重复造成伤害。
 
-战斗按每秒 60 个逻辑帧计算。下表从出招起手计到首次判定，不含蓄力等待或命中停顿。闪电生效时，出拳前摇缩短 1 帧。
+震波使上身向外倒，心动让双手和上身向施法者前倾。冰封锁住命中时的表情和四肢，搬运、投掷冰块时也会保持。解冻当帧即可操作，角色用约 0.22 秒从冰封姿势恢复到当前动作。出拳或施法可以立即接上。
 
-| 出招 | 快拳 | 满蓄重拳 | 冲拳 | 满蓄冲拳 |
-| --- | --- | --- | --- | --- |
-| 起手到判定 | 9 帧 | 16 帧 | 8 帧 | 12 帧 |
-| 约合秒数 | 0.15 秒 | 0.27 秒 | 0.13 秒 | 0.20 秒 |
+决胜击飞时，镜头回到得分一击发生的现场。双方从命中时的位置同框，随后重现对手的击飞轨迹，再给获胜者特写。超时获胜时展示赢家。
 
-按 R 施放技能时，**青色轮廓**标出自己的技能范围。敌方技能、蓄满的重拳或重锤威胁到你时，**珊瑚红轮廓**优先标出最紧迫的一处。看见直线预警就往侧面让，圆形预警则尽快离开圆心。
+六人的快拳索敌距离、蓄力拳距、攻速、跑速和技能效果见[角色数据](角色数据.md)。Windows 压缩包内提供可排序的离线对比表 `角色数据.html`。
 
-**金色描边表示技能起手霸体。** R 技能释放前仍会扣血，非致命伤害不会打断施法。此时也无法抓投、击退、冻结或拉走施法者。等金边消失再用控制招式。
+## 操作
 
-| 角色 | 技能 | 起手 | 判定方式 |
-| --- | --- | --- | --- |
-| 大笑 | 弹力震波 | 16 帧 | 震飞半径 4.5 米内的对手，背后也能打到。 |
-| 小恶魔 | 魔影裂隙 | 6 帧 | 向前冲刺 12 帧，最远 5.6 米，遇墙止步，收招 4 帧。沿途将两侧敌人吸向中线。 |
-| 暴脾气 | 火箭重拳 | 17 帧 | 击飞前方 4.9 米、72° 扇形内的对手。 |
-| 冰冰 | 冰霜射线 | 12 帧 | 沿直线冻结对手 3 秒，射程最远 10 米。冰块可推、举、投。 |
-| 晕乎乎 | 毒雾 | 10 帧 | 留下半径 3.65 米的毒圈，持续 3.2 秒。圈内敌人每 0.4 秒受到 7 点伤害。 |
-| 心动 | 心动牵引 | 13 帧 | 将前方 7 米、110° 扇形内的对手拉近，每命中一人恢复 9 点生命。 |
+主页点「选项」→「键位设置」，对局里也可按 Esc 打开「键位设置」。每位玩家可以在自己的设备上改 20 个战斗动作，每个动作最多 3 个键位。点击已有键位可替换，点「+」添加备用键，按退格键清除。遇到冲突时可以确认交换。以下是默认操作。
 
-**小恶魔的内外圈**　从冲刺路径的中线向两边量，1.02 米以内会吸人并造成 23 点伤害，超过 1.02 米到 2.65 米只吸人。技能按首次接触时的位置判定，每人只算一次。外圈对手被吸进中线后不会追加伤害。尖端先朝路径上的固定旋涡伸出，身体随后加速收拢，手脚在落点回弹。结算分别显示吸入人数和受伤人数。
-
-**躲毒圈**　毒雾留在施放处，施法者自己免疫。离开圈、隔着实体掩体，或与毒圈中心的高差超过 1.25 米，都能避开当次伤害。见到「毒 −7」就尽快离开，别等下一次扣血。
-
-直接攻击技能落空时显示「未命中」。一次命中其余五名对手会触发「全员命中！」特写和短暂停顿。
-
-## 近战与反制
-
-冲刺途中能微调方向。快拳出招期间可以提前按下一次快拳，最多保留一次输入。冲刺和跳跃也支持提前输入。左上角的进度条显示冲刺、防御和抓投何时可用。
-
-| 想做什么 | 操作 |
+| 按键 | 动作 |
 | --- | --- |
-| 快拳接重拳 | 轻点左键只打一拳，继续按住可为下一拳蓄力。约半秒蓄满，金色光环亮起。可以一直按住、移动和转向，松开左键才会按当前朝向打出重拳。 |
-| 蓄力冲拳 | 保持左键按下，点右键冲刺。冲刺期间继续蓄力，蓄满后也会保留。冲刺中或刚结束时松开左键，可把重拳打成冲拳。也可以继续按住，等对手露出空当再出手。 |
-| 反制 | 面向来拳按住 C 或鼠标中键防御。按下后的 0.19 秒内挡到正面拳击或下砸，可让对手短暂僵直，并立即恢复自己的冲刺。 |
-| 破防 | 贴近并面向防守中的对手，按 G 抓投。也可以绕到背后再打。 |
-| 从上方进攻 | 空中按左 Ctrl 下砸，起手离地越高，落地时的伤害和击退越强。离地 4 米时达到最大威力。 |
-| 取消动作 | 防御可主动放弃蓄力。打开菜单时也会取消蓄力。冲刺或防御能提前收拳，也能在落地前取消下砸。还有一次跳跃时也能按空格跳走。落地硬直期间不能主动取消。 |
-| 打回炸弹 | 面向飞来的敌方炸弹，提前起手，让拳头伸到位时刚好碰上炸弹。炸弹按你的朝向重新飞出，抬高视角能打得更远。 |
+| WASD、空格 | 移动、跳跃。空中可再跳一次。 |
+| 鼠标、滚轮、Q | 转动视角、拉近拉远、快速转向附近对手。方向键也能调整视角。挡住角色的墙、桥台和木箱会暂时淡化，移开后恢复。 |
+| 左键或 J | 轻点出快拳，继续按住给下一拳蓄力，约 0.52 秒蓄满，松开出拳。 |
+| 右键、K 或 Shift | 冲刺。可保留蓄力，冲刺中或刚结束时松开左键打出蓄力冲拳。 |
+| C 或鼠标中键 | 按住防御。按下后 0.19 秒内挡住正面拳击或下砸，可让对手僵直并重置自己的冲刺冷却。 |
+| G 或鼠标侧键 1 | 近身抓投破防，也能举起和投出冰块。 |
+| Ctrl、V 或鼠标侧键 2 | 空中下砸。离地至少 0.38 米时可用，4 米时威力最大。 |
+| R 或 L | 施放英雄技能。蓄力时也能用另一只手施放。 |
+| F、E | 碰到道具自动拾取，也可按 F 拾取附近道具。只有炸弹需要按 E 瞄准投出。 |
+| Esc、M、F11 | 打开菜单、切换音效、切换全屏。菜单中可以调灵敏度或查看「玩法与按键」。 |
+| F3 | 开关调试模式。默认隐藏拳击和重锤的索敌、命中范围及距离读数。技能预警、防御弧线和炸弹轨迹始终按原规则显示。 |
 
-## 拳距与打击反馈
+**红心**降低 45 个百分点，最低到 0%，处于 0% 时会保留红心。**重锤**扩大索敌范围并提高伤害，持续 8 秒。
 
-**拳击命中时，双方同步顿帧并短暂无敌。** 普通快拳停 3 帧（0.05 秒），重拳、冲拳、重锤、第三段终结拳和下砸停 5 帧（约 0.083 秒）。同一击仍可打中多人。顿帧期间仍可转动镜头。角色会用青白闪烁提示无敌状态，冲刺初段和回场保护期间也会闪烁。毒雾扣血不触发顿帧。
+**红心**拾取后立即减去 45 个百分点，最低降至 0%。**重锤**拾取后立即装备 8 秒，剩余 2 秒以内可再捡一把刷新。手里有炸弹时仍能捡红心、重锤或闪电。
 
-蓄力时金色光环绕拳套旋转，挥拳时墨迹外侧带有角色颜色的亮弧。命中后白星、碎光与气浪依次展开。近地重击会出现短暂裂纹，空中交手的爆点留在命中高度。重击、完美格挡和魔影裂隙内圈命中时，画面边缘会短暂出现指向接触点的速度线。裂纹和气浪仅提供视觉反馈，实际拳距以扇形提示为准。
+**闪电**拾取即充能，下一次有效命中时，对手立即麻痹 0.5 秒。空挥、被挡、无敌和霸体不会消耗充能。同一招命中多人时，所有有效目标都会麻痹。毒雾只在首次释放时触发，小恶魔只在冲刺内圈造成伤害时触发。炸弹和投出的冰块不会消耗闪电。
 
-地面扇形和左上角读数随角色、蓄力、冲刺和重锤变化。下表按角色脚下位置的水平距离计算，角度为整个扇形的开角。
+硬直、麻痹和撞墙眩晕从各自触发时同时倒计时，最晚结束的效果决定何时恢复操作。再次受控不会缩短之前的长硬直。
 
-| 角色 | 快拳 | 充分蓄力或冲拳 | 快拳开角 |
+**炸弹拾取后立即开始 5 秒倒计时。** 它通常在头顶闪红并轻微缩放，头顶空间不足时挂在背后。越接近爆炸，闪得越快。
+
+按 E 投出。压低视角低抛，落地后向前滚动减速。抬高视角高抛，落点达到 7 米时，落地后原地弹两下。右下角显示抛法和剩余秒数。
+
+对着炸弹按左键或 J。站在地面时会踢走地上的炸弹，空中的炸弹用拳打回。最后击中炸弹的人获得归属。投掷和击回都不会重置倒计时。
+
+炸弹在手里、空中或地面都能爆炸。自己还在爆炸范围内也会受伤，累积伤害增加 38 个百分点。
+
+## 平 A 与下砸
+
+轻拳的前方扇形表示自动索敌范围。角色会优先瞄准距离近、靠近视野中心的对手。**拳头伸到位时，只有命中点附近球形区域内的对手会受伤。** 同一拳可打中挤在一起的几个人。高低差在范围内时可以斜向上打或向下打，角色自身高度仍随跳跃和重力变化。箱子、山脊和堡垒会挡住攻击。
+
+战斗每秒计算 60 帧。以下前摇从起手算到首次判定，蓄力等待和命中停顿另计。
+
+| 出招 | 前摇 | 索敌高差上限 | 命中球半径 |
 | --- | --- | --- | --- |
-| 大笑 | 3.26 米 | 3.82 米 | 88° |
-| 小恶魔 | 3.05 米 | 3.61 米 | 98° |
-| 暴脾气 | 3.60 米 | 4.16 米 | 80° |
-| 冰冰 | 3.88 米 | 4.44 米 | 70° |
-| 晕乎乎 | 3.42 米 | 3.98 米 | 122° |
-| 心动 | 3.15 米 | 3.71 米 | 108° |
+| 快拳 | 9 帧 | 2.45 米 | 1.45 米 |
+| 满蓄重拳 | 16 帧 | 直击 | 1.70 米 |
+| 冲拳 / 满蓄冲拳 | 8 / 12 帧 | 直击 | 1.70 米 |
+| 普通重锤攻击 | 16 帧 | 3.20 米 | 2.05 米 |
 
-蓄力达到 54% 后，或冲刺接拳时，开角增加 28°。重锤统一为 4.45 米、156°。地面出拳允许双方有 1.65 米高差，重锤允许 1.90 米。空中对拳时高差上限收窄到 0.90 米，空中重锤为 1.10 米。山脊、箱子和堡垒会挡住拳击。
+快拳索敌距离按三维直线计算，见「六名英雄」。轻拳前 4 帧朝目标迈步，最多跟进 1.05 米。第 5 帧开始伸拳，脚步停下，拳头继续追踪。第 9 帧命中才结算伤害。普通重锤最多跟进 0.95 米。贴身时停止跟进，往后拉可以收住脚步。重锤索敌距离为 7.5 米、开角 168°。
 
-击中多人只触发一次后坐，冲刺可取消后坐。水墨残影跟随出拳轨迹，没有额外伤害。出局时角色沿击飞方向拖出彩色尾迹，约 1.36 秒后回场。
+蓄力拳松手时固定方向，地面上向正前方迈出最多 0.78 米。即使没有目标也会迈步，临近悬崖或高台边缘会停步。调试模式下的双线提示出拳方向，侧移可以躲开。蓄力达到 54% 或冲刺接拳时，拳距增加 0.56 米。冲拳不会叠加迈步。
+
+受击不会打断已经开始的蓄力。被击退、冻结、牵引或麻痹时仍可按住继续蓄力。这时松开会保存当时的力度，恢复操作后自动打出一拳。出局、主动防御、抓投或下砸会取消蓄力。
+
+按住 J 或左键蓄力，再按 R，用空着的手施法。继续按住，拳头会在施法时继续蓄力。已经蓄好的拳如果在施法中松开，会保留松开时的力度，技能收招后自动打出一次。
+
+命中快拳时双方通常停顿 3 帧，重击、冲拳、第三段终结拳和下砸停顿 5 帧。青白闪烁表示短暂无敌。下砸先悬停约 0.23 秒，落地震开半径 3.85 米内的近地对手。起手可被打断，落地后约 0.34 秒内头顶冒金星，此时可以反击。
+
+## 六名英雄
+
+技能起手时会有专属动作和立体范围预警。青色标出自己的范围，红色提示迫近的威胁。金色描边表示起手霸体，受击仍会累积伤害，金边消失前可抵抗击退、抓投、冰冻和牵引。
+
+| 英雄 | 快拳距离与开角 | 技能与前摇 | 技能范围和效果 |
+| --- | --- | --- | --- |
+| 大笑 | 6.225 米 · 112° | 弹力震波 · 16 帧 | 向四周释放半径 4.5 米的球形震波。命中前已达 200% 的对手会被斩杀，免疫或技能起手霸体可抵挡斩杀。 |
+| 小恶魔 | 5.91 米 · 122° | 魔影裂隙 · 6 帧 | 用 12 帧冲出最多 5.6 米。锥尖在起点，沿途逐渐变宽。到达最远处时，内圈半径 1.02 米，吸附并造成伤害，外圈到 2.65 米只吸附。 |
+| 暴脾气 | 6.735 米 · 104° | 火箭重拳 · 17 帧 | 击飞前方 4.9 米、开角 72° 的对手。拳击或火箭重拳把对手打到实体侧墙时，第一次撞墙时开始眩晕 0.70 秒，头顶冒金星。 |
+| 冰冰 | 7.155 米 · 94° | 冰霜锥 · 22 帧 | 蓄势约 0.37 秒，向前释放长 13 米、末端宽约 3.53 米的冰锥，冻结对手 3 秒。 |
+| 晕乎乎 | 6.465 米 · 146° | 毒雾 · 10 帧 | 地面释放形成半球，空中释放形成完整球体，半径 3.65 米。持续 3.2 秒，每 0.4 秒使敌人增加 7 个百分点。 |
+| 心动 | 6.06 米 · 132° | 心动牵引 · 13 帧 | 拉近前方 5.8 米、开角 88° 的球形扇区内的对手。每命中一人，自身降低 9 个百分点。 |
+
+试试冰冰的连招。按 R 冻住对手后，走近就能推冰。正对 3 米内的冰块按 G 举起，沿蓝点轨迹瞄准另一名对手，再按 G 投出。砸中会让对手增加 24 个百分点。撞地、撞墙或受到直接攻击时冰块会碎，毒雾会继续累积伤害。
 
 ## 竞技场
 
-海岛半径从 16.80 米扩大到 23.76 米，水平面积约为原来的两倍。六人仍从中央半径 6 米处起步。中场有三件道具，另外三件会在桥面、堡顶、高台和外侧路线刷新。小地图随镜头旋转，显示道具、玩家方向、弹跳垫和掩体。
+所有玩家从岛中央附近出发。中场有三件道具，另三件在桥面、堡顶、高台和外侧路线刷新。小地图随镜头旋转，蓝圈是弹跳垫。
 
 西堡可守窄口，也能从背坡或弹跳垫进攻。东桥上方连通两端高坡，桥下能横穿。北侧双翼花墙保护高台，墙中间留出 2.6 米宽的错位通道。南侧木箱一层高 2.60 米，两层高 5.20 米。第一跳约 3.82 米，接近最高点再跳可到约 6.82 米。
 
-## 源码
+## 历史版本与演示
 
-- `main.tscn` 的入口是 `main.gd`。启动时创建模型、灯光与视角。对战中逐次读取鼠标移动，灵敏度和昵称保存到 `user://controls.cfg`。第三人称镜头靠近对手时稍微升高并拉远，遮挡人物的结构会淡化。
-- `match.gd` 按每秒 60 步判定，处理输入缓冲、连击、格挡、抓投、下砸和炸弹反击。玩家槽位 `id` 与英雄类型 `skin` 分开，拳距、夹角、伤害、速度和技能按 `skin` 取值。电脑由独立的选择逻辑驱动，普通出拳和部分技能伤害会适当降低。
-- `island.gd` 负责草地、坡度和弹跳垫。`forts.gd` 定义木箱、堡垒、桥梁的外形及碰撞范围。`cover.gd` 提供支撑面、头顶空间、墙体阻挡与视线计算。
-- `ink_trail.gd` 采样手套的实际位置，用一个动态网格绘制本地角色的弧形墨迹、飞白、散墨和拳影。其他角色的墨迹更淡，远处省略。`fighter_view.gd` 负责蓄力光圈、头球和双拳的震动。
-- `aim_guide.gd` 与战斗逻辑使用相同的攻击范围和投弹轨迹。`telegraph.gd` 根据前摇进度、地形和掩体绘制技能与重击预警。`pickup_view.gd`、`impact.gd`、`skill_fx.gd` 和 `sfx.gd` 负责物品、命中反馈、技能表现和短音效。
-- `ice_view.gd` 绘制冰壳和碎片，`poison_view.gd` 绘制毒圈和气泡，`exit_trail.gd` 依据击飞起点、方向和剩余时间重建出局轨迹。
-- `room.gd` 让好友房间和局域网共用战斗逻辑。Windows 局域网使用 ENet 和 UDP 28426。好友房间通过 `online.gd` 连接公网 WSS 中继，中继服务与运维说明在 [server](server/README.md)。房主处理战斗，每秒发送 30 次状态。客户端发送移动方向、鼠标朝向、投弹距离和操作。房间同步英雄选择和昵称，联机协议为 **v6**。
-- `interface.gd` 负责选人、灵敏度滑条、帮助、房间、雷达、动作和技能冷却、道具、连击数与结算。
+以下链接保留供下载与回看。旧版的战斗规则和联机协议与 v1.5.0 不同。
 
-## 本机开发
+- **v1.4.1**　[旧版在线入口](https://62.234.188.16/emoji-rumble/) · [发行说明](https://github.com/QiYe0426/EmojiRumble/releases/tag/v1.4.1) · [Windows 64 位版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/EmojiRumble-Windows.zip) · [单文件 HTML](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/EmojiRumble.html) · [旧版玩法与按键](https://github.com/QiYe0426/EmojiRumble/blob/v1.4.1/发行版/怎么玩.txt) · [命中顿帧与无敌闪烁演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/hitstop-invulnerability.mp4)
+- **v1.4.0 实机演示**　[实机演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/gameplay.mp4) · [六人招式](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/six-fighters.mp4) · [特效同步对比](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/effects-comparison.mp4) · [全场播报](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/announcer.mp4)
+- **v1.4.0 招式演示**　[魔影裂隙](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/shadow-rift.mp4) · [出拳与技能](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/punch-skills.mp4) · [冰块与空战](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/ice-air-combat.mp4) · [吸力和连拳](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/pull-combo.mp4) · [蓄力冲拳](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/charged-punch.mp4) · [命中与击飞](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/knockback.mp4)
 
-工作区的 `../GodotTools/` 里有本机使用的 Godot 编辑器和 Windows 导出模板。双击 `打开编辑器.cmd` 可打开本项目。复制到其他电脑开发时，也可以直接用兼容的 Godot 4.5 编辑器导入。重新导出时请在 Windows Desktop 预设里指定自己的 Release 模板，或清空自定义路径并安装匹配的标准导出模板。
+![旧版海岛俯瞰](发行版/新版海岛俯瞰.png)
 
-在项目目录的 PowerShell 中可分别运行下列命令。联机测试前请先关闭占用 UDP 28426 的游戏房间。
+## 本机开发与测试
+
+`main.tscn` 从 `main.gd` 启动。`match.gd` 负责战斗判定，`aim_guide.gd` 和 `telegraph.gd` 绘制索敌与技能预警。`island.gd`、`forts.gd`、`cover.gd` 负责地形和掩体。`momentum.gd` 和 `exit_trail.gd` 绘制击飞烟迹和出局动画。房主通过 `room.gd` 同步人数、选角、昵称、伤害百分比、斜拳方向和毒雾形态。局域网使用 UDP 28426，好友房间由 `online.gd` 连接 WSS 中继。
+
+工作区的 Godot 4.5.1 放在 `../GodotTools/`，双击 `打开编辑器.cmd` 可打开工程。在项目目录用 PowerShell 运行以下本机测试，联机测试前请先关闭占用 UDP 28426 的房间。
+
+自动测试保持静音，不捕获鼠标。优先用 `--headless --audio-driver Dummy`。需要显卡渲染时，在隔离桌面运行并加 `--audio-driver Dummy`。直接启动游戏做自动化时，末尾加 `-- --silent-test` 可启用测试模式。网页测试用静音的无头浏览器，在测试页内模拟鼠标和键盘锁定。
 
 ```powershell
 $engine = '..\GodotTools\Godot_v4.5.1-stable_win64_console.exe'
 & $engine --headless --path . --script res://tests/simulation.gd
+& $engine --headless --path . --script res://tests/terrain_impact.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/controls.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/glove_surface.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/camera_motion.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/corner_camera.gd
+& $engine --headless --audio-driver Dummy --path . --script res://tests/sweep_record.gd
+& $engine --headless --audio-driver Dummy --path . --script res://tests/sweep_wire.gd
+& $engine --headless --audio-driver Dummy --path . --script res://tests/skill_state.gd
+& $engine --headless --audio-driver Dummy --path . --script res://tests/skill_reaction.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/sweep_timing.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/sweep_showcase.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/victory.gd
+& $engine --headless --path . --fixed-fps 60 --script res://tests/skill_cones.gd
+& $engine --headless --path . --fixed-fps 60 --script res://tests/charge_showcase.gd
+& $engine --headless --path . --fixed-fps 60 --script res://tests/local_preview.gd
+& $engine --headless --path . --fixed-fps 60 --script res://tests/spatial_fx.gd
+& $engine --headless --path . --fixed-fps 60 --script res://tests/elements.gd
+& $engine --headless --path . --fixed-fps 60 --script res://tests/announcer.gd
 & $engine --headless --path . --script res://tests/room_test.gd
 & $engine --headless --path . --script res://tests/lan_scene.gd
-& $engine --headless --path . --script res://tests/sensitivity.gd
-# 下列两项使用真实公网服务，会分配短时房间号。离线测试见 server/README.md。
-& $engine --headless --path . --script res://tests/online_scene.gd -- --public-test
-& $engine --headless --path . --script res://tests/online_rooms.gd -- --public-test
-& $engine --headless --path . --fixed-fps 60 --script res://tests/punch_view.gd
-& $engine --headless --path . --script res://tests/strike_matrix.gd
-& $engine --headless --path . --script res://tests/effects.gd
-& $engine --headless --path . --fixed-fps 60 --script res://tests/showcase.gd
-& $engine --headless --path . --fixed-fps 60 --script res://tests/skill_view.gd
-& $engine --headless --path . --fixed-fps 60 --script res://tests/elements.gd
-& $engine --headless --path . --fixed-fps 144 --script res://tests/flow_view.gd
-& $engine --headless --path . --fixed-fps 60 --script res://tests/announcer.gd
-& $engine --path . --fixed-fps 60 --script res://tests/controls.gd
-& $engine --path . --resolution 1280x720 --script res://tests/performance.gd
 ```
 
-- `simulation.gd` 逐帧检查技能霸体、下砸前后摇、命中保护、冲刺路径的内外圈判定和整局规则。`controls.gd` 通过视口输入检查菜单和对战操作。`performance.gd` 用于观察运行表现。
-- `sensitivity.gd` 检查主页和暂停菜单的滑条、边界、步进、恢复默认、重载和双轴转速。测试只使用按进程编号命名的临时配置，结束时删除该文件，保留玩家的灵敏度。
-- `room_test.gd` 自动启动本机访客，检查同英雄选角、改昵称、下砸时序、出拳前摇、满蓄冲刺、魔影裂隙内外圈、毒圈扣血、推举投冰、破冰和重连时的击飞数据，并打印满载状态包大小。`lan_scene.gd` 用两个实例检查从主场景开房、访客使用技能到退出房间的流程。
-- `punch_view.gd` 和 `skill_view.gd` 在正常竞技场中固定角色初始站位，通过视口发送按键。前者演示快拳回拉、伸拳、命中停顿、后坐、水墨消散、冲刺保留满蓄力及松手出拳。后者演示小恶魔的冲刺与吸附、大笑震波的全员命中特写和技能落空。
-- `elements.gd` 检查实际按键推冰和举投、毒圈伤害和血条、空中拳距、下砸、击飞轨迹和回场。
-- `effects.gd` 检查轻重击层次、冰与毒的反馈、多人同时释放技能时的特效容量，以及画面边缘速度线的消散和重置。
-- `strike_matrix.gd` 检查六个角色的左右手、连段、空中与地面姿态、锤击和冲拳的轨迹与触点。`showcase.gd` 在正常判定下分别演示六人的快拳和技能，可用 `--write-movie showcase.avi` 录制 18 秒。
-- `flow_view.gd` 在 60、144 或 240 Hz 下复现吸扯、三连拳与蓄力释放，检查各拳命中时间、拳套大小连续性和中间姿态。`announcer.gd` 检查同一局中的首分、赛点、获胜和重开。
-- 想观看演示，可在对应命令中去掉 `--headless`，保留 `--fixed-fps 60`。如需保存关键帧，可在命令末尾加 `-- "$env:TEMP/EmojiRumbleFrames"`，脚本会将游戏视口的 PNG 写进该目录。
-- `demo.gd` 用模拟输入操作角色，固定演示的开局道具位置和电脑随机种子。正常游玩时每局都会重新随机分布道具。
+- `sweep_record.gd` 和 `sweep_wire.gd` 检查每个目标的真实命中记录、连线顺序和重连。`sweep_showcase.gd` 逐一施放六种技能，检查每个受击者入镜、战斗计时暂停和镜头平稳返回。`duel_finish.gd` 和 `victory.gd` 检查决胜回放和超时获胜镜头。`bomb_showcase.gd` 回放地面踢球、高低抛、空中拦截和自伤。
+- `click_motion.gd` 比较鼠标左右键与键盘操作。`camera_motion.gd` 和 `corner_camera.gd` 在 30、60、144 Hz 下检查出拳、冲刺、原地转向、坡面和遮挡。
+- `bomb_interaction.gd`、`bomb_view.gd` 和 `lightning.gd` 检查炸弹引信、运动、脚尖接触和并行控制计时。`motion_showcase.gd` 用 `--fixed-fps 60` 回放追踪、直拳、炸弹、闪电和斩杀。
+- `simulation.gd` 覆盖不同人数、索敌与命中范围、斜向出拳、六种技能、百分比击飞、出界计分和电脑对局。
+- `camera_motion.gd` 和 `corner_camera.gd` 检查冲刺衔接、转向、贴墙时的视线与遮挡恢复。`glove_surface.gd` 检查拳套和目标表面之间的距离。
+- `terrain_impact.gd` 检查高速穿坡、桥面和桥底、撞墙眩晕与正常出界。`skill_cones.gd` 检查技能范围和单手动作，`charge_showcase.gd` 用按键回放六名英雄的蓄力施法与松手出拳。
+- `local_preview.gd` 检查首次取名、人数、选角和对战界面。`spatial_fx.gd` 检查三维预警、斜拳触点、金星、毒雾和击飞烟迹。
+- `elements.gd` 检查推冰、举投、空战、下砸和回场。`announcer.gd` 通过同一局中的 5 次真实出界，检查首分、赛点、胜利、结算和重开。
+- `room_test.gd` 检查双端状态同步和战斗事件，`lan_scene.gd` 用两个游戏进程验证开房、加入、战斗与退出。房间号联机测试见 [中继服务的本机复测说明](server/README.md)。
+- 要看实机画面，可在 `local_preview.gd`、`spatial_fx.gd` 或 `announcer.gd` 的命令中去掉 `--headless`，在末尾追加 `-- "$env:TEMP/EmojiRumbleFrames"` 保存 PNG。
 
-要重新生成 Windows 可执行文件，在同一个 PowerShell 会话中运行以下命令。
+其他测试也在 `tests/` 中。`controls.gd` 和 `sensitivity.gd` 验证按键和灵敏度，`strike_matrix.gd` 和 `effects.gd` 检查出拳轨迹与特效。`punch_view.gd`、`skill_view.gd` 和 `showcase.gd` 用 `--fixed-fps 60` 回放战斗。`flow_view.gd` 支持 60、144 和 240 Hz。`performance.gd` 用于观察运行表现。
+
+### 重新导出
+
+在同一 PowerShell 会话中运行以下命令。Windows 和 Web 预设使用 `../GodotTools/templates/` 内的自定义模板。换电脑时请修改模板路径，或安装匹配版本的标准模板并清空自定义路径。
 
 ```powershell
 & $engine --headless --path . --export-release 'Windows Desktop'
-```
-
-网页版使用 Godot 4.5.1 的单线程模板 `../GodotTools/templates/web_nothreads_release.zip`。中文界面使用 Noto Sans SC Bold 字形子集，许可在 `fonts/License.txt`。增加新界面文字时注意更新字形。昵称中缺少的字形由 `name_font.gd` 在浏览器本地补绘。先导出静态资源，再用 Node.js 生成可单独打开的 HTML、字体和引擎许可及各个资源的 gzip 版本。
-
-```powershell
 New-Item -ItemType Directory -Force '发行版/web' | Out-Null
 & $engine --headless --path . --export-release 'Web'
 node web/package.mjs
 ```
 
-静态站点目录为 `发行版/web/`。通过 HTTP 或 HTTPS 提供整个目录，并为 wasm 设置 `application/wasm`。本地直接双击时请打开外层的 `发行版/疯狂 emoji 乱斗.html`。
+默认导出会写入 `发行版/疯狂 emoji 乱斗.exe`、`发行版/web/` 和 `发行版/疯狂 emoji 乱斗.html`。保留已有文件时，请先备份这些输出。网页使用单线程 Web 模板，中文界面使用 Noto Sans SC Bold 字形子集，许可见 `fonts/License.txt`。新增界面文字时请同步更新字形。

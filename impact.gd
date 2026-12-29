@@ -30,6 +30,7 @@ shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never, fog_disabled;
 uniform sampler2D icons : source_color, filter_linear_mipmap, repeat_disable;
 uniform float core_width;
+uniform float rift_reach;
 varying vec4 shape;
 void vertex() { shape = INSTANCE_CUSTOM; }
 void fragment() {
@@ -211,7 +212,10 @@ void fragment() {
 		// Distance along the real trajectory is shared by adjacent quads,
 		// so the crack stays anchored when the frame rate changes.
 		float u = mix(shape.y,shape.z,UV.x);
+		// Match both tapered rims continuously across the trail segments.
+		p.y /= clamp(u/rift_reach,.0001,1.);
 		float v = abs(p.y);
+		opacity *= 1.-smoothstep(.993,1.,v);
 		float noise = .017*sin(8.*u)+.011*sin(17.*u)+.007*sin(26.*u);
 		float seam = abs(p.y+noise);
 		float inner = 1.-smoothstep(core_width-.009,core_width+.009,v);
@@ -287,6 +291,7 @@ func _ready() -> void:
 	mat.shader.code = INK
 	mat.set_shader_parameter("icons", Skills.atlas())
 	mat.set_shader_parameter("core_width", Rules.DEVIL_CORE/Rules.DEVIL_WIDTH)
+	mat.set_shader_parameter("rift_reach", Rules.SKILL_RANGES[1])
 	sheet.material = mat
 	_batch.transform_format = MultiMesh.TRANSFORM_3D
 	_batch.use_colors = true
@@ -319,6 +324,17 @@ func clear_all() -> void:
 	_floor.clear_surfaces()
 	set_process(false)
 
+
+func finish_sweep(caster:int) -> void:
+	# The director has already drawn the impact and its aftermath. Keep
+	# unrelated effects but don't start that same blast again on return.
+	for i in range(_cues.size()-1,-1,-1):
+		var cue:=_cues[i]
+		if cue.who==caster and cue.kind in [Rules.SPECIAL,Rules.WINDUP,Rules.HIT,Rules.PIERCE,Rules.ICE_FORM,Rules.TOXIN]:
+			_cues.remove_at(i)
+	_demons.erase(caster)
+	_batch.visible_instance_count=0
+	_floor.clear_surfaces()
 
 func demon_step(id: int, p: Vector3, heading: Vector3) -> void:
 	var demon: Cue = _demons.get(id)
@@ -415,8 +431,7 @@ func burst(kind: int, at: Vector3, who: int, value: int, facing: Vector3, victim
 		c.anchor = at
 		var demon: Cue = _demons.get(who)
 		if demon:
-			var side := Vector3(demon.dir.z,0,-demon.dir.x)
-			c.anchor -= side*side.dot(at-demon.p)
+			c.anchor = demon.p+demon.dir*(at-demon.p).dot(demon.dir)
 	elif kind == Rules.HIT:
 		c.strength = clampi(strength,1,3) if strength>0 else (2 if value>=24 else 1)
 		c.life = [.0,.264,.376,.44][c.strength]
