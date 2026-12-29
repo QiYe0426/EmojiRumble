@@ -1,7 +1,7 @@
 extends RefCounted
-## One TLS WebSocket per player. The server owns room codes and the sender byte.
-## Only the short registration/leave messages are text. No remote Variant decoding.
-const ENDPOINT := "wss://62.234.188.16/emoji-rumble/room"
+## Each client connects directly to the authoritative game server.
+## Only registration and errors use JSON. No remote Variant decoding.
+const ENDPOINT := "wss://62.234.188.16/emoji-rumble/arena"
 const HELLO := 1
 const WELCOME := 2
 const ROSTER := 3
@@ -9,18 +9,18 @@ const BEGIN := 4
 const STATE := 5
 const INPUT := 6
 const CUE := 7
+const OWNER := 8
 const ERRORS := {
 	"missing": "房间不存在或已关闭，请核对房间号",
-	"full": "房间已满，最多 6 人",
-	"version": "版本不同，请和房主使用同一版游戏",
-	"closed": "房主已离开，房间已关闭",
+	"full": "房间已满，请换一个房间",
+	"version": "版本不同，请重新打开网页或更新游戏",
+	"closed": "房间已关闭，请重新联机",
 	"busy": "房间服务繁忙，请稍后再试",
 	"invalid": "联机数据异常，请重新加入",
 	"rate": "操作太频繁，请稍后再试",
 }
 
 signal registered(code: String)
-signal departed(id: int)
 signal received(data: PackedByteArray)
 signal failed(reason: String)
 
@@ -28,7 +28,6 @@ var _socket := WebSocketPeer.new()
 var _request: Dictionary
 var _sent := false
 var _active := true
-var _host := false
 var _ready := false
 var _write_error := false
 
@@ -40,16 +39,14 @@ static func valid_code(text: String) -> bool:
 			return false
 	return true
 
-func open(code: String, version: int) -> Error:
-	_host = code.is_empty()
-	_request = {"op": "create" if _host else "join", "v": version}
-	if not _host:
-		_request["code"] = code
+func open(code: String, version: int, capacity: int) -> Error:
+	_request = {"op": "create" if code.is_empty() else "join", "v": version,
+		"code": code, "capacity": capacity}
 	var url := ENDPOINT
 	if OS.has_feature("editor"):
 		var test_url := OS.get_environment("EMOJI_RELAY_URL")
-		if test_url.begins_with("ws://127.0.0.1:") and test_url.ends_with("/room"):
-			var port := test_url.trim_prefix("ws://127.0.0.1:").trim_suffix("/room")
+		if test_url.begins_with("ws://127.0.0.1:") and test_url.ends_with("/arena"):
+			var port := test_url.trim_prefix("ws://127.0.0.1:").trim_suffix("/arena")
 			if port.is_valid_int() and port.to_int() > 0 and port.to_int() <= 65535:
 				url = test_url
 	_socket.inbound_buffer_size = 256 * 1024
@@ -68,9 +65,6 @@ func close() -> void:
 
 func send(data: PackedByteArray) -> void:
 	if not _ready or not _active:
-		return
-	# Drop obsolete snapshots when the local send queue backs up. Keep actions.
-	if data[1] == STATE and _socket.get_current_outbound_buffered_amount() > 8192:
 		return
 	if _socket.send(data) != OK:
 		_write_error = true
@@ -106,15 +100,13 @@ func _control(data: PackedByteArray) -> void:
 		"ready":
 			var number := str(msg.get("code", ""))
 			var id := int(msg.get("id", 0))
-			if _ready or not valid_code(number) or id < 1 or id > 6 or (id == 1) != _host:
+			# Transport IDs may be reused. Only OWNER grants start permission.
+			if _ready or not valid_code(number) or id < 1 or id > 6:
 				return
-			if not _host and number != _request.code:
+			if _request.op == "join" and number != _request.code:
 				return
 			_ready = true
 			registered.emit(number)
-		"left":
-			if _host and _ready:
-				departed.emit(int(msg.get("id", 0)))
 		"error":
 			failed.emit(ERRORS.get(msg.get("reason", ""), "联机失败，请重试"))
 
