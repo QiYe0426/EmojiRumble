@@ -1,47 +1,53 @@
-# 疯狂 emoji 乱斗 · 房间服务
+# 疯狂 emoji 乱斗 · 服务器版（协议 12）
 
-公网客户端通过 `online.gd` 的 `ENDPOINT` 建立 WSS 长连接。Nginx 使用现有 443 端口和证书，只把 `/emoji-rumble/room` 转发到本机 `127.0.0.1:28427/room`。无需对公网开放 28427。服务端文件不会打包进游戏。
+`authority.gd` 用一个无界面的 Godot 4.5.1 进程运行多场好友对局。每个房间独立计算移动、技能命中、道具、电脑玩家和胜负。服务器每秒模拟 60 次，每秒约 30 次发送对局状态。全员特写期间暂停对局并同步回放进度，结算后以较低频率同步最终状态。
 
-网页地址为 https://62.234.188.16/emoji-rumble/ 。静态游戏文件来自 `发行版/web`，部署在 `/var/www/emoji-rumble`，提供原始文件及同名的 `.gz` 文件。更新时务必同时替换两份，防止浏览器获取不一致的版本。更新前请备份自己的站点配置，便于需要时回滚。
+## 房间规则
 
-房间号为服务器随机分配的 6 位数字。服务端只在内存中保存连接、房间关系和限流计数。知道房间号的人可在有空位时加入，无账号和其他身份校验。请通过私聊分享。房主负责战斗判定，每秒最多发送约 30 个常规状态包，服务端转发给其余玩家。房主退出或服务重启会结束该房间，访客可用有效号码重新加入。该服务适合好友局。
-
-## 部署示例
-
-以下示例使用 Ubuntu、Nginx 与 systemd。用服务器的管理终端执行以下命令可检查状态、开机启动、本机健康检查和最近的日志。
-
-```sh
-systemctl is-active emoji-rumble.service nginx
-systemctl is-enabled emoji-rumble.service
-curl -fsS http://127.0.0.1:28427/health
-sudo journalctl -u emoji-rumble.service -n 30 --no-pager
-sudo nginx -t
-```
-
-- 程序位于 `/opt/emoji-rumble/`，使用独立的 `bin/node` 和锁定版本的 `ws`，由 systemd 分配非特权用户运行。运行时与依赖需随系统维护更新。
-- 单元文件在 `/etc/systemd/system/emoji-rumble.service`。修改单元后执行 `sudo systemctl daemon-reload`。在没有对局时可用 `sudo systemctl restart emoji-rumble.service` 重新启动服务。
-- Nginx 配置片段在 `/etc/nginx/snippets/emoji-rumble.conf`，由现有 HTTPS 站点引用。仅在反向代理强制覆盖 `X-Real-IP` 且后端只监听回环地址时启用 `TRUST_PROXY=1`。
-- 如需下线，仅移除站点中的 `include /etc/nginx/snippets/emoji-rumble.conf;` 一行，执行 `sudo nginx -t && sudo systemctl reload nginx`，然后执行 `sudo systemctl disable --now emoji-rumble.service`。其他站点和证书可保持原样。
-- 更换公网地址需要同步修改 `online.gd` 并重新导出游戏。部署时请为自己的站点配置证书续签与 Nginx 重载。
+- 所有玩家，包括创建者，都用 `online.gd` 建立 WebSocket 连接，发送选角、昵称、方向和操作。服务器按连接分配身份。客户端会预估自己行走时的位置，伤害和分数由服务器决定。
+- 每房 2 到 6 个席位，空位由电脑补齐。6 位房间号只用于加入房间，没有账号验证，请私下分享。中途加入可以接替电脑。
+- 只有当前房主能请求开始或再来一局。服务器核对当前局编号，拒绝局中重开和重复请求。房主离开后，其余玩家继续比赛，最早加入且仍在房内的人接任房主。
+- 服务器在内存中保存对局。最后一人离开会关闭房间，重启服务会中断所有房间。对局期间超过 0.5 秒未收到玩家操作，角色会停止持续输入。全员特写期间保留输入。对局中 30 秒、选人和结算界面 10 分钟没有客户端消息时，服务器会关闭该连接。
+- v1.5.0 下载包使用协议 11，与本服务不兼容。仓库中的 Node 中继只供恢复旧版时使用。局域网仍使用玩家主持的 ENet 连接。
 
 ## 本机复测
 
-用 Node.js 24 和 Godot 4.5.1 验证。先在 `server` 目录执行以下命令。中继默认只在本机回环地址运行。
-
-```powershell
-npm ci --omit=dev
-npm test
-npm start
-```
-
-再在工程根目录打开另一个 PowerShell 窗口运行以下命令。客户端只有在编辑器版本下才接受本地测试地址。
+在项目根目录运行以下 PowerShell 命令。第一个终端运行服务器，使用 Godot 4.5.1 编辑器可执行文件。无需先打开工程，也无需启动 Node 中继。
 
 ```powershell
 $engine = '..\GodotTools\Godot_v4.5.1-stable_win64_console.exe'
-$env:EMOJI_RELAY_URL = 'ws://127.0.0.1:28427/room'
-& $engine --headless --path . --script res://tests/online_scene.gd
-& $engine --headless --path . --script res://tests/online_rooms.gd
+$env:EMOJI_PORT = '28428'
+$env:EMOJI_MAX_ROOMS = '4'
+& $engine --headless --audio-driver Dummy --path . --script res://server/authority.gd
+```
+
+第二个终端检查本机健康状态并运行测试。需要两个空闲房间。如果改用其他本机端口，同时修改 WebSocket 地址和健康检查端口。只有编辑器版本接受 `EMOJI_RELAY_URL` 指向本机回环地址。
+
+```powershell
+$engine = '..\GodotTools\Godot_v4.5.1-stable_win64_console.exe'
+$env:EMOJI_RELAY_URL = 'ws://127.0.0.1:28428/arena'
+Invoke-RestMethod 'http://127.0.0.1:28429/health'
+& $engine --headless --audio-driver Dummy --path . --script res://tests/relay_timing.gd
+& $engine --headless --audio-driver Dummy --path . --script res://tests/guest_motion.gd
+& $engine --headless --audio-driver Dummy --path . --script res://tests/online_scene.gd
+& $engine --headless --audio-driver Dummy --path . --script res://tests/online_rooms.gd
 Remove-Item Env:EMOJI_RELAY_URL
 ```
 
-`online_scene.gd` 运行两个真实的游戏进程，检查开局、访客技能、双方伤害与冰冻、离场和电脑接管。`online_rooms.gd` 使用七条独立连接检查满员、同角色冲突、数据校验、中途加入、重开、房主退出和过期房间号。清除本机测试环境变量后，追加 `-- --public-test` 可显式测试线上服务。
+- `relay_timing.gd` 检查输入发送时机和连续快照处理顺序。`guest_motion.gd` 检查不同延迟下的本地移动表现。
+- `online_scene.gd` 启动两个游戏进程，验证开局、技能、伤害、冰冻和离场。
+- `online_rooms.gd` 同时检查六人房和双人房，覆盖权限、拒绝超员、对局隔离、中途加入、全员特写、电脑接管、房主移交和房间回收。在这条命令末尾加 `-- --full-round` 可等一局自然结束，验证新房主发起再来一局。
+
+## 配置与维护
+
+| 配置 | 默认值 | 用途 |
+| --- | --- | --- |
+| `EMOJI_PORT` | 28428 | 只在本机回环地址监听 WebSocket，路径为 `/arena`。相邻的下一个端口提供 HTTP `GET /health`。 |
+| `EMOJI_MAX_ROOMS` | 4 | 同时保留的房间数，包含等待开局和结算中的房间。达到上限后拒绝新建房间，仍可加入有空位的已有房间。 |
+
+1. 服务端需要 Godot 4.5.1、`project.godot`、项目根目录的 `*.gd` 和 `server/authority.gd`。参照 [systemd 单元](emoji-arena.service) 配置运行目录和无界面启动命令。
+2. 将 [限流配置](emoji-limits.conf) 放在 Nginx 的 `http` 上下文，在 HTTPS 站点内引入[路由配置](emoji-rumble.conf)。公网只提供 HTTPS 和 WSS。精确路径 `/emoji-rumble/arena` 转发到本机 WebSocket，旧路径 `/emoji-rumble/room` 也转到该服务，让旧客户端收到版本提示。健康检查只供本机使用。
+3. 自建服务需将 `online.gd` 的 `ENDPOINT` 设为自己的 WSS 地址，再按[导出说明](../README.md#重新导出)构建客户端。静态文件来自 `发行版/web`。先放好带内容哈希的资源和对应压缩文件，再切换入口页及其压缩文件。保留上一套客户端、程序和代理配置，方便一起恢复。
+4. 更新前检查健康状态，尽量在 `rooms` 为 0 时重启。更新后核对协议版本、房间上限和日志，验证创建、加入和开局。更换协议时需同步更新客户端和服务端。
+
+健康检查中的 `version` 表示联机协议，`rooms` 和 `players` 分别统计房间和已入座玩家，`connections` 还包括正在握手的连接。`ticks` 应随时间增长。`peak_tick_us` 是进程启动以来单次处理耗时的最大值，单位为微秒。`over_budget` 累计超过约 16.67 毫秒的次数。`skipped_states` 累计因发送队列积压跳过的普通状态包。排查卡顿时可比较两次采样间的增量，再结合客户端网络和帧率判断。

@@ -1466,7 +1466,7 @@ func _room_ticket(host:bool) -> void:
 		_fitted(root.local_ip if host else "已连接到房主",p+Vector2(0,13),240,21,PAPER)
 		return
 	_box(p,Vector2(280,76),NIGHT,20,2,AQUA)
-	_text("好友房间号",p+Vector2(-49,-18),16,ICE)
+	_text("房间号 · 你是房主" if root.room.is_owner else "好友房间号",p+Vector2(-49,-18),16,ICE)
 	_text(root.room.code,p+Vector2(-49,12),32,LEMON,0,INK,true)
 	_button("copy_code",p+Vector2(81,-2),Vector2(88,46),"复制",PAPER,20)
 
@@ -1510,7 +1510,7 @@ func _hero_spotlight(skin:int,solo:bool,can_start:bool) -> void:
 	if skin==1:
 		hint = "向前冲刺，吸扯前方圆锥内的对手"
 	elif skin==2:
-		hint = "重拳击飞对手，撞墙后使其眩晕"
+		hint = "火箭重拳击飞对手，撞墙眩晕 0.70 秒"
 	elif skin==3:
 		hint = "射程 13 米，冻住对手后可推、举、投"
 	elif skin==4:
@@ -1530,7 +1530,7 @@ func _hero_spotlight(skin:int,solo:bool,can_start:bool) -> void:
 		_button("start" if solo else "play",Vector2(312,723),Vector2(224,68),"开始乱斗",LEMON,28)
 	else:
 		_box(Vector2(312,726),Vector2(224,68),Color("274372"),24,2,Color("4971ae"))
-		_text("等待房主开始",Vector2(312,725),23,PAPER)
+		_text("正在开局…" if root.room.start_pending else "等待房主开始",Vector2(312,725),23,PAPER)
 
 func _hex(pos:Vector2,radius:float,tint:Color) -> void:
 	var points := PackedVector2Array()
@@ -1595,14 +1595,14 @@ func _seat(f:Game.Fighter) -> void:
 	_text(role,tag-Vector2(0,1),15,rim)
 	_fitted(root.player_name(f.id),pos+Vector2(0,54),142,20,LEMON if mine else PAPER,0,mine)
 
-func _lobby(host:bool) -> void:
+func _lobby(can_start:bool) -> void:
 	var game:Game = root.game
 	var skin := game.players[root.me].skin
 	var solo:bool = root.page=="select"
 	_arcade_stage()
-	_hero_spotlight(skin,solo,solo or host)
+	_hero_spotlight(skin,solo,can_start)
 	if not solo:
-		_room_ticket(host)
+		_room_ticket(root.room.mode == Room.HOST)
 	else:
 		_box(Vector2(629,63),Vector2(214,52),NIGHT,21,2,Color("548ada"))
 		_text("单人乱斗",Vector2(593,62),21,PAPER,0,INK,true)
@@ -1631,7 +1631,7 @@ func _overlay() -> void:
 	var host: bool = root.room.mode == Room.HOST
 	var guest: bool = root.room.mode == Room.GUEST
 	if root.page in ["select","lobby"]:
-		_lobby(host)
+		_lobby(root.room.can_start())
 	if root.page == "over":
 		var game: Game = root.game
 		var champ := game.winner
@@ -1649,10 +1649,10 @@ func _overlay() -> void:
 			_star(Vector2(960,y),15,Color("ffac21"),-1.5,5,2)
 			_text(str(f.score),Vector2(1009,y),24)
 		_button("home",Vector2(577,651),Vector2(226,68),"返回主页",PAPER,24)
-		if not guest:
+		if root.room.can_start():
 			_button("play",Vector2(851,651),Vector2(244,68),"再来一局",LEMON,26)
 		else:
-			_text("等房主开下一局",Vector2(851,651),21,BLUE)
+			_text("正在开局…" if root.room.start_pending else "等房主开下一局",Vector2(851,651),21,BLUE)
 		_text("同分时，造成伤害更多的玩家胜出",Vector2(720,719),17,Color("537193"))
 	match root.popup:
 		"nickname":
@@ -1677,7 +1677,8 @@ func _overlay() -> void:
 			_modal("对战仍在继续" if host or guest else "暂停",694 if show_code else 622,688,52 if show_code else 48)
 			_sensitivity(263)
 			_button("back",Vector2(720,360),Vector2(354,68),"点击继续战斗" if _web else "继续战斗",LEMON,28)
-			_button("home",Vector2(720,458),Vector2(354,66),"解散房间" if host else "返回主页",PAPER,25)
+			var exit_label := "退出房间" if root.room.online else ("解散房间" if host else "返回主页")
+			_button("home",Vector2(720,458),Vector2(354,66),exit_label,PAPER,25)
 			_round_button("mute",Vector2(462,562))
 			_round_button("screen",Vector2(978,562))
 			_button("help",Vector2(620,562),Vector2(185,56),"玩法与按键",AQUA,21)

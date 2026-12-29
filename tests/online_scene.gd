@@ -1,14 +1,16 @@
 extends SceneTree
-## Start the relay separately and set EMOJI_RELAY_URL=ws://127.0.0.1:28427/room.
-## godot --headless --path EmojiRumble --script res://tests/online_scene.gd
+## Start server/authority.gd and set EMOJI_RELAY_URL=ws://127.0.0.1:28428/arena.
+## godot --headless --audio-driver Dummy --path EmojiRumble --script res://tests/online_scene.gd
 ## Only an explicit -- --public-test permits the game's configured public URL.
 ## This script starts its own second Godot process. Only the six-digit invite
-## crosses the filesystem. All inputs, events and snapshots go via the relay.
+## crosses the filesystem. The two game processes only send inputs to the server.
 
 const Rules = preload("res://match.gd")
 const Room = preload("res://room.gd")
 const HOST_SKIN := 0
 const GUEST_SKIN := 3
+const CREATOR := 0
+const CASTER := 1
 const HIT_DAMAGE := 16
 const SCRIPT := "res://tests/online_scene.gd"
 
@@ -27,11 +29,12 @@ var events: Array[int] = []
 
 
 func _initialize() -> void:
+	AudioServer.set_bus_mute(0,true)
 	var args := OS.get_cmdline_user_args()
 	public_test = "--public-test" in args
 	guest = "--guest" in args
 	if not public_test and not _loopback(OS.get_environment("EMOJI_RELAY_URL")):
-		_fail("set EMOJI_RELAY_URL to ws://127.0.0.1:28427/room before running")
+		_fail("set EMOJI_RELAY_URL to ws://127.0.0.1:28428/arena before running")
 		return
 	var token := "%d%d" % [OS.get_process_id(),Time.get_ticks_usec()]
 	if guest:
@@ -61,11 +64,11 @@ func _digits(s: String) -> bool:
 
 
 func _loopback(url: String) -> bool:
-	for prefix: String in ["ws://127.0.0.1:", "ws://localhost:", "ws://[::1]:"]:
-		if url.begins_with(prefix) and url.ends_with("/room"):
-			var port := url.trim_prefix(prefix).trim_suffix("/room")
-			return _digits(port) and port.length()<=5 and port.to_int()>0 and port.to_int()<=65535
-	return false
+	const PREFIX := "ws://127.0.0.1:"
+	if not OS.has_feature("editor") or not url.begins_with(PREFIX) or not url.ends_with("/arena"):
+		return false
+	var port := url.trim_prefix(PREFIX).trim_suffix("/arena")
+	return _digits(port) and port.length()<=5 and port.to_int()>0 and port.to_int()<=65535
 
 
 func _process(_dt: float) -> bool:
@@ -79,6 +82,7 @@ func _process(_dt: float) -> bool:
 	if phase=="boot":
 		world.audio.muted = true
 		world.room.lost.connect(_lost)
+		world.room.effect.connect(_event)
 		world.activate("skin%d" % (GUEST_SKIN if guest else HOST_SKIN))
 		world.activate("online")
 		if guest:
@@ -86,12 +90,12 @@ func _process(_dt: float) -> bool:
 			if invite.length()!=6 or not _digits(invite):
 				_fail("missing or malformed shared invite")
 				return false
-			world.room.effect.connect(_event)
 			world.ui.code.text = invite
 			phase = "joining"
 			world.activate("online_join")
 		else:
 			phase = "creating"
+			world.activate("count:2")
 			world.activate("online_host")
 	elif guest:
 		_guest_frame()
@@ -109,13 +113,13 @@ func _launch_guest() -> void:
 	file.close()
 	var token := invite_file.get_file().get_basename().trim_prefix("online_scene_")
 	var script_path := (get_script() as Script).resource_path
-	var args := PackedStringArray(["--headless"])
+	var args := PackedStringArray(["--headless","--audio-driver","Dummy"])
 	# Embedded Windows exports carry the project inside the EXE, without a
 	# filesystem res:// directory. Only the editor binary needs --path.
 	if OS.has_feature("editor"):
 		args.append_array(["--path",ProjectSettings.globalize_path("res://")])
 	args.append_array(["--script",SCRIPT if script_path.is_empty() else script_path,
-		"--log-file",guest_log,"--","--guest",token])
+		"--log-file",guest_log,"--","--silent-test","--guest",token])
 	if public_test:
 		args.append("--public-test")
 	phase = "waiting for guest"
@@ -125,7 +129,7 @@ func _launch_guest() -> void:
 
 
 func _host_frame() -> void:
-	if phase=="host combat" and _frozen_hit():
+	if phase=="host combat" and world.page=="game" and _frozen_hit():
 		phase = "guest leaving"
 	if child>0 and not child_done and not OS.is_process_running(child):
 		child_done = true
@@ -135,57 +139,61 @@ func _host_frame() -> void:
 			return
 	match phase:
 		"creating":
-			if world.page!="lobby" or world.room.connecting:
+			if world.page!="lobby" or world.room.connecting or not world.room.can_start():
 				return
 			invite = world.room.code
-			if not world.room.online or world.room.mode!=Room.HOST or invite.length()!=6 or not _digits(invite):
+			if not world.room.online or world.room.mode!=Room.GUEST or not world.room.is_owner or world.me!=CREATOR or invite.length()!=6 or not _digits(invite):
 				_fail("host did not receive a six-digit online invite")
 				return
 			_launch_guest()
 		"waiting for guest":
-			if world.room.seats.size()!=2:
+			if not world.game.players[CASTER].human:
 				return
-			var skins: Array = world.room.seats.values()
-			if HOST_SKIN not in skins or GUEST_SKIN not in skins or world.page!="lobby":
+			if world.room.skins[CREATOR]!=HOST_SKIN or world.room.skins[CASTER]!=GUEST_SKIN or world.page!="lobby" or world.game.player_count!=2:
 				_fail("wrong host or guest assignment")
 				return
 			world.activate("play")
-			# Hold the other four bots still and set up a clear lane. Use the
-			# normal countdown, R action, host physics and replicated effects.
-			for f: Rules.Fighter in world.game.players:
-				if f.id==HOST_SKIN or f.id==GUEST_SKIN:
-					f.p = Vector3(0,0,-1.5 if f.id==HOST_SKIN else 1.5)
-					f.p.y = Rules.level(f.p)
-				else:
-					f.next_think = 100.
+			if world.page!="lobby" or world.game.active:
+				_fail("creator started simulating before the server replied")
+				return
 			phase = "host combat"
 		"guest leaving":
-			if not child_done or world.room.seats.size()!=1:
+			if not child_done or world.game.players[CASTER].human:
 				return
-			if world.game.players[GUEST_SKIN].human or not world.game.players[HOST_SKIN].human:
-				_fail("vacated slot was not returned to the computer")
+			if not world.game.players[CREATOR].human or world.room.mode!=Room.GUEST:
+				_fail("creator lost the original seat or became a simulator")
 				return
 			if not world.room.online or world.room.code!=invite or world.page!="game":
 				_fail("guest departure closed the host room")
 				return
 			_leave()
+		"solo":
+			if world.page=="game" and world.room.mode==Room.SINGLE and world.game.clock<Rules.DURATION-.05:
+				world.activate("home")
+				if FileAccess.file_exists(guest_log):
+					DirAccess.remove_absolute(ProjectSettings.globalize_path(guest_log))
+				print("Online scene OK: two client processes, server start, guest R, ordered skill events, freeze and damage on both peers, AI takeover, home and solo")
+				phase = "done"
+				quit(0)
 
 
 func _guest_frame() -> void:
 	if phase=="joining":
 		if world.page!="game" or world.room.connecting or world.room.updates<3 or world.game.countdown>0.:
 			return
-		if not world.room.online or not world.room.joined or world.room.mode!=Room.GUEST or world.me!=GUEST_SKIN:
+		if not world.room.online or not world.room.joined or world.room.mode!=Room.GUEST or world.me!=CASTER or world.room.is_owner:
 			_fail("guest did not enter the match in the requested slot")
 			return
-		var host: Rules.Fighter = world.game.players[HOST_SKIN]
-		var caster: Rules.Fighter = world.game.players[GUEST_SKIN]
-		if not host.human or not caster.human or host.hp!=0 or caster.skill_cd>0. or absf(host.p.z+1.5)>.03:
+		var host: Rules.Fighter = world.game.players[CREATOR]
+		var caster: Rules.Fighter = world.game.players[CASTER]
+		if not host.human or not caster.human or host.hp!=0 or caster.skill_cd>0. or caster.skin!=GUEST_SKIN or world.game.player_count!=2:
 			_fail("invalid initial host snapshot")
 			return
 		initial_updates = world.room.updates
 		phase = "guest combat"
-		world.yaw = 0.
+		# The two actual spawn points are twelve metres apart on the flat court.
+		var aim := host.p-caster.p
+		world.yaw = atan2(aim.x,-aim.z)
 		for pressed: bool in [true,false]:
 			var key := InputEventKey.new()
 			key.physical_keycode = KEY_R
@@ -193,12 +201,11 @@ func _guest_frame() -> void:
 			key.pressed = pressed
 			root.push_input(key,true)
 	elif phase=="guest combat" and world.room.updates>initial_updates and _frozen_hit():
-		if events==[Rules.WINDUP, Rules.SPECIAL, Rules.SKILL_RESULT]:
-			_leave()
+		_leave()
 
 
 func _event(kind: int, _at: Vector3, who: int, value: int, _victim: int) -> void:
-	if who!=GUEST_SKIN or kind not in [Rules.WINDUP,Rules.SPECIAL,Rules.SKILL_RESULT]:
+	if who!=CASTER or kind not in [Rules.WINDUP,Rules.SPECIAL,Rules.SKILL_RESULT]:
 		return
 	events.append(kind)
 	if kind==Rules.SKILL_RESULT and (value!=1 or events!=[Rules.WINDUP,Rules.SPECIAL,Rules.SKILL_RESULT]):
@@ -206,8 +213,13 @@ func _event(kind: int, _at: Vector3, who: int, value: int, _victim: int) -> void
 
 
 func _frozen_hit() -> bool:
-	var target: Rules.Fighter = world.game.players[HOST_SKIN]
-	var caster: Rules.Fighter = world.game.players[GUEST_SKIN]
+	if events!=[Rules.WINDUP, Rules.SPECIAL, Rules.SKILL_RESULT]:
+		return false
+	var shot: Rules.Sweep = world.game.sweep
+	if shot==null or shot.caster!=CASTER or shot.hits.size()!=1 or shot.hits[0].id!=CREATOR or not shot.hits[0].frozen:
+		return false
+	var target: Rules.Fighter = world.game.players[CREATOR]
+	var caster: Rules.Fighter = world.game.players[CASTER]
 	return target.hp==HIT_DAMAGE and target.frozen>0. and caster.damage==HIT_DAMAGE and caster.skill_cd>0.
 
 
@@ -223,9 +235,12 @@ func _leave() -> void:
 		_fail("returning home did not close the room")
 		return
 	if not guest:
-		if FileAccess.file_exists(guest_log):
-			DirAccess.remove_absolute(ProjectSettings.globalize_path(guest_log))
-		print("Online scene OK: shared invite, two processes, host start, guest R, ordered skill events, freeze and damage on both peers, AI takeover, room close")
+		phase = "solo"
+		world.activate("solo")
+		world.activate("count:2")
+		world.activate("select")
+		world.activate("play")
+		return
 	quit(0)
 
 

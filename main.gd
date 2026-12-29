@@ -12,6 +12,7 @@ const SweepCut = preload("res://sweep_cut.gd")
 const SWEEP_DURATION := Game.SWEEP_DURATION
 const Pickup = preload("res://pickup_view.gd")
 const Room = preload("res://room.gd")
+const GuestMotion = preload("res://guest_motion.gd")
 const NameFont = preload("res://name_font.gd")
 const PanelUI = preload("res://interface.gd")
 const LocalControls = preload("res://local_controls.gd")
@@ -130,6 +131,7 @@ var _lens_kick := 0.0
 var _display_zoom := 0.0
 var _snapshot_id := -1
 var _snapshot_time := 0.0
+var _guest_motion:=GuestMotion.new()
 var _kick_axis := 1.0
 var _recoil := PackedFloat32Array()
 var _contact_point:=PackedVector3Array()
@@ -549,6 +551,7 @@ func _start() -> void:
 	_display_zoom = 0
 	_snapshot_id = -1
 	_snapshot_time = 0
+	_guest_motion.reset()
 	_recoil.fill(0.0)
 	_contact_point.fill(Vector3.ZERO)
 	skill_report=""
@@ -788,10 +791,10 @@ func _input(event: InputEvent) -> void:
 					activate("hero_up")
 				elif code in [KEY_S,KEY_DOWN]:
 					activate("hero_down")
-				elif code in [KEY_ENTER,KEY_SPACE,KEY_KP_ENTER] and room.mode != Room.GUEST:
+				elif code in [KEY_ENTER,KEY_SPACE,KEY_KP_ENTER] and room.can_start():
 					activate("start")
 					return
-			elif code == KEY_ENTER and page=="over" and room.mode != Room.GUEST:
+			elif code in [KEY_ENTER,KEY_KP_ENTER] and page=="over" and room.can_start():
 				activate("play")
 				return
 	if page != "game" or popup != "" or (_web and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED):
@@ -838,7 +841,10 @@ func activate(action: String) -> void:
 		"select":
 			_select_screen()
 		"play","start":
-			if room.mode != Room.GUEST:
+			if room.online:
+				if page in ["lobby","over"]:
+					room.request_start()
+			elif room.can_start():
 				_start()
 		"nickname":
 			popup = "nickname"
@@ -972,6 +978,10 @@ func _physics_process(dt: float) -> void:
 		var forward := view_forward()
 		dir = (forward*ahead + forward.cross(Vector3.UP)*side).normalized()
 	if room.mode == Room.GUEST:
+		if game.countdown<=0. and popup=="" and game.winner<0:
+			_guest_motion.remember(game.players[me],dir,_keys)
+		else:
+			_guest_motion.clear()
 		room.send_controls(dir, _keys, view_forward(), throw_distance())
 	else:
 		game.control(me, dir, _keys, view_forward(), throw_distance())
@@ -994,6 +1004,7 @@ func _begin_sweep(remaining:float) -> void:
 	if game.sweep==null or victory.winner>=0: return
 	finale_owner=game.sweep.caster
 	finale=remaining
+	_guest_motion.clear()
 	_reset_look()
 	_wave_shake=0.
 	_lens_kick=0.
@@ -1198,7 +1209,7 @@ func _update_camera(dt: float) -> void:
 		if item.visible:
 			item.face_camera(camera)
 	for i in game.bombs.size():
-		projectiles[i].show_projectile(game.bombs[i],camera,_snapshot_time if room.mode==Room.GUEST else .0)
+		projectiles[i].show_projectile(game.bombs[i],camera,minf(_snapshot_time,1./30.) if room.mode==Room.GUEST else .0)
 	for player in game.players:
 		var held:=held_bombs[player.id]
 		held.visible=player.active and player.dead<=0. and player.held==Game.BOMB
@@ -1239,8 +1250,8 @@ func _pose_offset(dt:float) -> float:
 		_snapshot_id=room.updates
 		_snapshot_time=0.0
 	else:
-		_snapshot_time=minf(_snapshot_time+dt,1.0/30)
-	return _snapshot_time
+		_snapshot_time=minf(_snapshot_time+dt,GuestMotion.MAX_GAP_TICKS*GuestMotion.TICK)
+	return minf(_snapshot_time,1./30.)
 
 func _local_position(f:Game.Fighter,between:float) -> Vector3:
 	# Interpolate the two resolved endpoints. Predicting with the last
@@ -1289,6 +1300,7 @@ func _show_reaction(a:Face,f:Game.Fighter,dt:float) -> void:
 
 func _update_world(dt: float) -> void:
 	ui.update_health(game,dt)
+	var first_snapshot:=room.mode==Room.GUEST and _snapshot_id<0 and room.updates>0
 	var subframe:=_pose_offset(dt)
 	for f in game.players:
 		var a := avatars[f.id]
@@ -1304,6 +1316,7 @@ func _update_world(dt: float) -> void:
 		a.paralysis = f.paralysis
 		a.bolt = f.bolt
 		_recoil[f.id]=maxf(0,_recoil[f.id]-dt/0.16)
+		var entering:=not a.visible
 		a.visible = f.dead <= 0
 		if not a.visible:
 			_recoil[f.id]=0
@@ -1334,19 +1347,11 @@ func _update_world(dt: float) -> void:
 		a.rotation = Vector3.ZERO
 		a.scale = Vector3.ONE
 		var between:=subframe if f.hitstop<=0 else 0.0
-		if room.mode == Room.GUEST and a.position.distance_squared_to(f.p)<12 and dt>0:
-			var predict:=Vector3.ZERO
-			if f.carried_by<0 and f.hitstop<=0.:
-				# Advance between the 30 Hz snapshots, including when running
-				# at a high refresh rate. Keep prediction bounded on a late packet.
-				var lead:=subframe+(.008 if f.id==me else 0.)
-				if f.dash>0.:
-					lead=minf(lead,maxf(0.,f.dash-1./60.))
-				if f.punch_pending:
-					lead*=smoothstep(0.0,0.07,f.fist-Game.RETURN_TIME)
-				predict=f.v*lead
-			var smooth := a.position.lerp(f.p+predict,1.0-exp(-dt*42.0))
-			a.position=Cover.move_body(f.p,smooth,f.grounded).p if f.carried_by<0 else smooth
+		if room.mode==Room.GUEST:
+			if entering or first_snapshot or dt<=0. or game.winner>=0:
+				a.position=f.p
+			else:
+				a.position=_guest_motion.sample(f,f.id==me,a.position,_snapshot_time,dt)
 		else:
 			# A frozen pose still interpolates the final movement into contact.
 			a.position=_local_position(f,subframe)

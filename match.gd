@@ -1412,7 +1412,9 @@ func _punch_contact(f:Fighter,kind:int,strength:float,rushing:bool) -> void:
 			damage = roundi(damage * 0.83)
 		var force := (17.0 if finisher else 6.2) + strength * 12.0 + (5.6 if long_arm else 0.0) + (6.0 if rushing else 0.0)
 		var pause:=HEAVY_STOP if kind!=0 or force>11 else LIGHT_STOP
-		_hit(f, g, dir, damage, force,pause,true,true)
+		# Even a fully charged dash punch only causes ordinary hitstun.
+		# The rocket skill opts into the separate wall stun on release.
+		_hit(f,g,dir,damage,force,pause)
 		_electrify(f,g,charged)
 	if landed and f.stun<=0:
 		# One impulse per punch, independent of targets hit. Movement input
