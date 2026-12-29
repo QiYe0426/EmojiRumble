@@ -7,9 +7,9 @@ const PORT := 28426
 const SINGLE := 0
 const HOST := 1
 const GUEST := 2
-# Network format only. Earlier clients cannot decode the live reaction
-# tag or ice direction in a recorded contact. Reject mixed rooms on join.
-const STATE_VERSION := 11
+# v12 puts online simulation on the server and separates start permission
+# from the simulation role. LAN still uses a player-hosted simulation.
+const STATE_VERSION := 12
 const HEADER_BYTES := 18
 const SWEEP_CUE := 255
 const SWEEP_BYTES := 38
@@ -40,10 +40,14 @@ var round_id := 0
 var _sweep_id := 0
 var _snapshot_sweep_id := 0
 var _action_sequence := 0
+var _last_sent_move := Vector2.ZERO
 var _accepted_actions := {}
 var _relay: Online
+var _state_burst: Array[PackedByteArray] = []
 var online := false
 var connecting := false
+var is_owner := false
+var start_pending := false
 var code := ""
 var lost_online := false
 
@@ -55,6 +59,10 @@ signal sweep_ready(remaining: float)
 signal effect(cue: int, at: Vector3, who: int, value: int, victim: int)
 
 func _ready() -> void:
+	# This node is a child of the game. Receive before the parent's fixed
+	# simulation tick and again before presentation on high-refresh screens.
+	process_physics_priority = -1
+	process_priority = -1
 	multiplayer.peer_disconnected.connect(_peer_left)
 	multiplayer.server_disconnected.connect(_fail.bind("房主已离开"))
 	multiplayer.connection_failed.connect(_fail.bind("未能连接，请检查房间地址"))
@@ -67,6 +75,8 @@ func close() -> void:
 		_relay = null
 	online = false
 	connecting = false
+	is_owner = false
+	start_pending = false
 	code = ""
 	joined = false
 	waiting = 0.0
@@ -81,6 +91,8 @@ func close() -> void:
 	last_seen.clear()
 	_accepted_actions.clear()
 	_action_sequence = 0
+	_last_sent_move = Vector2.ZERO
+	_state_burst.clear()
 	if multiplayer.multiplayer_peer != null:
 		multiplayer.multiplayer_peer.close()
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
@@ -95,9 +107,17 @@ func _fail(why: String) -> void:
 func _release_controls(f: Game.Fighter) -> void:
 	Game.cancel_inputs(f)
 
+func _poll_online() -> void:
+	_relay.poll()
+	_flush_states()
+
+func _physics_process(_dt: float) -> void:
+	if online:
+		_poll_online()
+
 func _process(dt: float) -> void:
 	if online:
-		_relay.poll()
+		_poll_online()
 		if connecting:
 			waiting += dt
 			if waiting > 12.0:
@@ -192,32 +212,43 @@ func _connect_online(number: String, skin: int) -> Error:
 	close()
 	_relay = Online.new()
 	_relay.registered.connect(_registered)
-	_relay.departed.connect(_peer_left)
 	_relay.received.connect(_receive_frame)
 	_relay.failed.connect(_fail)
-	var err := _relay.open(number, STATE_VERSION)
+	var err := _relay.open(number, STATE_VERSION, game.player_count)
 	if err != OK:
 		close()
 		return err
 	online = true
 	connecting = true
 	preferred = skin
-	mode = HOST if number.is_empty() else GUEST
+	mode = GUEST
 	return OK
 
 func _registered(number: String) -> void:
 	code = number
-	if mode == HOST:
-		_host_seat(preferred)
-		connecting = false
-		assigned.emit(seats[1])
-	else:
-		_send_profile()
+	_send_profile()
+
+func _flush_states() -> void:
+	# TCP can deliver a whole run of 30 Hz snapshots in one browser frame.
+	# Keep its first sample and the newest valid sample. Intermediate states
+	# cannot be displayed before poll returns. Never coalesce across a cue.
+	var count := _state_burst.size()
+	if count == 0:
+		return
+	_state(round_id, _state_burst[0].slice(6))
+	var prior := updates
+	for i in range(count-1, 0, -1):
+		_state(round_id, _state_burst[i].slice(6))
+		if updates != prior:
+			break
+	_state_burst.clear()
 
 func _receive_frame(data: PackedByteArray) -> void:
+	if data.size() < 2:
+		return
 	var sender := data[0]
 	var op := data[1]
-	if mode == HOST and sender >= 2 and sender <= Game.COUNT:
+	if mode == HOST and sender >= 1 and sender <= Game.COUNT:
 		if op == Online.HELLO and data.size() >= 3 and data.size() <= 27 and data[2] < Game.COUNT:
 			_admit(sender, data[2],data.slice(3).get_string_from_utf8())
 		elif op == Online.INPUT and data.size() == 32:
@@ -227,6 +258,13 @@ func _receive_frame(data: PackedByteArray) -> void:
 		return
 	if mode != GUEST or sender != 1:
 		return
+	# Only ordinary states in this round are replaceable. Preserve every
+	# winner, sweep, roster change, reliable event and round boundary.
+	if (joined and op == Online.STATE and data.size() >= 6 + HEADER_BYTES
+			and data.decode_u32(2) == round_id and data[6+8] == 0 and data[6+15] == 0):
+		_state_burst.append(data)
+		return
+	_flush_states()
 	if not joined:
 		if op == Online.WELCOME and data.size() == 4:
 			connecting = false
@@ -234,6 +272,12 @@ func _receive_frame(data: PackedByteArray) -> void:
 		return
 	if op == Online.ROSTER:
 		_roster(data.slice(2))
+		return
+	if op == Online.OWNER:
+		if online and data.size() == 3 and data[2] <= 1:
+			is_owner = data[2] == 1
+			if not is_owner:
+				start_pending = false
 		return
 	if data.size() < 6:
 		return
@@ -347,8 +391,10 @@ func _admit(id: int, skin: int, label: String) -> void:
 		_send_roster()
 		return
 	var capacity := game.player_count
+	# Preserve the creator's first seat in smaller rooms even with hero six.
+	var first := 0 if id == 1 and capacity < Game.COUNT and seats.is_empty() else skin
 	for offset in capacity:
-		var candidate := posmod(skin + offset, capacity)
+		var candidate := posmod(first + offset, capacity)
 		if not seats.values().has(candidate):
 			seats[id] = candidate
 			skins[candidate] = skin
@@ -367,7 +413,6 @@ func _admit(id: int, skin: int, label: String) -> void:
 					_send_sweep(id)
 				_send_state(id)
 			return
-	# The relay has six transport seats. A smaller match can be full earlier.
 	if online:
 		_relay.send(PackedByteArray([id, Online.WELCOME, 255, capacity]))
 	else:
@@ -411,6 +456,20 @@ func _welcome(slot: int,version:int=0,capacity:int=Game.COUNT) -> void:
 	joined = true
 	assigned.emit(slot)
 
+func can_start() -> bool:
+	if not online:
+		return mode != GUEST
+	return mode == GUEST and joined and is_owner and not start_pending and (not game.active or game.winner >= 0)
+
+func request_start() -> bool:
+	# The request names the current round. Only the server advances it;
+	# every player, including the creator, waits for the same BEGIN.
+	if not online or not can_start():
+		return false
+	start_pending = true
+	_relay.send(Online.frame(1, Online.BEGIN, round_id, 6))
+	return true
+
 func begin() -> void:
 	if mode == HOST:
 		round_id += 1
@@ -424,10 +483,12 @@ func begin() -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _begin(number: int) -> void:
+	start_pending = false
 	round_id = number
 	_sweep_id = 0
 	_snapshot_sweep_id = 0
 	_action_sequence = 0
+	_last_sent_move = Vector2.ZERO
 	started.emit()
 	apply_roster()
 
@@ -442,7 +503,13 @@ func send_controls(dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, thr
 	if buttons:
 		_action_sequence += 1
 	if online:
-		if buttons or Engine.get_physics_frames() % 2 == 0:
+		# Send starts, stops and deliberate turns immediately. Keyboard
+		# diagonals move a unit vector by .765; small mouse turns can wait
+		# for the normal 30 Hz movement heartbeat.
+		var changed := (movement.is_zero_approx() != _last_sent_move.is_zero_approx()
+				or movement.distance_squared_to(_last_sent_move) >= .25)
+		if buttons or changed or Engine.get_physics_frames() % 2 == 0:
+			_last_sent_move = movement
 			_relay.send(Online.input(round_id, _action_sequence, movement, buttons, heading, throw_range))
 	elif buttons:
 		_action.rpc_id(1, round_id, _action_sequence, movement, buttons, heading, throw_range)
@@ -477,13 +544,17 @@ func _apply_input(number: int, sequence: int, dir: Vector2, buttons: int, look: 
 	game.control(seats[id], Vector3(dir.x, 0, dir.y), buttons,
 		Vector3(look.x, 0, look.y).normalized(), clampf(throw_range, 3.0, 13.0))
 
+func _has_clients() -> bool:
+	# Only the LAN host occupies a local seat.
+	return seats.size() >= (1 if online else 2)
+
 func send_effect(cue: int, at: Vector3, who: int, value: int, victim: int=-1) -> void:
 	# Advance even with no guests so a mid-cut join gets the same identifier.
 	if mode==HOST and cue==Game.SKILL_RESULT and value==game.player_count-1 and game.sweep!=null and game.sweep.caster==who:
 		_sweep_id+=1
-		if seats.size()>1:
+		if _has_clients():
 			_send_sweep(0)
-	if mode == HOST and seats.size() > 1:
+	if mode == HOST and _has_clients():
 		var heading := Vector2.ZERO
 		if (cue in FACING_CUES or cue == Game.RUSH) and who >= 0 and who < game.players.size():
 			var f := game.players[who]
@@ -496,8 +567,7 @@ func send_effect(cue: int, at: Vector3, who: int, value: int, victim: int=-1) ->
 		else:
 			_cue.rpc(round_id, cue, at, who, value, heading, victim)
 
-# Reliable, before SKILL_RESULT. The existing relay forwards host CUE frames
-# verbatim, including this larger subtype (434 bytes with five contacts).
+# Reliable, before SKILL_RESULT. A complete sweep has up to five contacts.
 func _send_sweep(to: int) -> void:
 	var data := _pack_sweep()
 	if online:
@@ -622,7 +692,7 @@ func _cue(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vec
 	effect.emit(cue, at, who, value, victim)
 
 func broadcast() -> void:
-	if mode == HOST and seats.size() > 1:
+	if mode == HOST and _has_clients():
 		_send_state(0)
 
 func _send_state(to: int) -> void:
