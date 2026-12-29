@@ -146,36 +146,71 @@ func _rim() -> void:
 		check(f.dead>0 and game.players[0].score==1, "genuine sea or outer boundary KO, sea=%s"%sea)
 
 
-func _wall_strikes() -> void:
-	for attack in [PUNCH,Game.SKILL]:
-		var game := _duel()
-		var f := game.players[1]
-		game.control(0,Vector3.ZERO,attack,Vector3.BACK)
-		var before := 0.0
-		for i in 50:
-			before = f.stun
-			game.tick(DT)
-			if f.wall_stun>0:
-				break
-		check(f.hp>0 and f.wall_stun==.70 and not f.wall_armed and is_equal_approx(f.stun,before-DT),
-			"angry punch or rocket starts an independent wall stun, attack=%d"%attack)
-		check(is_equal_approx(f.p.z,C.Forts.BLOCKS[0].position.z-C.BODY_RADIUS) and f.v.is_zero_approx(),
-			"impact stops at the face of the crate")
-		var remaining := f.wall_stun
-		game.control(1,Vector3.RIGHT,Game.JUMP|Game.DASH|Game.SKILL)
-		for i in 24:
-			game.tick(DT)
-		check(is_equal_approx(f.wall_stun,remaining-24*DT) and f.dash==0 and f.cast==0 and f.grounded,
-			"stun counts down without retriggering on sustained contact")
-		check(f.stun==0. and not Game.can_turn(f),"wall stun outlasts the original launch")
-		game.control(1,Vector3.RIGHT,Game.DASH|Game.JUMP|Game.SKILL)
-		for i in 17:
-			game.tick(DT)
-		check(f.wall_stun>0. and f.dash==0 and f.cast==0 and f.grounded,"still locked after 41 ticks")
+func _rocket_wall_stun() -> void:
+	var game := _duel()
+	var f := game.players[1]
+	game.control(0,Vector3.ZERO,Game.SKILL,Vector3.BACK)
+	var before := 0.0
+	for i in 50:
+		before = f.stun
 		game.tick(DT)
-		check(f.wall_stun==0 and f.stun==0 and Game.can_turn(f) and f.dead==0,"control returns on tick 42")
-		game.control(1,Vector3.RIGHT,Game.DASH)
-		check(f.dash>0,"fresh inputs work immediately after wall stun")
+		if f.wall_stun>0:
+			break
+	check(f.hp>0 and f.wall_stun==.70 and not f.wall_armed and is_equal_approx(f.stun,before-DT),
+		"only the rocket starts an independent wall stun")
+	check(is_equal_approx(f.p.z,C.Forts.BLOCKS[0].position.z-C.BODY_RADIUS) and f.v.is_zero_approx(),
+		"impact stops at the face of the crate")
+	var remaining := f.wall_stun
+	game.control(1,Vector3.RIGHT,Game.JUMP|Game.DASH|Game.SKILL)
+	for i in 24:
+		game.tick(DT)
+	check(is_equal_approx(f.wall_stun,remaining-24*DT) and f.dash==0 and f.cast==0 and f.grounded,
+		"stun counts down without retriggering on sustained contact")
+	check(f.stun==0. and not Game.can_turn(f),"wall stun outlasts the original launch")
+	game.control(1,Vector3.RIGHT,Game.DASH|Game.JUMP|Game.SKILL)
+	for i in 17:
+		game.tick(DT)
+	check(f.wall_stun>0. and f.dash==0 and f.cast==0 and f.grounded,"still locked after 41 ticks")
+	game.tick(DT)
+	check(f.wall_stun==0 and f.stun==0 and Game.can_turn(f) and f.dead==0,"control returns on tick 42")
+	game.control(1,Vector3.RIGHT,Game.DASH)
+	check(f.dash>0,"fresh inputs work immediately after wall stun")
+
+
+func _wall_strikes() -> void:
+	_rocket_wall_stun()
+	for attack in ["jab","charged","hammer","dash","charged dash","combo"]:
+		var game := _duel()
+		var striker := game.players[0]
+		var target := game.players[1]
+		striker.aim=Vector3.BACK
+		if attack in ["charged","charged dash"]:
+			striker.charging=true
+			striker.power=1.
+		if attack in ["dash","charged dash"]:
+			striker.dash_followup=.08
+		if attack=="hammer": striker.hammer=1.
+		if attack=="combo":
+			striker.combo=2
+			striker.combo_left=1.
+		game._strike(striker)
+		var wall_z:float=C.Forts.BLOCKS[0].position.z-C.BODY_RADIUS
+		var touched:=false
+		var armed:=false
+		for i in 50:
+			var before:=target.stun
+			game.tick(DT)
+			armed=armed or target.wall_armed or target.wall_stun>0.
+			if target.hp>0 and is_equal_approx(target.p.z,wall_z):
+				touched=true
+				check(target.stun>0. and is_equal_approx(target.stun,before-DT),
+					attack+" maintains ordinary launch hitstun through contact")
+				break
+		check(touched and not armed,attack+" hits the crate without arming a wall stun")
+		for i in 55:
+			if target.stun<=0.: break
+			game.tick(DT)
+		check(target.wall_stun==0. and Game.can_turn(target),attack+" restores control after ordinary hitstun")
 	for sample in [[0,PUNCH],[2,Game.THROW_BTN]]:
 		var game := _duel(sample[0])
 		game.control(0,Vector3.ZERO,sample[1],Vector3.BACK)
@@ -184,7 +219,7 @@ func _wall_strikes() -> void:
 		for i in 45:
 			game.tick(DT)
 			stunned = stunned or f.wall_stun>0
-		check(f.hp>0 and not stunned,"other heroes and throws do not trigger the passive")
+		check(f.hp>0 and not stunned,"other heroes and throws do not trigger the rocket wall stun")
 	var game := _duel()
 	var target := game.players[1]
 	target.p = Vector3(14,0.97,0)
