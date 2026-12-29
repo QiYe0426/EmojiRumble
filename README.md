@@ -2,11 +2,15 @@
 
 用 Godot 4.5.1 制作的第三人称海岛乱斗，支持 2 至 6 人。**累积伤害越高，受击时就飞得越远、越高。** 把对手打出场得 1 分，先拿 5 分获胜。
 
-## 下载 v1.5.0
+## 下载 v1.6.0 · 服务器版（协议 12）
 
-[Windows 64 位版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.5.0/EmojiRumble-Windows.zip) · [单文件网页版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.5.0/EmojiRumble.html) · [更新说明](https://github.com/QiYe0426/EmojiRumble/releases/tag/v1.5.0) · [玩法与按键](发行版/怎么玩.txt)
+[在线游玩](https://62.234.188.16/emoji-rumble/) · [Windows 64 位版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.6.0/EmojiRumble-Windows.zip) · [单文件网页版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.6.0/EmojiRumble.html) · [玩法与按键](发行版/怎么玩.txt)
 
-Windows 版解压后双击 `疯狂 emoji 乱斗.exe`。网页版下载后用电脑版 Chrome 或 Edge 打开 `EmojiRumble.html`。两版都可以离线打电脑。也可以用 Godot 4.5.1 打开源码中的 `project.godot`，按 F5 运行。
+Windows 版解压后双击 `疯狂 emoji 乱斗.exe`。单文件网页版可用电脑上的 Chrome 或 Edge 打开 `EmojiRumble.html`。两版都可以离线打电脑，联机时请使用相同协议的客户端。旧网页提示版本不匹配时，关闭旧标签页并重新打开在线版。
+
+[PlayDock 游戏启动器](https://github.com/QiYe0426/PlayDock) 内置本版游戏，也可以管理其他作者通过 GitHub Releases 发布的游戏。
+
+[旧版 v1.5.0 下载与更新记录](https://github.com/QiYe0426/EmojiRumble/releases/tag/v1.5.0)使用协议 11，无法加入当前好友房间。
 
 [六名英雄全员命中实机演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.5.0/all-hit-orbit.mp4) 展示环绕镜头和不同技能的受击动作。[解冻反击特写](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.5.0/thaw-counter.mp4) 用四分之一速展示冰封期间保留蓄力、解冻后释放重拳的过程。
 
@@ -18,12 +22,12 @@ Windows 版解压后双击 `疯狂 emoji 乱斗.exe`。网页版下载后用电�
 
 ### 和朋友玩
 
-**联机请全员使用 v1.5.0。** 联机协议 v11 同步受击方向、冰封姿势、全员命中的现场记录和决胜一击的击飞轨迹。v1.4.1 及更早的版本无法加入新版房间。
+**好友房间由服务器负责战斗判定。** 创建者和好友都直接连接服务器。房主负责选择人数、开始和再来一局。
 
 - 房主点「好友联机」，在顶部选择「游玩人数」，点「创建房间」进入选人界面。把 6 位房间号私发给朋友。朋友输入号码加入，人数上限以房主设置为准。
-- Windows 版还可在「好友联机」中选择「局域网」。连接同一局域网后，朋友输入房主的局域网 IPv4 地址加入。
-- 多人可以选同一英雄，重名时会追加座位编号。房主点「开始乱斗」，电脑补齐已开放的空位。中途加入的朋友接替电脑，访客离开后电脑接管。房主退出会解散房间。
-- 网页访客在房主开局或重开后，点「点击继续战斗」恢复鼠标控制。单人模式打开菜单会暂停，联机时对局继续。
+- 多人可以选同一英雄，重名时会追加座位编号。房主点「开始乱斗」，电脑补齐空位。中途加入的朋友接替电脑。联机时打开菜单，对局仍会继续。网页提示「点击继续战斗」时，点一下画面恢复鼠标控制。
+- 有人掉线后，电脑接管该席位。房主离开时，服务器把开局和再来一局的权限交给留在房里的玩家。只要还有人在线，原房间号就能继续用。最后一人离开时房间关闭。
+- Windows 版还可选择「局域网」。同一局域网的朋友输入房主的局域网 IPv4 地址加入，双方要使用相同协议版本。局域网由房主电脑主持，房主退出后房间解散。
 
 ## 得分与回场
 
@@ -108,7 +112,7 @@ Windows 版解压后双击 `疯狂 emoji 乱斗.exe`。网页版下载后用电�
 | --- | --- | --- | --- |
 | 大笑 | 6.225 米 · 112° | 弹力震波 · 16 帧 | 向四周释放半径 4.5 米的球形震波。命中前已达 200% 的对手会被斩杀，免疫或技能起手霸体可抵挡斩杀。 |
 | 小恶魔 | 5.91 米 · 122° | 魔影裂隙 · 6 帧 | 用 12 帧冲出最多 5.6 米。锥尖在起点，沿途逐渐变宽。到达最远处时，内圈半径 1.02 米，吸附并造成伤害，外圈到 2.65 米只吸附。 |
-| 暴脾气 | 6.735 米 · 104° | 火箭重拳 · 17 帧 | 击飞前方 4.9 米、开角 72° 的对手。拳击或火箭重拳把对手打到实体侧墙时，第一次撞墙时开始眩晕 0.70 秒，头顶冒金星。 |
+| 暴脾气 | 6.735 米 · 104° | 火箭重拳 · 17 帧 | 击飞前方 4.9 米、开角 72° 的对手。只有火箭重拳能让对手在首次撞到实体侧墙时眩晕 0.70 秒，头顶冒金星。快拳、蓄力拳、冲拳和重锤保留普通击飞硬直。 |
 | 冰冰 | 7.155 米 · 94° | 冰霜锥 · 22 帧 | 蓄势约 0.37 秒，向前释放长 13 米、末端宽约 3.53 米的冰锥，冻结对手 3 秒。 |
 | 晕乎乎 | 6.465 米 · 146° | 毒雾 · 10 帧 | 地面释放形成半球，空中释放形成完整球体，半径 3.65 米。持续 3.2 秒，每 0.4 秒使敌人增加 7 个百分点。 |
 | 心动 | 6.06 米 · 132° | 心动牵引 · 13 帧 | 拉近前方 5.8 米、开角 88° 的球形扇区内的对手。每命中一人，自身降低 9 个百分点。 |
@@ -123,9 +127,9 @@ Windows 版解压后双击 `疯狂 emoji 乱斗.exe`。网页版下载后用电�
 
 ## 历史版本与演示
 
-以下链接保留供下载与回看。旧版的战斗规则和联机协议与 v1.5.0 不同。
+以下链接保留供下载与回看。历史版本使用旧的联机协议，无法加入服务器版房间。
 
-- **v1.4.1**　[旧版在线入口](https://62.234.188.16/emoji-rumble/) · [发行说明](https://github.com/QiYe0426/EmojiRumble/releases/tag/v1.4.1) · [Windows 64 位版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/EmojiRumble-Windows.zip) · [单文件 HTML](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/EmojiRumble.html) · [旧版玩法与按键](https://github.com/QiYe0426/EmojiRumble/blob/v1.4.1/发行版/怎么玩.txt) · [命中顿帧与无敌闪烁演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/hitstop-invulnerability.mp4)
+- **v1.4.1**　[发行说明](https://github.com/QiYe0426/EmojiRumble/releases/tag/v1.4.1) · [Windows 64 位版](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/EmojiRumble-Windows.zip) · [单文件 HTML](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/EmojiRumble.html) · [旧版玩法与按键](https://github.com/QiYe0426/EmojiRumble/blob/v1.4.1/发行版/怎么玩.txt) · [命中顿帧与无敌闪烁演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.1/hitstop-invulnerability.mp4)
 - **v1.4.0 实机演示**　[实机演示](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/gameplay.mp4) · [六人招式](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/six-fighters.mp4) · [特效同步对比](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/effects-comparison.mp4) · [全场播报](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/announcer.mp4)
 - **v1.4.0 招式演示**　[魔影裂隙](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/shadow-rift.mp4) · [出拳与技能](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/punch-skills.mp4) · [冰块与空战](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/ice-air-combat.mp4) · [吸力和连拳](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/pull-combo.mp4) · [蓄力冲拳](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/charged-punch.mp4) · [命中与击飞](https://github.com/QiYe0426/EmojiRumble/releases/download/v1.4.0/knockback.mp4)
 
@@ -133,7 +137,7 @@ Windows 版解压后双击 `疯狂 emoji 乱斗.exe`。网页版下载后用电�
 
 ## 本机开发与测试
 
-`main.tscn` 从 `main.gd` 启动。`match.gd` 负责战斗判定，`aim_guide.gd` 和 `telegraph.gd` 绘制索敌与技能预警。`island.gd`、`forts.gd`、`cover.gd` 负责地形和掩体。`momentum.gd` 和 `exit_trail.gd` 绘制击飞烟迹和出局动画。房主通过 `room.gd` 同步人数、选角、昵称、伤害百分比、斜拳方向和毒雾形态。局域网使用 UDP 28426，好友房间由 `online.gd` 连接 WSS 中继。
+`main.tscn` 从 `main.gd` 启动。`match.gd` 负责战斗判定，`aim_guide.gd` 和 `telegraph.gd` 绘制索敌与技能预警。`island.gd`、`forts.gd`、`cover.gd` 负责地形和掩体。`momentum.gd` 和 `exit_trail.gd` 绘制击飞烟迹和出局动画。好友联机由 `online.gd` 连接 WSS 服务，`room.gd` 同步人数、选角、昵称和战斗状态。`server/authority.gd` 以每秒 60 帧模拟对局，每秒约 30 次发送常规状态。`guest_motion.gd` 根据最近的输入预估本地移动，命中和分数以服务器为准。局域网单独使用 UDP 28426。
 
 工作区的 Godot 4.5.1 放在 `../GodotTools/`，双击 `打开编辑器.cmd` 可打开工程。在项目目录用 PowerShell 运行以下本机测试，联机测试前请先关闭占用 UDP 28426 的房间。
 
@@ -141,8 +145,8 @@ Windows 版解压后双击 `疯狂 emoji 乱斗.exe`。网页版下载后用电�
 
 ```powershell
 $engine = '..\GodotTools\Godot_v4.5.1-stable_win64_console.exe'
-& $engine --headless --path . --script res://tests/simulation.gd
-& $engine --headless --path . --script res://tests/terrain_impact.gd
+& $engine --headless --audio-driver Dummy --path . --script res://tests/simulation.gd
+& $engine --headless --audio-driver Dummy --path . --script res://tests/terrain_impact.gd
 & $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/controls.gd
 & $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/glove_surface.gd
 & $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/camera_motion.gd
@@ -154,14 +158,14 @@ $engine = '..\GodotTools\Godot_v4.5.1-stable_win64_console.exe'
 & $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/sweep_timing.gd
 & $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/sweep_showcase.gd
 & $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/victory.gd
-& $engine --headless --path . --fixed-fps 60 --script res://tests/skill_cones.gd
-& $engine --headless --path . --fixed-fps 60 --script res://tests/charge_showcase.gd
-& $engine --headless --path . --fixed-fps 60 --script res://tests/local_preview.gd
-& $engine --headless --path . --fixed-fps 60 --script res://tests/spatial_fx.gd
-& $engine --headless --path . --fixed-fps 60 --script res://tests/elements.gd
-& $engine --headless --path . --fixed-fps 60 --script res://tests/announcer.gd
-& $engine --headless --path . --script res://tests/room_test.gd
-& $engine --headless --path . --script res://tests/lan_scene.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/skill_cones.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/charge_showcase.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/local_preview.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/spatial_fx.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/elements.gd
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/announcer.gd
+& $engine --headless --audio-driver Dummy --path . --script res://tests/room_test.gd
+& $engine --headless --audio-driver Dummy --path . --script res://tests/lan_scene.gd
 ```
 
 - `sweep_record.gd` 和 `sweep_wire.gd` 检查每个目标的真实命中记录、连线顺序和重连。`sweep_showcase.gd` 逐一施放六种技能，检查每个受击者入镜、战斗计时暂停和镜头平稳返回。`duel_finish.gd` 和 `victory.gd` 检查决胜回放和超时获胜镜头。`bomb_showcase.gd` 回放地面踢球、高低抛、空中拦截和自伤。
@@ -172,7 +176,7 @@ $engine = '..\GodotTools\Godot_v4.5.1-stable_win64_console.exe'
 - `terrain_impact.gd` 检查高速穿坡、桥面和桥底、撞墙眩晕与正常出界。`skill_cones.gd` 检查技能范围和单手动作，`charge_showcase.gd` 用按键回放六名英雄的蓄力施法与松手出拳。
 - `local_preview.gd` 检查首次取名、人数、选角和对战界面。`spatial_fx.gd` 检查三维预警、斜拳触点、金星、毒雾和击飞烟迹。
 - `elements.gd` 检查推冰、举投、空战、下砸和回场。`announcer.gd` 通过同一局中的 5 次真实出界，检查首分、赛点、胜利、结算和重开。
-- `room_test.gd` 检查双端状态同步和战斗事件，`lan_scene.gd` 用两个游戏进程验证开房、加入、战斗与退出。房间号联机测试见 [中继服务的本机复测说明](server/README.md)。
+- `room_test.gd` 检查双端状态同步和战斗事件，`lan_scene.gd` 用两个游戏进程验证开房、加入、战斗与退出。房间号联机测试见 [服务器版的本机复测说明](server/README.md#本机复测)。
 - 要看实机画面，可在 `local_preview.gd`、`spatial_fx.gd` 或 `announcer.gd` 的命令中去掉 `--headless`，在末尾追加 `-- "$env:TEMP/EmojiRumbleFrames"` 保存 PNG。
 
 其他测试也在 `tests/` 中。`controls.gd` 和 `sensitivity.gd` 验证按键和灵敏度，`strike_matrix.gd` 和 `effects.gd` 检查出拳轨迹与特效。`punch_view.gd`、`skill_view.gd` 和 `showcase.gd` 用 `--fixed-fps 60` 回放战斗。`flow_view.gd` 支持 60、144 和 240 Hz。`performance.gd` 用于观察运行表现。
