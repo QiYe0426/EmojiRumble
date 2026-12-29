@@ -315,6 +315,22 @@ func _ready() -> void:
 	ribbon.material_override = ribbon_mat
 	add_child(ribbon)
 	set_process(false)
+	if OS.has_feature("web"):
+		_warm_ink()
+
+
+func _warm_ink() -> void:
+	# WebGL compiles the impact program on its first draw. Submit a tiny
+	# transparent quad after initial scene setup, before the first hit.
+	await RenderingServer.frame_post_draw
+	if not _cues.is_empty(): return
+	_batch.set_instance_transform(0,Transform3D(Basis.IDENTITY.scaled(Vector3.ONE*.01),Vector3.UP))
+	_batch.set_instance_color(0,Color.TRANSPARENT)
+	_batch.set_instance_custom_data(0,Color(FLASH,0.,0.,0.))
+	_batch.visible_instance_count = 1
+	await RenderingServer.frame_post_draw
+	if _cues.is_empty():
+		_batch.visible_instance_count = 0
 
 
 func clear_all() -> void:
