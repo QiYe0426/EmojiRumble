@@ -29,6 +29,7 @@ func capture(label:String) -> void:
 	check(root.get_texture().get_image().save_png(output+label+".png")==OK,"save "+label)
 
 func start(skin:int,miss:=false) -> void:
+	world.player_count=Rules.COUNT
 	world.me=skin
 	world.activate("play")
 	world.game.clock=98
@@ -36,7 +37,7 @@ func start(skin:int,miss:=false) -> void:
 	world.arm=9.4 if skin==1 else 7.55
 	world.pitch=0.34 if skin==1 else 0.55
 	world.yaw=0.0
-	var points:=[Vector2(0.87,0.84),Vector2(0,3.3),Vector2(-0.92,-1.37),Vector2(-2.39,0.05),Vector2(4.2,-0.5),Vector2(3.6,-2.8)]
+	var points:=[Vector2(0.32,0.84),Vector2(0,3.3),Vector2(-0.66,-1.37),Vector2(-1.42,0.05),Vector2(4.2,-0.5),Vector2(3.6,-2.8)]
 	for f in world.game.players:
 		f.human=true
 		var xz:Vector2=points[f.id]
@@ -72,9 +73,11 @@ func special() -> void:
 func _process(_dt:float) -> bool:
 	if not world.is_node_ready():
 		return false
+	if n in [210,416] and world.sweep_cut.age>=0.:
+		return false
 	n+=1
 	if n==1:
-		world.audio.muted=DisplayServer.get_name()=="headless"
+		world.audio.muted=true
 		start(1)
 	if n>20 and n<72:
 		var f:Rules.Fighter=world.game.players[1]
@@ -91,35 +94,37 @@ func _process(_dt:float) -> bool:
 		20,133,265:
 			special()
 		24:
-			check(world.game.players[1].travel==0 and world.game.players[0].hp==100,"devil anticipation")
-			check(world.telegraph.mesh.get_surface_count()>0,"visible lane before thrust")
+			check(world.game.players[1].travel==0 and world.game.players[0].hp==0,"devil anticipation")
+			check(world.telegraph.mesh.get_surface_count()>0,"visible cone before thrust")
 			capture("lane")
 		37:
 			capture("move")
 		41:
 			check(is_equal_approx(world.game.players[1].travel,Rules.SKILL_RANGES[1]),"full dash distance before recovery")
-			check(world.game.players[3].pull_left>0 and world.game.players[3].p.x>-2.39,"outer target pulled toward lane")
+			check(world.game.players[3].pull_left>0 and world.game.players[3].p.x>-1.42,"outer target pulled toward axis")
 			capture("pull")
 		72:
 			check(slices==12 and contacts==3,"twelve motion frames with three contacts")
-			check(world.game.players[0].hp==77 and world.game.players[2].hp==77 and world.report_hits==3,"contact damage and confirmation")
-			check(world.game.players[3].hp==100 and absf(world.game.players[3].p.x)<0.3,"outer contact pulled in without damage")
+			check(world.game.players[0].hp==23 and world.game.players[2].hp==23 and world.report_hits==3,"contact damage and confirmation")
+			check(world.game.players[3].hp==0 and absf(world.game.players[3].p.x)<0.3,"outer contact pulled in without damage")
 			capture("result")
 		108:
 			start(0)
 		145:
-			check(world.game.players[1].hp==100 and world.telegraph.mesh.get_surface_count()>0,"shockwave tell")
+			check(world.game.players[1].hp==0 and world.telegraph.mesh.get_surface_count()>0,"shockwave tell")
 			capture("shock_prep")
 		156:
 			check(world.finale>0 and world.report_hits==5,"full sweep starts cut-in")
 			for g in world.game.players:
 				if g.id!=0:
-					check(g.hp==78 and g.flash>0,"sweep hit all targets")
+					check(g.hp==22 and g.flash>0,"sweep hit all targets")
 			capture("sweep")
 		168:
 			capture("sweep2")
 		203:
-			check(world.finale==0 and world.guide.visible,"clean return from sweep")
+			check(world.sweep_cut.age>.78 and world.game.players[0].hitstop>0.,"hold the battlefield during the close-ups")
+		233:
+			check(world.finale>0 and not world.guide.visible and world.sweep_cut.age<0.,"keep normal attack guide hidden after the sweep")
 			capture("after")
 		243:
 			start(1,true)
@@ -132,14 +137,22 @@ func _process(_dt:float) -> bool:
 				quit(1 if errors else 0)
 				return false
 			start(0)
-			for f in world.game.players:
-				if f.id!=0:
-					f.hp=10
+			world.game.players[0].score=Rules.LIMIT-1
+			world.game.players[1].hp=200
 		364:
 			special()
-		390:
+		385:
+			# The shockwave can now finish in the center of the island.
+			var launched:Rules.Fighter=world.game.players[1]
+			check(launched.dead>0 and Rules.flat(launched.p).length()<5. and world.game.winner==0,"high-percent shockwave wins without a boundary crossing")
+		401:
+			check(world.sweep_cut.visible and world.sweep_cut.actors[1].visible and not world.exits[1].visible,"show original impact before flight")
 			check(world.finale>0 and world.game.winner==0 and world.page=="game","show the winning sweep before the score screen")
-		462:
+		428:
+			check(world.exits[1].visible and world.avatars[1].scale.x<.78,"rapid decline in apparent size")
+		555:
+			check(world.victory.winner==0 and world.victory.rival==1 and world.page=="game","winner shot follows sweep")
+		710:
 			check(world.page=="over","winning sweep ends at score screen")
 			print("Ability presentation: ",errors," failures. Dash movement samples ",slices,", victims ",contacts)
 			quit(1 if errors else 0)
