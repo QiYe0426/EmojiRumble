@@ -20,7 +20,7 @@ h1{margin:.04em 0 .6em;font-size:clamp(24px,min(11vh,7.7vw),62px);font-weight:10
 h1 span{color:#ffe04e}#rail{height:21px;width:74%;margin:auto;background:#142b51;border:4px solid #142b51;border-radius:20px;overflow:hidden}
 #bar{display:block;height:100%;width:0;background:repeating-linear-gradient(-55deg,#ffcd32 0 13px,#ffe760 13px 26px);border-radius:12px;transition:width .11s}
 #hint{font-size:14px;opacity:.9;margin-top:14px}
-#nickname{position:fixed;z-index:2;padding:0 .55em;outline:none;border:.11em solid #a5bfe7;border-radius:.82em;background:#edf5ff;color:#142b51;font:700 20px "Microsoft YaHei",system-ui,sans-serif}
+#nickname{position:fixed;z-index:2;padding:0 .55em;outline:none;border:.11em solid #a5bfe7;border-radius:.56em;background:#edf5ff;color:#142b51;text-align:center;font:700 20px "Microsoft YaHei",system-ui,sans-serif}
 #nickname:focus{border-color:#2c68c7;background:#fff}
 #nickname::placeholder{color:#657c9a}
 #label{margin:16px auto 0;font-size:clamp(13px,2.3vh,18px);text-shadow:0 2px #2468a3;letter-spacing:.08em}
@@ -31,7 +31,7 @@ $GODOT_HEAD_INCLUDE
 </head>
 <body>
 <canvas id="canvas" tabindex="0" aria-label="疯狂 emoji 乱斗游戏"></canvas>
-<input id="nickname" aria-label="昵称" placeholder="昵称（最多 8 个字）" maxlength="8" autocomplete="off" spellcheck="false" hidden>
+<input id="nickname" aria-label="昵称" placeholder="输入昵称" maxlength="8" autocomplete="off" spellcheck="false" hidden>
 <section id="load" aria-live="polite">
 <main><svg viewBox="0 0 200 155" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
 <g stroke="#142b51" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
@@ -53,6 +53,53 @@ $GODOT_HEAD_INCLUDE
 <script>
 const config=$GODOT_CONFIG;
 const gameCanvas=document.getElementById('canvas');
+// Keep gameplay key events flowing to Godot. Cancel only the browser action.
+// Reserved shortcuts such as Ctrl+W may never reach a windowed web page.
+window.islandKeys=(()=>{
+ const controls=[...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ',letter=>'Key'+letter),
+  ...Array.from('0123456789',digit=>'Digit'+digit),...Array.from('0123456789',digit=>'Numpad'+digit),
+  'Equal','Minus','Tab','PageUp','PageDown','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Space','F3','F5'];
+ let playing=false, match=false, locked=false;
+ function leave(e){e.preventDefault();e.returnValue=true;}
+ function shortcut(e){
+  if(!playing||e.isComposing||e.target.closest?.('input,textarea,[contenteditable]'))return;
+  if(e.code==='F5'||e.code==='F3'||e.code==='Tab'||((e.ctrlKey||e.metaKey)&&controls.includes(e.code))||
+     (e.altKey&&(e.code==='ArrowLeft'||e.code==='ArrowRight')))e.preventDefault();
+ }
+ function updateLock(){
+  if(!navigator.keyboard?.lock)return;
+  const want=!!(playing&&document.fullscreenElement&&document.hasFocus());
+  if(want===locked)return;
+  locked=want;
+  if(!want){navigator.keyboard.unlock();return;}
+  navigator.keyboard.lock(controls).catch(()=>{locked=false;});
+ }
+ document.addEventListener('fullscreenchange',updateLock);
+ window.addEventListener('focus',updateLock);
+ window.addEventListener('blur',updateLock);
+ window.addEventListener('keydown',shortcut,true);
+ for(const type of ['mousedown','mouseup','auxclick']){
+  window.addEventListener(type,e=>{
+   if(e.button>=3&&(playing||e.target===gameCanvas))e.preventDefault();
+  },true);
+ }
+ return {
+  toggleFullscreen(){
+   // Keep both the game canvas and the editable nickname in the fullscreen tree.
+   const task=document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.();
+   task?.catch(()=>{});
+  },
+  setCombat(inMatch,active){
+   if(match!==inMatch){
+    match=inMatch;
+    if(match)window.addEventListener('beforeunload',leave);
+    else window.removeEventListener('beforeunload',leave);
+   }
+   playing=active;
+   updateLock();
+  }
+ };
+})();
 const splash=document.getElementById('load');
 const bar=document.getElementById('bar');
 const label=document.getElementById('label');
@@ -62,24 +109,27 @@ const hint=document.getElementById('hint');
 const nickname=document.getElementById('nickname');
 function placeNickname(){
  const r=gameCanvas.getBoundingClientRect(), scale=Math.min(r.width/1440,r.height/810);
- Object.assign(nickname.style,{left:(r.left+r.width/2-460*scale)+'px',top:(r.top+r.height/2+255*scale)+'px',
-  width:260*scale+'px',height:56*scale+'px',fontSize:21*scale+'px'});
+ Object.assign(nickname.style,{left:(r.left+r.width/2-216*scale)+'px',top:(r.top+r.height/2-55*scale)+'px',
+  width:432*scale+'px',height:76*scale+'px',fontSize:31*scale+'px'});
 }
 new ResizeObserver(placeNickname).observe(gameCanvas);
 window.addEventListener('resize',placeNickname);
 nickname.addEventListener('keydown',e=>{
  e.stopPropagation();
  if(!e.isComposing && (e.key==='Enter'||e.key==='Escape')){
-  e.preventDefault();nickname.blur();gameCanvas.focus();
+  e.preventDefault();
+  window.islandNames.commit?.(nickname.value,e.key==='Enter'?'save':'cancel');
  }
 });
 nickname.addEventListener('keyup',e=>e.stopPropagation());
-nickname.addEventListener('blur',()=>{
- if(!nickname.hidden && window.islandNames.commit)window.islandNames.commit(nickname.value);
+nickname.addEventListener('input',()=>{
+ if(!nickname.hidden)window.islandNames.commit?.(nickname.value,'edit');
 });
 window.islandNames={edit(value,callback){
  nickname.value=value;nickname.hidden=false;this.commit=callback;placeNickname();
-},hide(){this.commit=null;nickname.hidden=true;},setName(value){nickname.value=value;},
+ requestAnimationFrame(()=>{if(!nickname.hidden){nickname.focus();nickname.select();}});
+},hide(){this.commit=null;nickname.hidden=true;gameCanvas.focus();},
+setName(value){nickname.value=value;nickname.focus();nickname.select();},
 render(text,size,side){
  const c=document.createElement('canvas');
  c.width=c.height=size*side;
@@ -113,13 +163,13 @@ async function run() {
   bar.style.width=amount+'%';
   label.textContent=amount>=100?'资源已就绪 · 正在创建战场':'正在载入游戏  '+amount+'%';
   if(amount===100){
-   hint.textContent='空格二段跳 · 空中按 Ctrl 下砸 · R 释放技能';
+   hint.textContent='选项中可改键 · 点击游戏全屏按钮可加强快捷键保护';
   }else if(amount>4 && location.protocol!=='file:'){
    const elapsed=(performance.now()-start)/1000;
    if(elapsed>2)hint.textContent='预计还需 '+Math.ceil(elapsed*(total-done)/done)+' 秒 · 下次直接使用缓存';
   }
  }});
- gameCanvas.focus();
+ if(nickname.hidden)gameCanvas.focus();else nickname.focus();
  splash.classList.add('done');
  setTimeout(()=>splash.remove(),300);
 }
