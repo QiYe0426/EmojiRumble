@@ -3,14 +3,15 @@ extends Node3D
 ## Everything is generated once. The ocean animation runs entirely in the shader.
 
 const RADIUS := 23.76
-const SEA_LEVEL := -2.15
+const SEA_LEVEL := -7.0
 const PADS := [Vector2(-16.35, -9.7), Vector2(19.1, 0), Vector2(3., 15.)]
-const SIDES := 256
+const SIDES := 320
 const RINGS := 80
 const Forts = preload("res://forts.gd")
 
 var _random := RandomNumberGenerator.new()
 var _batches: Dictionary = {}
+var _lawn_paint := ShaderMaterial.new()
 var _vertices := PackedVector3Array()
 var _normals := PackedVector3Array()
 var _colors := PackedColorArray()
@@ -36,10 +37,14 @@ static func height_at(x: float, z: float) -> float:
 	if x > 7.6 and absf(z) < 15.:
 		var along := absf(z)
 		var bend := smoothstep(7., 13., along) * (-.64 if z < 0. else .74)
-		var bank := 1. - _ramp(2., 5.64, absf(x - 14. - bend))
-		var high := 3.31*smoothstep(1.8, 6.1, along)
+		# Extend the level shoulder past the bridge by one body radius.
+		# Keep the tunnel low all the way to the piers, then rise inside
+		# the piers so the approach meets both ends without a narrow gap.
+		var deck: AABB = Forts.BLOCKS[Forts.BRIDGE]
+		var bank := 1. - _ramp(deck.size.x*.5+.58, 5.64, absf(x-deck.get_center().x-bend))
+		var high := (deck.end.y-.04)*_ramp(2.24, deck.end.z-.57, along)
 		high *= 1. - smoothstep(9.65 if z < 0. else 8.5, 15., along)
-		var cut := .62*(1. - smoothstep(1.1, 3.1, along))
+		var cut := .62*(1. - smoothstep(1.55, 3.38, along))
 		y = bank * (high - cut)
 	# A long summit overlooking the north lane, with an approach on each
 	# side. The southwest lookout is lower and blends into the south dune.
@@ -48,14 +53,14 @@ static func height_at(x: float, z: float) -> float:
 		y = maxf(y, 3.65*(1. - _ramp(2.5, 7.15, ridge.length())))
 	elif z > 6.85:
 		var hill := Vector2((x + 11.)*1.04, (z - 12.7)*.97)
-		y = maxf(y, 2.2*(1. - smoothstep(2.28, 5.55, hill.length())))
+		y = maxf(y, 2.2*(1. - _ramp(2.28, 5.55, hill.length())))
 		if z > 15.:
 			var dune := Vector2(.54*(x + 1.5), z - 19.7)
 			y += 1.66*(1. - smoothstep(1.56, 4.7, dune.length()))
 	# This low flank gives enough lift for a running jump onto the back of
 	# the fortress. The entire fort and all crate footprints stay at zero.
 	if x < -17.2:
-		y += 1.95*smoothstep(17.2, 20.7, -x) * (1. - smoothstep(1.8, 7.35, absf(z+1.8)))
+		y += 1.95*_ramp(17.46,20.88,-x) * (1. - smoothstep(1.8,7.35,absf(z+1.8)))
 	if z < -7. and x > -14.:
 		var gully := Vector2(.66*(x+10.3), z+14.6)
 		y -= .56*(1. - smoothstep(.89, 2.45, gully.length()))
@@ -220,13 +225,14 @@ func _lawn() -> void:
 	# Shallow slopes receive the sun and gameplay shadows directly. The
 	# ocean is unlit, so neither terrain nor coastal trim needs a shadow pass.
 	garden.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var mat := ShaderMaterial.new()
+	var mat := _lawn_paint
 	mat.shader = Shader.new()
 	mat.shader.code = """
 shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
 varying vec3 p;
 uniform float radius;
+uniform vec3 player_foot = vec3(0.,100.,0.);
 void vertex() {
 	p = VERTEX;
 }
@@ -248,6 +254,24 @@ vec3 podium(vec3 grass, vec2 pt, vec3 dye, float size) {
 	return mix(col, vec3(1.,.985,.78), .94*edge + .56*badge);
 }
 void fragment() {
+	// Where the bridge ramps rise through a pier, push only their depth
+	// behind the player. Keep the ground colour so the sea never shows
+	// through a hole under the fighter. The GL renderer uses reversed Z.
+	DEPTH = FRAGCOORD.z;
+	float rise = p.y-player_foot.y;
+	if (rise>.08) {
+		vec3 sight = player_foot + vec3(0.,.84,0.) - CAMERA_POSITION_WORLD;
+		vec3 v = p - CAMERA_POSITION_WORLD;
+		float t = dot(v,sight)/max(dot(sight,sight),.01);
+		if (t>0. && t<.99) {
+			float r = length(v-t*sight)/max(t,.08);
+			float fade = (1.-smoothstep(1.12,1.48,r))*smoothstep(.08,.40,rise);
+			vec4 view = VIEW_MATRIX*vec4(player_foot,1.);
+			vec4 clip = PROJECTION_MATRIX*vec4(view.xy,view.z-.92,1.);
+			float behind = .5+.5*clip.z/max(.01,clip.w);
+			DEPTH = mix(FRAGCOORD.z,min(FRAGCOORD.z,behind),fade);
+		}
+	}
 	float d = length(p.xz);
 	float a = atan(p.z,p.x+.000001);
 	float mottled = sin(1.8*p.x + sin(2.5*p.z)) + sin(2.3*p.z-p.x*.76);
@@ -307,6 +331,9 @@ void fragment() {
 	add_child(garden)
 
 
+func reveal_player(foot:=Vector3(0,100,0)) -> void:
+	_lawn_paint.set_shader_parameter("player_foot",foot)
+
 func _quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, tint: Color) -> void:
 	_triangle(a, b, c, tint)
 	_triangle(a, c, d, tint)
@@ -338,12 +365,19 @@ func _rim(angle: float) -> PackedVector3Array:
 		dir * (RADIUS - .18 + overhang) + Vector3.UP * (-1.22 + altitude * .44 + overhang),
 		dir * (RADIUS - .02 + overhang) + Vector3.UP * (-1.325 + altitude * .31 + overhang),
 		dir * (RADIUS + .04 + overhang) + Vector3.UP * (-1.82 + ripple * .4),
+		dir * (RADIUS - .10 + overhang) + Vector3.UP * (-2.48 + .19*cos(angle*11.)),
+		dir * (RADIUS - .38 + overhang) + Vector3.UP * (-2.66 + .19*cos(angle*11.)),
+		dir * (RADIUS - .40 + ripple) + Vector3.UP * (-3.80 + .23*sin(angle*8.)),
+		dir * (RADIUS - .12 + ripple) + Vector3.UP * (-4.04 + .23*sin(angle*8.)),
+		dir * (RADIUS - .30 + ripple) + Vector3.UP * (-5.50 + ripple*1.4),
+		dir * (RADIUS - .02 + ripple) + Vector3.UP * (SEA_LEVEL + .69 + ripple),
 		dir * (RADIUS + .24 + overhang) + Vector3.UP * (SEA_LEVEL - .2),
 	])
 
 
 func _cliffs() -> void:
-	var palette := ["d9f158", "72bb32", "459336", "bd6b36", "ffca70", "ec9851", "ffdc83", "e89c54", "ffe59c"]
+	var palette := ["d9f158", "72bb32", "459336", "bd6b36", "ffca70", "ec9851", "ffdc83", "e89c54",
+		"ffd384", "ae5a41", "cd774a", "f6b96a", "d7894e", "de9e6a", "ffd996"]
 	var before := _rim(0.0)
 	for i in range(1, SIDES+1):
 		var after := _rim(TAU * i / SIDES)
@@ -447,7 +481,7 @@ func _bunting() -> void:
 		var a := TAU * i / 24.0 + .14
 		var pos := Vector3(cos(a), 0, sin(a)) * (RADIUS + 9.6)
 		pos.y = SEA_LEVEL
-		var top := pos + Vector3.UP * (4.78 + .58 * sin(a * 4.0 + 1.56))
+		var top := pos + Vector3.UP * (2.63 - SEA_LEVEL + .58 * sin(a * 4.0 + 1.56))
 		if i == 24:
 			posts.append(posts[0])
 			break
