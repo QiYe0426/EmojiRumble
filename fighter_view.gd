@@ -6,11 +6,22 @@ const Terrain = preload("res://island.gd")
 const Rules = preload("res://match.gd")
 const StrikePose = preload("res://strike_pose.gd")
 const SkillPose = preload("res://skill_pose.gd")
+const SkillReaction = preload("res://skill_reaction.gd")
+const CombatSignals = preload("res://combat_signals.gd")
+var _signals: CombatSignals
 var stroke := StrikePose.new()
 var _dive_age := 0.0
+var wall_stun := 0.0
+var bolt := 0.0
+var paralysis := 0.0
+var _shock_glow := 0.0
 var _armor := 0.0
 var _invulnerable := 0.0
 var _held_pose := false
+var _ice_frame := false
+var _reacted := false
+var _thaw:SkillReaction.Thaw
+var _foot_planted := false
 const COLORS := [
 	Color("#ffcb23"), Color("#aa5bf4"), Color("#ff5540"),
 	Color("#48c7fa"), Color("#95db39"), Color("#ff77aa"),
@@ -28,7 +39,9 @@ uniform sampler2D decal : source_color, filter_linear_mipmap, repeat_disable;
 uniform int part;
 uniform float flash;
 uniform float armor;
+uniform float shock;
 uniform float invulnerable;
+uniform float foreground_fade = 0.;
 uniform float squint;
 uniform vec4 suction;
 uniform float reach_extra;
@@ -92,6 +105,15 @@ void fragment() {
 		ALBEDO *= 1.-.94*edge;
 		EMISSION = mix(EMISSION,gold,edge);
 		EMISSION += vec3(1.,.77,.23)*(.24*sweep+.22*rim+.09*armor);
+	}
+	if (shock > 0.) {
+		float sparks = .12 + .88*(1.-smoothstep(.14,.42,facing));
+		EMISSION += vec3(1.,.91,.19)*sparks*shock;
+		ALBEDO *= 1.-.20*shock;
+	}
+	if (foreground_fade > 0.) {
+		float mask = fract(52.982*fract(dot(floor(FRAGCOORD.xy),vec2(.06711056,.00583715))));
+		if (mask < foreground_fade) { discard; }
 	}
 	if (invulnerable > 0.) {
 		// Stable screen-door transparency keeps overlapping gloves, face
@@ -397,6 +419,7 @@ func setup(skin: int) -> void:
 	skin = posmod(skin, COLORS.size())
 	if skin == _last_skin:
 		return
+	reset_reaction()
 	_last_skin = skin
 	if _shader == null:
 		_shader = Shader.new()
@@ -425,6 +448,8 @@ func setup(skin: int) -> void:
 	if _head == null:
 		_rig = Node3D.new()
 		add_child(_rig)
+		_signals = CombatSignals.new()
+		_rig.add_child(_signals)
 		_head = _attach(_rig, _ball, _make_material(tex, 0))
 		_head.extra_cull_margin = 2.5
 		var body := _make_material(tex, 1)
@@ -457,6 +482,138 @@ func setup(skin: int) -> void:
 func fist_position(hand: int) -> Vector3:
 	return _fists[1 if hand > 0 else 0].global_position
 
+
+func foot_position(hand: int) -> Vector3:
+	return _shoes[1 if hand>0 else 0].global_position
+
+
+func stop_foot_at_ball(hand:int, center:Vector3, radius:float, at_contact:bool=true) -> void:
+	if radius<=0. or (_foot_planted and at_contact):
+		return
+	var shoe := _shoes[1 if hand>0 else 0]
+	var delta := shoe.global_position-center
+	var ball := Basis.from_scale(Vector3.ONE*radius*radius)
+	var shape := shoe.global_basis*shoe.global_basis.transposed()
+	if not at_contact and _clears(delta,ball,shape):
+		return
+	var away := delta.normalized()
+	if away.is_zero_approx():
+		away=_rig.global_basis.x.normalized()*hand
+	shoe.global_position=center+away*_touch_distance(ball,shape,away)
+	# Hold the planted kick for the impact freeze. The projectile keeps
+	# moving during that interval and must not drag the foot along with it.
+	if at_contact:
+		_foot_planted=true
+
+
+# Both meshes are unit spheres transformed by the sampled rig, including
+# squash, rotation and the attack's axial stretch. Resolve after all heads
+# have been sampled so the result is independent of fighter order.
+func stop_glove(hand: int, obstacle: MeshInstance3D, at_contact: bool) -> void:
+	if not is_instance_valid(obstacle) or obstacle==_head:
+		_stop_glove(hand,_head.global_transform,false)
+	else:
+		_stop_glove(hand,obstacle.global_transform,at_contact)
+
+
+func stop_glove_at_ball(hand: int, center: Vector3, radius: float, at_contact: bool) -> void:
+	if radius>0.:
+		_stop_glove(hand,Transform3D(Basis.from_scale(Vector3.ONE*radius),center),at_contact)
+
+
+# Perram-Wertheim contact distance along a unit ray. A and B are the
+# ellipsoid shape matrices (basis times its transpose). A single common
+# tangent plane separates the two surfaces at the returned distance.
+static func _touch_distance(a: Basis, b: Basis, ray: Vector3) -> float:
+	var lo := 0.
+	var hi := 1.
+	var value := 0.
+	for i in 12:
+		var t := (lo+hi)*.5
+		var s := 1.-t
+		var mix_shape := Basis(a.x*s+b.x*t,a.y*s+b.y*t,a.z*s+b.z*t)
+		var n := mix_shape.inverse()*ray
+		value=s*t*ray.dot(n)
+		if s*s*n.dot(a*n)>t*t*n.dot(b*n):
+			lo=t
+		else:
+			hi=t
+	return 1./sqrt(maxf(.000001,value))
+
+
+static func _clears(delta:Vector3, a:Basis, b:Basis) -> bool:
+	var distance := delta.length()
+	if distance<.00001:
+		return false
+	var ray := delta/distance
+	# Most samples are separated even along the line of centres.
+	if distance>=sqrt(ray.dot(a*ray))+sqrt(ray.dot(b*ray)):
+		return true
+	return distance+.00001>=_touch_distance(a,b,ray)
+
+
+func _stop_glove(hand: int, target: Transform3D, at_contact: bool) -> void:
+	var glove := _fists[1 if hand>0 else 0]
+	var own := _head.global_transform
+	var pose := glove.global_transform
+	if absf(target.basis.determinant())<1.e-9 or absf(pose.basis.determinant())<1.e-9:
+		return
+	var a := target.basis*target.basis.transposed()
+	var b := pose.basis*pose.basis.transposed()
+	var skull := own.basis*own.basis.transposed()
+	var tip := pose.origin
+	var side := _rig.global_basis.x.normalized()*hand
+	var offset := own.origin-target.origin
+	var near := offset.normalized() if offset.length_squared()>.00001 else side
+	# During approach/recovery only move an intersecting glove. In
+	# particular, never drag the returning arm along with a launched target.
+	if not at_contact and _clears(tip-target.origin,a,b):
+		if _clears(tip-own.origin,skull,b):
+			return
+		var out := (tip-own.origin).normalized()
+		if out.is_zero_approx():
+			out=side
+		tip=own.origin+out*_touch_distance(skull,b,out)
+		if _clears(tip-target.origin,a,b):
+			glove.global_position=tip
+			return
+	var ray := (tip-target.origin).normalized()
+	if ray.is_zero_approx() or (offset.length_squared()>.00001 and ray.dot(near)<.0):
+		ray=near
+	tip=target.origin+ray*_touch_distance(a,b,ray)
+	if not _clears(tip-own.origin,skull,b):
+		# In a clinch there may be no room between the faces. Roll the
+		# glove around the opponent's cheek on its own side until it fits.
+		# Follow the swing's own vertical arc on entry and recovery. At
+		# full extension it collapses onto the axis, so ease toward the
+		# striking side instead of flipping around the centre line.
+		var rest := side.slide(near)
+		if rest.length_squared()<.001:
+			rest=Vector3.UP.slide(near)
+		var tangent := (pose.origin-target.origin).slide(near)
+		tangent+=rest.normalized()*(.27*(1.-smoothstep(.0,.57,tangent.length())))
+		tangent=tangent.normalized() if tangent.length_squared()>.00001 else rest.normalized()
+		var lo := .0
+		var hi := PI
+		for i in 12:
+			var angle := (lo+hi)*.5
+			ray=near*cos(angle)+tangent*sin(angle)
+			var candidate := target.origin+ray*_touch_distance(a,b,ray)
+			if _clears(candidate-own.origin,skull,b):
+				tip=candidate
+				hi=angle
+			else:
+				lo=angle
+		# A tiny projectile can be completely inside the attacker's face.
+		# In that case only self separation is geometrically possible.
+		if hi==PI:
+			tip=own.origin-near*_touch_distance(skull,b,-near)
+	glove.global_position=tip
+
+
+func set_foreground_fade(amount:float) -> void:
+	for mat in _paints:
+		mat.set_shader_parameter("foreground_fade",amount)
 
 func set_invulnerability(hitstop: float, shield: float, dash: float) -> void:
 	# Gameplay timers also run on network clients. Flash independently of
@@ -499,16 +656,104 @@ func _ground_slope() -> Vector3:
 		Terrain.height_at(front.x,front.z) - y) / STEP
 
 
+func reset_reaction() -> void:
+	_ice_frame=false
+	_thaw=null
+	_held_pose=false
+	_reacted=false
+	_flash=-1.
+
+
+func adopt_frozen_pose(other:Node3D) -> void:
+	# Keep the contact frame when handing off from the close-up rig.
+	# A block may already have moved, so leave this actor's root intact.
+	if not other._ice_frame or other._last_skin!=_last_skin:
+		return
+	reset_reaction()
+	set_pull(Vector3.ZERO,0.,false)
+	animate_pose(0.,other._rig.basis.z,0.,false,0.,1,0.,0.,0.)
+	_rig.transform=other._rig.transform
+	_head.transform=other._head.transform
+	for i in 2:
+		_fists[i].transform=other._fists[i].transform
+		_shoes[i].transform=other._shoes[i].transform
+	if other._halo.visible:
+		_charge_time=other._charge_time
+		_stored_power=other._stored_power
+		_stored_hand=other._stored_hand
+		_halo.visible=true
+		_halo.transform=other._halo.transform
+		for param in ["charge","skull"]:
+			_halo_paint.set_shader_parameter(param,other._halo_paint.get_shader_parameter(param))
+	_paints[0].set_shader_parameter("squint",other._paints[0].get_shader_parameter("squint"))
+	for mat in _paints:
+		mat.set_shader_parameter("flash",other._flash)
+	_flash=other._flash
+	_ice_frame=true
+	_reacted=true
+
+
+func react_to_skill(skin:int,direction:Vector3,strength:float,elapsed:float,armored:=false,
+		velocity:=Vector3.ZERO) -> void:
+	# Apply at most once to a freshly sampled pose, including through hitstop.
+	if _reacted or armored or strength<=0. or skin<0 or skin>=Rules.COUNT:
+		return
+	_reacted=true
+	_thaw=null
+	SkillReaction.apply(self,skin,direction,clampf(strength,0.,1.),maxf(0.,elapsed),velocity)
+	if _halo.visible: _align_charge(_stored_hand,true)
+
+
+func _align_charge(hand:int,fit:bool) -> void:
+	var glove:=_fists[1 if hand>0 else 0]
+	_halo.position=glove.position
+	if fit: _halo.scale=Vector3.ONE*(glove.scale.x*2.26)
+	var to_head:=(_head.position-_halo.position)/_halo.scale.x
+	_halo_paint.set_shader_parameter("skull",Vector4(to_head.x,to_head.y,to_head.z,.69/_halo.scale.x))
+
+
 func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, punch: float,
 		hand: int, dash: float, hurt: float, power: float, reach: float = 2.35, showcase: bool = false,
 		guard: float = 0.0, diving: bool = false, recoil: float = 0.0, render_dt: float = -1.0,
 		windup: float = 0.0, impact_dir: Vector3 = Vector3.ZERO, cast_progress: float = -1.0,
 		contact_point:Vector3=Vector3.ZERO, preparing:bool=false, cast_pending:bool=false,
-		dive_windup:float=0., dive_recovery:float=0., hitstop:bool=false) -> void:
+		dive_windup:float=0., dive_recovery:float=0., hitstop:bool=false, frozen:bool=false) -> void:
+	# Freeze only the local rig. The root can still slide, be carried or fly
+	# with its block. A thaw or a new freeze supersedes any older hitstop.
+	if frozen and _ice_frame:
+		# Holding attack continues to build power in the block. Only the
+		# charge indicator changes, never the frozen glove or its pose.
+		if power!=_stored_power:
+			_stored_power=power
+			_stored_hand=-hand
+			_halo.visible=power>0.
+			if _halo.visible:
+				_halo_paint.set_shader_parameter("charge",Vector2(power,_charge_time*.92*_stored_hand))
+				_align_charge(_stored_hand,true)
+		return
+	# Presentation only. A new action or impact always takes priority and
+	# motion and charge continue on the same frame the ice breaks.
+	if _ice_frame and not frozen:
+		_thaw=SkillReaction.Thaw.new(self)
+	elif _thaw:
+		_thaw.elapsed+=render_dt if render_dt>=0. else delta
+	if _thaw and (_thaw.elapsed>=SkillReaction.Thaw.DURATION or frozen or hitstop or
+			hurt>_last_hurt+.04 or showcase or _lifting or _pull_phase>=0. or punch>0. or
+			preparing or windup>0. or guard>0. or diving or cast_progress>=0. or dash>0.):
+		_thaw=null
+		_flash=-1.
+	if frozen!=_ice_frame:
+		_ice_frame=frozen
+		_held_pose=false
 	# Sample the contact pose once, then hold every transform and shader clock.
 	if hitstop and _held_pose:
 		return
+	if _reacted:
+		# Resample the normal expression after the skill's facial pose.
+		_flash=-1.
+		_reacted=false
 	_held_pose = hitstop
+	_foot_planted = false
 	if hitstop:
 		delta = 0.
 		render_dt = 0.
@@ -516,6 +761,13 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 	if cast_pending and not showcase:
 		var hit: float = Rules.CAST_DELAY[_last_skin] / Rules.CAST_LENGTH[_last_skin]
 		armor = clampf(cast_progress / maxf(hit,.001),.001,1.)
+	var shock := .0
+	if paralysis>0. and not showcase:
+		shock=(.78+.22*sin(_phase*26.))*smoothstep(.0,.08,paralysis)
+	if shock!=_shock_glow:
+		for mat in _paints:
+			mat.set_shader_parameter("shock",shock)
+		_shock_glow=shock
 	if armor != _armor:
 		for mat in _paints:
 			mat.set_shader_parameter("armor",armor)
@@ -785,7 +1037,7 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 			center += Vector3(sign_x*(0.45*crush+0.29*launch-0.13*rebound),
 				0.38*crush + (0.58+sign_x*0.23)*launch - 0.17*rebound,0.40*sign_x*flail)
 			center -= hit_axis*(0.16*crush + 0.59*launch-0.17*ripple)
-		var drive := strike * lead
+		var drive := 0. if stroke.kicking and not showcase else strike * lead
 		var target := aim * (1.40 if showcase else maxf(0.0, reach - 0.82))
 		if showcase:
 			target += Vector3(facing.z,0.0,-facing.x) * sign_x * 0.115
@@ -837,6 +1089,7 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 				_halo.position = fist.position
 				_halo.scale = Vector3.ONE * (radius*2.26)
 				_halo_paint.set_shader_parameter("charge", Vector2(aura, _charge_time*0.92*sign_x))
+	_signals.visible = false
 	if showcase or _lifting:
 		return
 	if diving and dive_windup > 0.:
@@ -844,7 +1097,13 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 	elif dive_recovery > 0.:
 		_land_dive(clampf(1.-dive_recovery/Rules.DIVE_RECOVERY,0.,1.),slope)
 	elif cast_progress >= 0.0:
-		SkillPose.apply(self,_last_skin,cast_progress,hand)
+		# Keep the loaded arm in the same pose it held on the previous
+		# frame. Only the free arm casts, including through hit stop.
+		if charging:
+			stroke.apply(self,_last_skin,draw_hand,pull,0.0,false,0.0)
+		SkillPose.apply(self,_last_skin,cast_progress,hand,charging)
+	elif stroke.kicking and (strike>0. or windup>0.):
+		stroke.kick_ball(self,hand,windup,strike,_returning,_rig.basis.transposed()*contact_point)
 	elif pull>0.0 or strike>0.0:
 		# A held jab can start charging the opposite glove during hitstop.
 		# Finish the outgoing arm on its own path while the next one winds up.
@@ -853,29 +1112,47 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 			stroke.apply(self,_last_skin,draw_hand,pull*smoothstep(0.0,0.5,1.0-strike),0.0,false,0.0)
 		else:
 			stroke.apply(self,_last_skin,draw_hand,pull,strike,_returning,kick)
-		if _halo.visible:
-			_halo.position = _fists[1 if draw_hand>0 else 0].position
-			var to_head := (_head.position-_halo.position)/_halo.scale.x
-			_halo_paint.set_shader_parameter("skull",Vector4(to_head.x,to_head.y,to_head.z,0.69/_halo.scale.x))
+		# Only the upper body tracks elevation. Keep the planted foot and
+		# the physical origin still even for a downward punch from the air.
+		if strike>0. and not contact_point.is_zero_approx():
+			var ray := _rig.basis.transposed()*contact_point-Vector3.UP
+			var tilt := -atan2(ray.y,Vector2(ray.x,ray.z).length())*strike
+			var yaw := atan2(ray.x,maxf(.06,ray.z))*strike
+			_head.basis = Basis.from_euler(Vector3(.53*tilt,.49*yaw,.16*tilt*hand))*_head.basis
+			var lead := _fists[1 if hand>0 else 0]
+			lead.basis = Basis.from_euler(Vector3(tilt,yaw,.0))*lead.basis
+			_fists[0 if hand>0 else 1].position.y += .22*tilt
+	var recovery := clampf(1.-dive_recovery/Rules.DIVE_RECOVERY,0.,1.) if dive_recovery>0. else -1.
+	if shock>0.:
+		_head.position += Vector3(.049*sin(_phase*27.),.036*cos(_phase*31.),.0)*shock
+		_head.rotate_z(.092*shock*sin(_phase*21.))
+	if _thaw: SkillReaction.thaw(self,_thaw,squint,flash)
+	if _halo.visible: _align_charge(draw_hand,_thaw!=null)
+	_signals.electricity(bolt>0.,paralysis,real_dt,_fists[0].position,_fists[1].position)
+	var signal_hand := hand if cast_pending else draw_hand
+	_signals.sample(_head.position,_fists[1 if signal_hand>0 else 0].position,tint(_last_skin),
+		signal_hand,recovery,ready_dive if diving and dive_windup>0. else 0.,armor,pull if preparing else .0,
+		wall_stun,charging and _last_skin==3)
 
 
 func _gather_dive(u: float) -> void:
 	# Tuck the feet, lift both gloves over the crown, then swing them down
 	# together into the fully extended falling pose before gravity resumes.
-	var gather := smoothstep(.0,.56,u)*(1.-smoothstep(.62,1.,u))
-	var arc := sin(PI*smoothstep(.58,1.,u))
-	_head.position += Vector3(0.,-.17,-.12)*gather
-	_head.basis = Basis(Vector3.RIGHT,-.30*gather)*_head.basis*Basis.from_scale(
-		Vector3(1.+.126*gather,1.-.22*gather,1.+.126*gather))
+	var gather := smoothstep(.0,.51,u)*(1.-smoothstep(.68,1.,u))
+	var spread := sin(PI*smoothstep(.0,.55,u))
+	var arc := sin(PI*smoothstep(.62,1.,u))
+	_head.position += Vector3(0.,-.23,-.22)*gather
+	_head.basis = Basis(Vector3.RIGHT,-.56*gather+.28*arc)*_head.basis*Basis.from_scale(
+		Vector3(1.+.18*gather,1.-.30*gather,1.+.18*gather))
 	for i in 2:
 		var s := float(i*2-1)
 		var fist := _fists[i]
-		fist.position = fist.position.lerp(Vector3(s*.54,1.97,-.12),gather)
-		fist.position += Vector3(s*.27,-.12,.55)*arc
-		fist.scale *= 1.+.50*gather
+		fist.position = fist.position.lerp(Vector3(s*.48,2.22,-.29),gather)
+		fist.position += Vector3(s*.78,.11,-.13)*spread+Vector3(s*.37,-.16,.96)*arc
+		fist.scale *= 1.+.68*gather
 		var shoe := _shoes[i]
-		shoe.position = shoe.position.lerp(Vector3(s*.32,.59,.62),gather)
-		shoe.rotation.x -= .69*gather
+		shoe.position = shoe.position.lerp(Vector3(s*.42,.72,.73),gather)
+		shoe.rotation.x -= .93*gather
 
 
 func _land_dive(u: float, slope: Vector3) -> void:
@@ -885,8 +1162,9 @@ func _land_dive(u: float, slope: Vector3) -> void:
 	var press := 1.-smoothstep(.08,.44,u)
 	var rebound := sin(PI*smoothstep(.19,.72,u))
 	var spread := smoothstep(.04,.42,u)
-	_head.position += Vector3(0.,-.13*weight-.09*press+.12*rebound,.21*weight)
-	_head.basis = Basis(Vector3.RIGHT,.34*weight-.12*rebound)*_head.basis*Basis.from_scale(
+	var wobble := .31*sin(TAU*u*1.95)*weight
+	_head.position += Vector3(wobble*.36,-.13*weight-.09*press+.12*rebound,.21*weight)
+	_head.basis = Basis.from_euler(Vector3(.34*weight-.12*rebound,.58*wobble,wobble))*_head.basis*Basis.from_scale(
 		Vector3(1.+.16*press-.05*rebound,1.-.20*press+.13*rebound,1.+.13*press))
 	for i in 2:
 		var s := float(i*2-1)
