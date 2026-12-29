@@ -40,6 +40,7 @@ func tap(code:Key) -> void:
 
 func start(skin:int,points:Dictionary) -> void:
 	world.me=skin
+	world.nickname="海岛高手"
 	world.activate("play")
 	world.game.clock=92
 	world.game.countdown=0
@@ -47,7 +48,8 @@ func start(skin:int,points:Dictionary) -> void:
 	world.pitch=0.33
 	world.yaw=0.0
 	for f in world.game.players:
-		f.human=true
+		f.human=f.id==skin
+		f.next_think=10.
 		if not points.has(f.id):
 			f.dead=90.0
 			continue
@@ -74,17 +76,21 @@ func _process(_dt:float) -> bool:
 	n+=1
 	if n==1:
 		world.audio.muted=DisplayServer.get_name()=="headless"
+		world.debug_mode=true
 		world.game.effect.connect(event)
-		start(3,{3:Vector2(-0.65,3.8),2:Vector2(-0.65,1.6),5:Vector2(0.65,-4.0)})
+		start(3,{3:Vector2(-0.65,3.8),2:Vector2(-0.65,1.6),5:Vector2(1.25,-4.0)})
 	var game:Rules=world.game
 	var p:=game.players
 	if n>=68 and n<=81:
-		world.yaw+=0.017
+		world.yaw+=0.022
 	match n:
 		10,155:
 			tap(KEY_R)
+		28:
+			check(p[3].cast_pending and p[2].frozen==0,"long cone windup before ice")
+			capture("ice_cone")
 		34:
-			check(p[2].frozen>2.75 and world.ices[2].visible and p[5].hp==100,"ice forms on the target only")
+			check(p[2].frozen>2.75 and world.ices[2].visible and p[5].hp==0,"ice forms on the target only")
 			capture("frozen")
 		40:
 			key(KEY_W)
@@ -103,21 +109,21 @@ func _process(_dt:float) -> bool:
 		113:
 			capture("shards")
 		131:
-			check(p[5].hp==76 and p[2].frozen==0 and p[2].ice_thrower<0,"ice shatters on impact")
+			check(p[5].hp==24 and p[2].frozen==0 and p[2].ice_thrower<0,"ice shatters on impact")
 		145:
 			start(4,{4:Vector2(0,1.3),0:Vector2(-1.44,-0.95),2:Vector2(1.53,0.02)})
 			world.pitch=0.62
 			world.arm=8.4
 		171:
-			check(p[0].hp==93 and p[0].poisoned>0 and world.poison.visible,"visible poison and first pulse")
-			check(world.ui._lag[0]>p[0].hp,"health chip animation")
+			check(p[0].hp==7 and p[0].poisoned>0 and world.poison.visible,"visible poison and first pulse")
+			check(world.ui._pulse[0]>0,"percentage pulse")
 			game.control(2,Vector3.ZERO,Rules.JUMP,Vector3.BACK)
 			capture("cloud")
 		193:
-			check(p[2].hp==93 and p[0].hp==86 and p[4].hp==100,"air and owner safe from second pulse")
+			check(p[2].hp==7 and p[0].hp==14 and p[4].hp==0,"air and owner safe from second pulse")
 			capture("tox")
 		234:
-			check(ticks==3 and p[0].hp==79,"three distinct ticks")
+			check(ticks==3 and p[0].hp==21,"three distinct ticks")
 		245:
 			start(2,{2:Vector2(0,1.5),3:Vector2(-0.94,-0.9),1:Vector2(1.18,-1.24)})
 			world.pitch=0.36
@@ -133,32 +139,37 @@ func _process(_dt:float) -> bool:
 			tap(KEY_J)
 		289:
 			check(p[2].p.y-first_y>3.75,"higher jump")
-			check(p[1].hp==100 and p[3].hp==79,"midair jab connects only at same altitude")
+			check(p[1].hp==0 and p[3].hp==21,"midair jab connects only at same altitude")
 			capture("sky_hit")
 		299:
 			tap(KEY_CTRL)
 		306:
-			check(p[2].dive_windup>0 and p[1].hp==100,"slam warns before dealing damage")
+			check(p[2].dive_windup>0 and p[1].hp==0,"slam warns before dealing damage")
+			for glove in world.avatars[2]._fists:
+				check(glove.position.y>1.90,"both gloves lifted above head before slam")
+			capture("dive_windup")
 		330:
-			check(p[1].hp<100 and p[2].dive_recovery>0,"downward slam reaches ground and enters recovery")
+			check(p[1].hp>0 and p[2].dive_recovery>0,"downward slam reaches ground and enters recovery")
 			capture("dive")
 		337:
-			start(2,{2:Vector2(-0.30,1.86),1:Vector2(0.88,-0.52)})
+			start(2,{2:Vector2(20.35,-4.5),1:Vector2(22.87,-3.49)})
+			world.yaw=1.95
 			world.arm=7.35
 			world.pitch=0.16
-			game.players[1].hp=18
+			game.players[1].hp=350
 		359:
 			tap(KEY_J)
 		372:
-			check(p[1].dead>0 and world.avatars[1].visible,"lethal impact retains the actual character")
+			check(p[1].dead==0 and world.avatars[1].visible and p[1].hp==371,"over 100 percent without immediate knockout")
 			capture("knockout")
 		388:
-			check(world.avatars[1].visible and world.avatars[1].position.y>p[1].p.y+1.4 and world.exits[1].visible,"flight and visible ribbon")
+			check(world.avatars[1].visible and world.avatars[1].scale.x<0.95,"flight shrinks the actual character")
 			capture("launch")
-		400:
+		416:
+			check(p[1].dead>0 and world.exits[1].visible and p[2].score==1,"ring-out and visible ribbon")
 			capture("comet")
-		455:
-			check(p[1].hp==100 and p[1].dead==0 and not world.exits[1].visible,"respawn ends comet")
-			print("Ice, poison, altitude, health bars and launch: ",errors," failures")
+		505:
+			check(p[1].hp==0 and p[1].dead==0 and not world.exits[1].visible,"respawn ends comet")
+			print("Ice, poison, altitude, percentage display and launch: ",errors," failures")
 			quit(1 if errors else 0)
 	return false
