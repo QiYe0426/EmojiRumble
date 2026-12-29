@@ -68,13 +68,14 @@ func _physics_process(_dt: float) -> bool:
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(world.settings_path))
 		106:
 			world.activate("back")
+			world.activate("select")
 		118, 141:
 			press(KEY_D, true)
 			press(KEY_D, false)
 		164:
 			press(KEY_ENTER,true)
 			press(KEY_ENTER,false)
-			if world.page != "game" or world.me != 2:
+			if world.page != "game" or world.game.players[world.me].skin != 2:
 				printerr("Input check failed")
 				quit(1)
 			var game: Rules = world.game
@@ -113,7 +114,7 @@ func _pilot() -> void:
 	var best := minf(4.6,strike_dist * 0.83)
 	if f.held<0:
 		for item in game.drops:
-			if item.delay > 0 or (item.kind == 2 and f.hp>=78):
+			if item.delay > 0 or (item.kind == 2 and f.hp<=22):
 				continue
 			var d := Rules.flat(item.p)-pos
 			if d.length()<best and not Rules.Cover.blocked(f.p+Vector3.UP,item.p+Vector3.UP):
