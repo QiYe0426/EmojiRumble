@@ -4,25 +4,21 @@ extends MeshInstance3D
 const Rules = preload("res://match.gd")
 const Cover = preload("res://cover.gd")
 const Land = preload("res://island.gd")
+const VolumeGuide = preload("res://volume_guide.gd")
+var _wire := VolumeGuide.new()
 const FRIEND := Color("#28eaff")
 const DANGER := Color("#ff3b35")
 const DIVE := -2
 
 var _surface := ImmediateMesh.new()
 var _origin := Vector3.ZERO
-var _ink := FRIEND
-var _progress := 0.0
 var _full := 0
 var _open := false
-var _attack := -1
 
-# Casters normally stand still through startup. Reuse the clipped contour
-# across those frames, changing just the colour of the advancing edge.
+# Dive rings conform to the landing surface. A stationary hover can reuse
+# the clipped outer contour while the smaller timer ring contracts.
 class Contour:
-	var key := -1
-	var outer := 0
-	var origin := Vector3.ZERO
-	var dir := Vector3.ZERO
+	var origin := Vector3.INF
 	var points := PackedVector3Array()
 	var markers := PackedFloat32Array()
 
@@ -51,22 +47,7 @@ static func _cast_progress(f: Rules.Fighter) -> float:
 
 
 static func _threatens(f: Rules.Fighter, target: Rules.Fighter) -> bool:
-	var source := f.p + Vector3.UP
-	var offset := Rules.flat(target.p-f.p)
-	var start:=source+f.facing*offset.dot(f.facing) if f.skin==1 else source
-	if absf(target.p.y-f.p.y) > (Rules.POISON_HEIGHT if f.skin==4 else 1.7) or Cover.blocked(start,target.p+Vector3.UP):
-		return false
-	if f.skin != 1 and f.skin != 4 and Rules.level(f.p.lerp(target.p,0.5)) > (f.p.y+target.p.y)*0.5+1.0:
-		return false
-	var length := Rules.special_length(source,f.facing,f.skin)
-	if f.skin == 1 or f.skin == 3:
-		var along := offset.dot(f.facing)
-		return along >= 0.0 and along <= length and absf(f.facing.cross(offset).y) <= (Rules.DEVIL_WIDTH if f.skin == 1 else 0.95)
-	if offset.length_squared() > length*length:
-		return false
-	if f.skin == 2 or f.skin == 5:
-		return f.facing.dot(offset.normalized()) >= cos(deg_to_rad(36.0 if f.skin == 2 else 55.0))
-	return true
+	return Rules.skill_contains(f,target)
 
 
 static func _landing(f: Rules.Fighter) -> Vector4:
@@ -90,11 +71,11 @@ static func _slam_progress(f: Rules.Fighter, eta: float) -> float:
 	return 1.-.34*clampf(eta/.23,0.,1.)
 
 
-func update(game: Rules, me: int) -> void:
+func update(game: Rules, me: int, show_attacks:=true) -> void:
 	if _surface.get_surface_count() > 0:
 		_surface.clear_surfaces()
 	_open = false
-	if me < 0 or me >= game.players.size() or game.players[me].dead > 0.0:
+	if me < 0 or me >= game.players.size() or not game.players[me].active or game.players[me].dead > 0.0:
 		_full = 0
 		return
 	var player := game.players[me]
@@ -114,7 +95,7 @@ func update(game: Rules, me: int) -> void:
 	var meter := 0.0
 	var target := Vector3.INF
 	for f in game.players:
-		if f == player:
+		if f == player or not f.active:
 			continue
 		var bit := 1 << f.id
 		if f.power >= 0.995:
@@ -143,11 +124,13 @@ func update(game: Rules, me: int) -> void:
 			eta = (1.0-progress)*Rules.CAST_DELAY[f.skin]
 			if not _threatens(f,player):
 				continue
+		elif not show_attacks:
+			continue
 		elif f.punch_pending and (f.strike_kind == 2 or (f.strike_kind == 1 and _full & bit)):
 			attack = f.strike_kind
 			eta = maxf(0.0,f.fist-Rules.RETURN_TIME)
 			progress = 1.0-clampf(eta/maxf(f.strike_delay,0.001),0.0,1.0)
-		elif f.power >= 0.995:
+		elif f.power >= 0.995 and f.cast<=.065:
 			attack = Rules.attack_type(f)
 			eta = 0.32
 			progress = 0.84
@@ -155,8 +138,19 @@ func update(game: Rules, me: int) -> void:
 			continue
 		if eta >= soonest or player.shield > eta or player.dash > eta+0.025:
 			continue
-		if attack >= 0 and not Rules.in_sector(f,player,attack,f.facing):
-			continue
+		if attack >= 0:
+			if Rules.follows_target(f):
+				var focus := Rules.strike_target(f,attack,f.facing,game.players)
+				if not focus:
+					continue
+				at=focus.p+Vector3.UP
+			else:
+				if (player.p-f.p).dot(f.facing)<=0.:
+					continue
+				at=f.p+Vector3.UP+Rules.straight_offset(f,attack,f.facing,game.players)
+			var chest := player.p+Vector3.UP
+			if at.distance_to(chest)>Rules.contact_radius(attack) or not Rules._clear_line(at,chest) or not Rules._clear_line(f.p+Vector3.UP,chest):
+				continue
 		soonest = eta
 		threat = f
 		kind = attack
@@ -169,63 +163,44 @@ func update(game: Rules, me: int) -> void:
 
 
 func _draw_zone(f: Rules.Fighter, attack: int, meter: float, color: Color, at: Vector3 = Vector3.INF) -> void:
-	_origin = at if at.is_finite() else f.p
-	_attack = attack
-	_progress = meter
-	_ink = color
-	var dir := f.facing.normalized()
-	if dir.is_zero_approx() or attack == DIVE:
-		dir = Vector3.FORWARD
+	if attack!=DIVE:
+		if _open:
+			_surface.surface_end()
+			_open=false
+		_wire.begin(_surface,get_viewport().get_camera_3d(),color)
+		if attack>=0:
+			_wire.contact(f.p+Vector3.UP,at,Rules.contact_radius(attack),true)
+		else:
+			_wire.cast(f,f.facing.normalized(),meter)
+		_wire.finish()
+		return
+	_origin = at
 	_shape = _local if color == FRIEND else _enemy
-	var key := (f.id*Rules.COUNT + f.skin)*8 + attack + 2
-	if _shape.key != key or _shape.origin != _origin or _shape.dir != dir:
-		_shape.key = key
+	if _shape.origin != _origin:
 		_shape.origin = _origin
-		_shape.dir = dir
 		_shape.points.clear()
 		_shape.markers.clear()
-		_shape.outer=0
-		if attack == DIVE:
-			_sector(dir,Rules.SLAM_RADIUS,PI)
-		elif attack >= 0:
-			_sector(dir,Rules.reach_for(f.skin,attack),deg_to_rad(Rules.angle_for(f.skin,attack)))
-		else:
-			var length := Rules.special_length(f.p+Vector3.UP,dir,f.skin)
-			if f.skin == 1:
-				_lane(dir,length,Rules.DEVIL_WIDTH)
-				_shape.outer=_shape.markers.size()
-				_lane(dir,length,Rules.DEVIL_CORE)
-			elif f.skin==3:
-				_lane(dir,length,0.95)
-			elif f.skin == 2 or f.skin == 5:
-				_sector(dir,length,deg_to_rad(36.0 if f.skin == 2 else 55.0))
-			else:
-				_sector(dir,length,PI)
+		_landing_ring()
 	var pts := _shape.points
+	# A segmented second ring closes on the impact point. The true
+	# boundary stays put so the defender can see where to escape.
+	var scale_in := lerpf(.86,.15,meter)
+	var inside := maxf(.02,scale_in-.055)
 	for i in _shape.markers.size():
-		_ink=Color("ad56ff") if i<_shape.outer else color
 		var j := 6*i
-		var lit := _shape.markers[i] <= _progress
-		var hi := _ink.lerp(Color.WHITE,0.68 if lit else 0.06)
-		_strip(pts[j],pts[j+1],pts[j+3],pts[j+4],Color(hi,0.98 if lit else 0.75),Color(_ink,0.92))
-		_strip(pts[j+1],pts[j+2],pts[j+4],pts[j+5],Color(_ink,0.44 if lit else 0.23),Color(_ink,0.0))
-		if attack == DIVE:
-			# A segmented second ring closes on the impact point. The true
-			# boundary stays put so the defender can see where to escape.
-			var scale_in := lerpf(.86,.15,_progress)
-			var a := _ground(_origin.lerp(pts[j],scale_in))
-			var b := _ground(_origin.lerp(pts[j+3],scale_in))
-			var inside := maxf(.02,scale_in-.055)
-			var first := _ground(_origin.lerp(pts[j],inside))
-			var last := _ground(_origin.lerp(pts[j+3],inside))
-			var stroke := _ink.lerp(Color.WHITE,.55) if i%4 == 0 else _ink
-			_strip(a,first,b,last,Color(stroke,.93),Color(stroke,.19))
+		var lit := _shape.markers[i] <= meter
+		var hi := color.lerp(Color.WHITE,0.68 if lit else 0.06)
+		_strip(pts[j],pts[j+1],pts[j+3],pts[j+4],Color(hi,0.98 if lit else 0.75),Color(color,0.92))
+		_strip(pts[j+1],pts[j+2],pts[j+4],pts[j+5],Color(color,0.44 if lit else 0.23),Color(color,0.0))
+		var a := _ground(_origin.lerp(pts[j],scale_in))
+		var b := _ground(_origin.lerp(pts[j+3],scale_in))
+		var first := _ground(_origin.lerp(pts[j],inside))
+		var last := _ground(_origin.lerp(pts[j+3],inside))
+		var stroke := color.lerp(Color.WHITE,.55) if i%4 == 0 else color
+		_strip(a,first,b,last,Color(stroke,.93),Color(stroke,.19))
 
 
 func _ground(p: Vector3) -> Vector3:
-	if _attack>=0 and _origin.y>Cover.floor_at(_origin,_origin.y+0.2)+0.10:
-		p.y=_origin.y+1.0
-		return p
 	p.y = Cover.floor_at(p,_origin.y+0.36)+0.081
 	return p
 
@@ -242,7 +217,7 @@ func _clip(ray: Vector3, distance: float) -> float:
 		var hit: Variant = box.intersects_segment(start,end)
 		if hit != null:
 			length = minf(length,maxf(0.0,start.distance_to(hit)-0.035))
-	if _attack == DIVE and absf(_ground(_origin+ray*length).y-.081-_origin.y) > 1.25:
+	if absf(_ground(_origin+ray*length).y-.081-_origin.y) > 1.25:
 		var low := 0.
 		for i in 4:
 			var test := (low+length)*.5
@@ -286,50 +261,16 @@ func _edge(a: Vector3, b: Vector3, na: Vector3, nb: Vector3, marker: float) -> v
 	_shape.markers.append(marker)
 
 
-func _straight(a: Vector3, b: Vector3, normal: Vector3) -> void:
-	var steps := ceili(a.distance_to(b)/0.47)
-	var prev := a
-	for i in steps:
-		var u := float(i+1)/steps
-		var p := a.lerp(b,u)
-		_edge(prev,p,normal,normal,u)
-		prev = p
-
-
-func _sector(dir: Vector3, radius: float, angle: float) -> void:
-	var steps := maxi(12,ceili(2.0*angle*radius/0.53))
+func _landing_ring() -> void:
+	var steps := ceili(TAU*Rules.SLAM_RADIUS/.53)
 	var prev := Vector3.ZERO
 	var previous_ray := Vector3.ZERO
 	for i in steps+1:
 		var u := 2.0*i/steps-1.0
-		var ray := dir.rotated(Vector3.UP,u*angle)
-		var distance := _clip(ray,radius)
+		var ray := Vector3.FORWARD.rotated(Vector3.UP,u*PI)
+		var distance := _clip(ray,Rules.SLAM_RADIUS)
 		var p := _origin+ray*distance
 		if i > 0 and distance > 0.38 and prev.distance_squared_to(_origin)>0.15:
 			_edge(prev,p,previous_ray,ray,absf(u))
-		if angle < PI and (i == 0 or i == steps) and distance > 0.58:
-			_straight(_origin+ray*0.48,p,Vector3.UP.cross(ray)*u)
 		prev = p
 		previous_ray = ray
-
-
-func _lane(dir: Vector3, length: float, half_width: float) -> void:
-	if length < 0.20:
-		return
-	var side := Vector3.UP.cross(dir)
-	var prev := Vector3.ZERO
-	for i in 7:
-		var u := float(i)/3.0-1.0
-		var offset := dir*length+side*half_width*u
-		var ray := offset.normalized()
-		var p := _origin + ray*_clip(ray,offset.length())
-		if i > 0:
-			_edge(prev,p,dir,dir,0.8)
-		if i == 0 or i == 6:
-			var side_dist := _clip(side*u,half_width)
-			var a := _origin+side*u*side_dist
-			var cap := Cover.clearance(a+Vector3.UP,dir,length,0.012)
-			var finish := minf(cap,(p-a).dot(dir))
-			if finish > 0.05:
-				_straight(a,a+dir*finish,side*u)
-		prev = p
