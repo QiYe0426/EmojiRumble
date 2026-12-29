@@ -1,9 +1,11 @@
 extends MultiMeshInstance3D
 ## Bounded, world-space puffs. Trail samples use distance travelled, never
 ## the number of rendered frames. A hit stop or wall thus leaves no pile-up.
-const COUNT := 156
-const SPARKS := 112
-const STEP := 0.32
+const COUNT := 432
+const SPARKS := 144
+const STEP := 0.34
+const LAUNCH_LIFE := .62
+const BOUNDS := AABB(Vector3(-62,-10,-62),Vector3(124,58,124))
 const PAINT := """
 shader_type spatial;
 render_mode unshaded, fog_disabled;
@@ -13,8 +15,11 @@ void vertex() {
 }
 void fragment() {
 	float h = dot(normalize(world_n),normalize(vec3(-.24,.95,.36)));
-	float shade = .045 + smoothstep(-.53,-.42,h)*.32 + smoothstep(-.04,.12,h)*.48;
+	float shade = .034 + smoothstep(-.53,-.41,h)*.44 + smoothstep(-.04,.12,h)*.45;
 	vec3 tint = mix(COLOR.rgb, vec3(1.0),shade);
+	// A faint cool rim keeps overlapping round lobes legible against the sky.
+	float rim = 1.-smoothstep(.04,.21,abs(dot(NORMAL,VIEW)));
+	tint = mix(tint,COLOR.rgb,.24*rim);
 	ALBEDO = OUTPUT_IS_SRGB ? tint : pow(tint,vec3(2.2));
 }
 """
@@ -37,6 +42,7 @@ class Wake:
 	var big: bool
 	var phase := 0.0
 	var step := 0
+	var distance := 0.0
 	var color: Color
 
 class Spark:
@@ -70,6 +76,9 @@ func _ready() -> void:
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.use_colors = true
 	multimesh.mesh = ball
+	# Include all potential launch paths before the first non-empty draw.
+	# At rest an empty batch otherwise risks being culled for an extra frame.
+	multimesh.custom_aabb = BOUNDS
 	multimesh.instance_count = COUNT
 	multimesh.visible_instance_count = 0
 	for i in COUNT:
@@ -96,6 +105,7 @@ func _ready() -> void:
 	_glints.transform_format = MultiMesh.TRANSFORM_3D
 	_glints.use_colors = true
 	_glints.mesh = prism
+	_glints.custom_aabb = BOUNDS
 	_glints.instance_count = SPARKS
 	_glints.visible_instance_count = 0
 	strokes.multimesh = _glints
@@ -169,12 +179,20 @@ func plant(at: Vector3, direction: Vector3, size: float) -> void:
 func launch(id: int, at: Vector3, skin: int, fatal: bool) -> void:
 	var w := Wake.new()
 	w.last = at
-	w.ttl = 0.90 if fatal else 0.27
+	w.ttl = .92 if fatal else LAUNCH_LIFE
 	w.big = fatal
-	w.gap = 0.48 if fatal else STEP
+	w.gap = .41 if fatal else STEP
 	w.color = HUES[skin]
-	w.hue = HUES[skin].lerp(Color("ffb7cc"),0.23) if fatal else HUES[skin].lightened(0.21)
+	w.hue = Color("b4c9e5").lerp(HUES[skin],.28 if fatal else .16)
 	_wakes[id] = w
+
+func flight_scale(id: int) -> float:
+	# Only recoil that actually sent the fighter flying should shrink it.
+	# A wall, parry or frozen snapshot cannot make a stationary body vanish.
+	var w: Wake = _wakes.get(id)
+	if not w or w.big:
+		return 1.
+	return 1.-.35*smoothstep(.36,3.8,w.distance)*smoothstep(.0,.25,w.ttl)
 
 func trace(id: int, point: Vector3, dt: float) -> void:
 	var w: Wake = _wakes.get(id)
@@ -183,7 +201,7 @@ func trace(id: int, point: Vector3, dt: float) -> void:
 	w.ttl -= dt
 	var offset := point-w.last
 	var distance := offset.length()
-	if w.ttl<=0 or distance>4.0:
+	if w.ttl<=0 or distance>7.0:
 		_wakes.erase(id)
 		return
 	if distance<w.gap:
@@ -194,21 +212,27 @@ func trace(id: int, point: Vector3, dt: float) -> void:
 		lateral = Vector3.RIGHT
 	var vertical := axis.cross(lateral)
 	while distance>=w.gap:
-		var r := (0.348 if w.big else 0.228)*(1.0+0.22*sin(w.phase))
-		var drift := Vector3.UP*(0.26+0.12*cos(w.phase))+lateral*(0.19*sin(w.phase))
-		var life := 0.42 if w.big else 0.245
+		w.distance += w.gap
+		var swell := .72 + .28*smoothstep(.0,2.3,w.distance)
+		var taper := 1.-.64*smoothstep(2.,23.,w.distance) if w.big else .94
+		var r := (.53 if w.big else .38)*swell*taper*(1.0+.21*sin(w.phase))
+		var drift := Vector3.UP*(.49+.18*cos(w.phase))+lateral*(.19*sin(w.phase)) - axis*.28
+		var life := .83 if w.big else .58
 		var side := lateral*cos(w.phase)+vertical*sin(w.phase)
-		# Leave the hot centre of the elimination ribbon visible between clouds.
-		var origin := w.last + side*r*1.22 - axis*0.40 if w.big else w.last - axis*0.12
-		_emit(origin,drift+side*0.18,r,life,w.hue,false)
+		# The central puffs overlap. Smaller lobes roll out of the slipstream.
+		var origin := w.last + side*r*.29 - axis*(.34*taper)
+		_emit(origin,drift+side*.10,r,life,w.hue,false)
 		if w.big or w.step%2==0:
-			_emit(origin+side*r*0.59,drift+side*0.42,r*0.7,life*0.78,w.hue,false)
+			_emit(origin+side*r*.79,drift+side*.53,r*.73,life*.83,w.hue.lightened(.16),false)
+		if w.big and w.step%2==1:
+			_emit(origin-side*r*.83,drift-side*.85,r*.54,life*.91,w.hue.lightened(.31),false)
 		# A coloured streak and a narrower hot edge break from each puff.
 		var start := w.last + side*r*(2.0 if w.big else 1.34) - axis*r
 		var spread := side*r*1.67-axis*r*0.78
 		var line := (axis-side*0.16).normalized()
-		_ray(start,spread,line,r*1.84,r*0.43,life*0.77,w.color,false)
-		_ray(start+side*r*0.18,spread,line,r*1.37,r*0.16,life*0.71,Color.WHITE,false)
+		if w.step%3==0:
+			_ray(start,spread,line,r*1.84,r*.27,life*.48,w.color,false)
+			_ray(start+side*r*.18,spread,line,r*1.37,r*.10,life*.46,Color.WHITE,false)
 		w.last += axis*w.gap
 		distance -= w.gap
 		w.phase += 2.39
