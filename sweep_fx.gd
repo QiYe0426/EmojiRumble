@@ -62,7 +62,7 @@ func _contact_fx(shot:Rules.Sweep,hit:Rules.Contact,center:Vector3,t:float) -> v
 			var c:=Cue.new()
 			c.p=b
 			c.target=center
-			c.anchor=b-shot.facing.cross(Vector3.UP)*ray.dot(shot.facing.cross(Vector3.UP))-Vector3.UP*ray.y
+			c.anchor=a+shot.facing*ray.dot(shot.facing)
 			c.value=23 if hit.core else 0
 			c.age=u*Rules.DEVIL_RUN
 			c.phase=2.7*hit.id

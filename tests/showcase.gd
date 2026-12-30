@@ -8,6 +8,7 @@ const Face = preload("res://fighter_view.gd")
 const SHOT := 180
 const JAB := 24
 const CAST := 83
+const ICE_HOLD := 45
 const TARGETS := [1, 0, 3, 2, 5, 4]
 const LANE := [-0.24, 0.38, -1.20, 0.84, 1.84, -2.23]
 const GAP := [2.30, 2.32, 2.35, 2.48, 1.61, 2.42]
@@ -121,6 +122,8 @@ func _key(code: Key, down: bool) -> void:
 func _physics_process(_dt: float) -> bool:
 	if shot >= 0:
 		world.yaw = PI / 2.0 + LANE[shot]
+		if (shot == 1 and beat == CAST) or (shot == 3 and beat >= CAST and beat <= CAST + ICE_HOLD):
+			world._face_closest()
 		if shot == 1:
 			# Turn back towards the opponent after dashing past them.
 			world.yaw += 1.92 * smoothstep(114.0, 136.0, beat)
@@ -140,11 +143,16 @@ func _process(_dt: float) -> bool:
 	if beat == 0:
 		shot += 1
 		_stage()
+	if shot==1 and beat==CAST-8:
+		_key(KEY_R,true)
+		_key(KEY_R,false)
 	match beat:
 		JAB: _key(KEY_J, true)
 		JAB + 2: _key(KEY_J, false)
-		CAST: _key(KEY_R, true)
-		CAST + 2: _key(KEY_R, false)
+	if beat == CAST - (0 if shot == 3 else 2):
+		_key(KEY_R, true)
+	if beat == CAST + (ICE_HOLD if shot == 3 else 0):
+		_key(KEY_R, false)
 	return false
 
 
@@ -224,7 +232,7 @@ func _after_pose(dt: float) -> void:
 	var b: Rules.Fighter = world.game.players[TARGETS[shot]]
 	var strike := "strike%d" % shot
 	var skill := "skill%d" % shot
-	var arrival := CAST + 1 + roundi(Rules.CAST_DELAY[shot] * 60.0)
+	var arrival := CAST + 1 + (ICE_HOLD if shot == 3 else roundi(Rules.CAST_DELAY[shot] * 60.0))
 	if beat == JAB + 4:
 		_check(a.punch_pending and b.hp == 0, "jab anticipation")
 		var hand: Vector3 = world.avatars[shot].fist_position(a.hand)
@@ -237,9 +245,15 @@ func _after_pose(dt: float) -> void:
 	if beat == CAST + 1 + roundi(Rules.CAST_DELAY[shot] * 32.0):
 		_check(a.cast_pending and casts == 0, "skill anticipation")
 		if shot == 3:
-			for glove in world.avatars[shot]._fists:
-				_check(glove.position.y>1.96, "ice gathers with both hands overhead")
+			_check(world._ice_foci[shot].visible, "ice gathers before the hold pose")
 		_capture(skill + "_windup")
+	if shot == 3 and beat == CAST + 30:
+		var prism: Node3D = world._ice_foci[shot]
+		var hands: Array = world.avatars[shot]._fists
+		var up := a.facing.cross(Vector3.UP).cross(Rules.skill_axis(a))
+		_check(prism.visible and a.cast_pending, "held prism stays visible")
+		_check((hands[1].global_position-prism.global_position).dot(up)>.9, "upper hand above the prism")
+		_check((hands[0].global_position-prism.global_position).dot(up)<-.3, "lower hand braces the prism")
 	if beat == arrival - (0 if shot == 1 else 2):
 		_capture(skill + "_release")
 	if beat == arrival:

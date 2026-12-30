@@ -15,6 +15,9 @@ const HIGH_TIME := 57*DT
 const LOW_TIME := 15*DT
 const BOUNCE_LIFT := 5.2
 const WALL_RETENTION := 0.48
+const BAT_SLOPE := 1.25 # Initial vertical speed relative to horizontal speed.
+const BAT_RESTITUTION := 0.30
+const BAT_RETENTION := 0.50
 
 var start: Vector3
 var end: Vector3
@@ -44,13 +47,11 @@ func launch(heading:Vector3, distance:float) -> void:
 			lift = GRAVITY*LOW_TIME*0.5-0.88/LOW_TIME
 			var drag := ROLL_DRAG*LOW_TIME
 			speed_xz = sqrt(drag*drag+2.0*ROLL_DRAG*distance)-drag
-		KICK:
-			speed_xz = sqrt(2.0*ROLL_DRAG*distance)
-		BAT:
-			lift = 3.1
-			var height := maxf(0.0,start.y-Cover.floor_at(start,start.y+0.001,RADIUS))
-			var airtime := (lift+sqrt(lift*lift+2.0*GRAVITY*height))/GRAVITY
-			speed_xz = distance/(ceili(airtime/DT)*DT)
+		KICK, BAT:
+			# The same strike imparts the same impulse in midair and on the
+			# ground. The height of interception changes the landing point.
+			speed_xz = sqrt(distance*GRAVITY/(2.0*BAT_SLOPE))
+			lift = speed_xz*BAT_SLOPE
 	velocity = heading*speed_xz + Vector3.UP*lift
 	rebuild()
 
@@ -62,7 +63,7 @@ func rebuild() -> void:
 	_v = velocity
 	_bounces = 0
 	_hop_limit = BOUNCE_LIFT
-	_ground = mode==KICK and absf(start.y-Cover.floor_at(start,start.y+0.001,RADIUS))<0.01
+	_ground = false
 	_append_sample()
 	var ticks := clampi(ceili((FUSE-thrown_at)/DT-0.00001),0,300)
 	for i in ticks:
@@ -100,9 +101,21 @@ func _step() -> void:
 			_hop_limit = lift*0.5
 			_bounces += 1
 			_ground = false
+		elif mode>=BAT and not _ground:
+			# Lose tangential speed on landing. Keep one short rebound before
+			# rolling to a stop, including after impacts with a bank or deck.
+			var normal := _normal(next)
+			var lift := -_v.dot(normal)*BAT_RESTITUTION
+			_v = _v.slide(normal)*BAT_RETENTION
+			if _bounces==0 and lift>0.6:
+				_v += normal*lift
+				_bounces += 1
+			else:
+				_v.y = 0.0
+				_ground = true
 		else:
 			_v.y = 0.0
-			if mode==HIGH or mode==BAT:
+			if mode==HIGH:
 				_v = Vector3.ZERO
 			_ground = true
 	else:

@@ -33,7 +33,7 @@ static func _free(f:Game.Fighter) -> bool:
 static func _speed(f:Game.Fighter) -> float:
 	var speed:float=Game.RUN_SPEED[f.skin]
 	if f.charging: speed*=.94
-	if f.guard>0.: speed*=.74
+	if f.slowed>0.: speed*=Game.SLOW_FACTOR
 	return speed
 
 func _confirmed_steps(f:Game.Fighter) -> int:
@@ -117,6 +117,12 @@ func sample(f:Game.Fighter,own:bool,current:Vector3,age:float,dt:float) -> Vecto
 	# dash. Limit the distance travelled during reconciliation even when
 	# one render frame stalled, without slowing real high-speed launches.
 	var next:=current.lerp(destination,1.-exp(-dt*42.))
+	# The authority intentionally places a travelling rift inside cover.
+	# A normal collision sweep would pull its image to one wall then pop
+	# it to the opposite side. Follow confirmed samples through recovery.
+	if f.skin==1 and f.travel>0. and f.cast>0.:
+		var rift_speed:float=PI*.5*Game.SKILL_RANGES[1]/Game.DEVIL_RUN
+		return current.move_toward(next,minf(dt,1./30.)*rift_speed)
 	var max_speed:=maxf(CATCH_UP,minf(65.,f.v.length()*1.15))
 	next=current.move_toward(next,minf(dt,1./30.)*max_speed)
 	if f.carried_by>=0: return next

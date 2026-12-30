@@ -48,20 +48,20 @@ func _pickup(g:Game, id:=0, slot:=0) -> void:
 	d.life = 20.0
 	d.kind = Game.BOMB
 	d.p = g.players[id].p
-	g.control(id,Vector3.ZERO,Game.PICK)
+	g.tick(DT)
 
 func _fuse() -> void:
 	var g := _duel()
 	var f := g.players[0]
 	_pickup(g)
-	_check(f.held==Game.BOMB and f.bomb_age==0.0 and Game.BOMB_FUSE==5.0,"F starts a five-second fuse")
+	_check(f.held==Game.BOMB and f.bomb_age==0.0 and Game.BOMB_FUSE==5.0,"contact starts a five-second fuse")
 	for frame in 299:
 		g.tick(DT)
 	_check(f.held==Game.BOMB and f.hp==0 and is_equal_approx(f.bomb_age,299*DT),"no early in-hand explosion")
 	g.tick(DT)
-	_check(f.held<0 and f.hp==38 and f.bomb_age==0.0 and g.bombs.is_empty(),"in-hand detonation on tick 300")
+	_check(f.held<0 and f.hp==Game.BLAST_DAMAGE and f.bomb_age==0.0 and g.bombs.is_empty(),"in-hand detonation on tick 300")
 	g.tick(DT)
-	_check(f.hp==38 and f.attacker==-1 and f.damage==0,"one detonation without self-credit")
+	_check(f.hp==Game.BLAST_DAMAGE and f.attacker==-1 and f.damage==0,"one detonation without self-credit")
 	g = _duel()
 	f = g.players[0]
 	var d := g.drops[0]
@@ -71,7 +71,7 @@ func _fuse() -> void:
 	d.delay = 0.0
 	g.tick(DT)
 	_check(f.held==Game.BOMB and f.bomb_age==0.0,"walking over a bomb starts its own clock")
-	for frame in 286:
+	for frame in 285:
 		g.tick(DT)
 	_pickup(g,0,1)
 	_check(g.drops[1].delay==0.0 and is_equal_approx(f.bomb_age,286*DT),"duplicate pickup cannot reset a live fuse")
@@ -90,11 +90,11 @@ func _fuse() -> void:
 	_check(g.bombs.size()==1 and explosions.is_empty(),"late release does not detonate early")
 	g.tick(DT)
 	_check(g.bombs.is_empty() and explosions.size()==1 and explosions[0].distance_to(guide.point(1.0))<0.001
-		and explosions[0].y>2.0 and Game.flat(explosions[0]-guide.end).length()<0.001 and f.hp==38,
+		and explosions[0].y>2.0 and Game.flat(explosions[0]-guide.end).length()<0.001 and f.hp==Game.BLAST_DAMAGE,
 		"late throw explodes in midair over the warning center exactly at five seconds")
 
 func _self_damage() -> void:
-	for status in ["shield","dash","guard","charge","hitstop","ice","cast"]:
+	for status in ["shield","dash","charge","hitstop","ice","cast"]:
 		var g := _duel()
 		var f := g.players[0]
 		_pickup(g)
@@ -104,9 +104,6 @@ func _self_damage() -> void:
 			"dash":
 				f.dash = 0.10
 				f.dash_dir = Vector3.RIGHT
-			"guard":
-				f.guard = 0.5
-				f.parry = 0.1
 			"charge": f.bolt = 1.
 			"hitstop": f.hitstop = 0.1
 			"ice": f.frozen = 0.5
@@ -115,7 +112,7 @@ func _self_damage() -> void:
 				f.cast = 1.0
 				f.cast_length = 1.0
 		g.tick(DT)
-		_check(f.held<0 and f.hp==38 and f.stun>0 and f.v.y>0 and f.attacker==-1,
+		_check(f.held<0 and f.hp==Game.BLAST_DAMAGE and f.stun>0 and f.v.y>0 and f.attacker==-1,
 			"in-hand explosion bypasses "+status)
 	var g := _duel()
 	var f := g.players[0]
@@ -124,7 +121,8 @@ func _self_damage() -> void:
 	g.bombs[0].age = Game.BOMB_FUSE-DT
 	f.shield = 0.5
 	g.tick(DT)
-	_check(f.hp==38 and g.players[1].hp==38 and f.damage==38,"nearby throw exposes its owner even with a shield")
+	_check(f.hp==55 and g.players[1].hp==55 and f.damage==55,"nearby throw exposes its owner even with a shield")
+	_check(f.v.x < -30. and g.players[1].v.x > 30. and f.v.y>9., "stronger blast launches both fighters outward and up")
 	g._out(f)
 	_check(f.score==0 and g.players[1].score==0,"self knockouts never award a point")
 
@@ -190,8 +188,13 @@ func _path() -> void:
 		var b := g.bombs[0]
 		_check(b.owner==0 and b.position().distance_to(at)<0.001 and b.age==incoming.age,
 			"low incoming bomb changes hands at the point of contact")
-		_check(is_equal_approx(b.end.x-at.x,Game.BOMB_BAT_DISTANCE[kind]),
-			"each attack has its own short knock distance")
+		var range_x := 2.*b.velocity.x*b.velocity.y/Game.Bomb.GRAVITY
+		_check(is_equal_approx(range_x,Game.BOMB_BAT_DISTANCE[kind]) and b.end.x>at.x+range_x,
+			"each attack has a distinct ballistic range and follow-through")
+		_check(not b.grounded() and b.position(.30).y>at.y+1.0 and b.speed(.30).x>0.,
+			"contact launches the ball upward and forward")
+		_check(b.bounces(2.)==1 and b.grounded(2.) and b.speed(2.).is_zero_approx(),
+			"the returned bomb bounces once and rolls to a stop")
 		g._deflect(f,kind)
 		_check(b==g.bombs[0],"the same hit can't displace a bomb twice")
 	var g := _duel()
@@ -211,7 +214,8 @@ func _path() -> void:
 	_check(g.bombs[0]==high,"level punch misses a high arc")
 	f.strike_offset = high.position()-f.p-Vector3.UP
 	g._deflect(f,0)
-	_check(g.bombs[0].owner==0,"an angled punch can meet that high arc")
+	_check(g.bombs[0].owner==0 and g.bombs[0].speed().y>0. and g.bombs[0].position(.20).y>high.position().y,
+		"an angled punch can loft a bomb higher in midair")
 	var side := Game.bomb_for(g.players[1],Vector3(-0.8,0,0.6),4.0)
 	side.age = 1.5
 	g.bombs[0] = side
@@ -318,13 +322,14 @@ func _ground() -> void:
 	for i in roundi(g.players[0].strike_delay/DT):
 		g.tick(DT)
 	_check(g.bombs[0].owner==0 and g.bombs[0].age>Game.BOMB_FLIGHT and g.players[0].strike_kick
-		and g.bombs[0].mode==Game.Bomb.KICK and g.bombs[0].grounded(),"kick on contact returns a live grounded bomb")
+		and g.bombs[0].mode==Game.Bomb.KICK and not g.bombs[0].grounded() and g.bombs[0].speed().y>0.,
+		"kick on contact sends a live grounded bomb airborne")
 	for i in roundi((Game.BOMB_FUSE-g.bombs[0].age)/DT)-1:
 		g.tick(DT)
 	_check(g.bombs.size()==1,"fuse lasts until the final tick")
 	g.tick(DT)
-	_check(g.bombs.is_empty() and g.players[0].hp==38 and g.players[1].hp==38 and g.players[1].attacker==0,
-		"returned explosion can damage the kicker and credits that kick against the thrower")
+	_check(g.bombs.is_empty() and g.players[0].hp==0 and g.players[1].hp==Game.BLAST_DAMAGE and g.players[1].attacker==0,
+		"returned explosion travels beyond the kicker and credits that kick against the thrower")
 	g = _duel()
 	b = Game.bomb_for(g.players[1],Vector3.LEFT,4.0)
 	b.age = 1.0
@@ -335,11 +340,11 @@ func _ground() -> void:
 	g._deflect(g.players[1],1)
 	_check(g.bombs[0]==outbound,"simultaneous second contact cannot steal a return")
 	outbound.age = Game.BOMB_FUSE-DT*3.0
-	g.players[1].p.x = 5.0
+	g.players[1].p.x = outbound.end.x+1.0
 	g._deflect(g.players[1],1)
 	_check(g.bombs[0].owner==1 and g.bombs[0].age==outbound.age and
 		g.bombs[0].start.x-g.bombs[0].end.x>0.1 and g.bombs[0].start.x-g.bombs[0].end.x<0.4,
-		"last three frames allow only a short slide")
+		"last three frames allow only the start of the return arc")
 	for i in 3:
 		g.tick(DT)
 	_check(g.bombs.is_empty(),"back and forth punches cannot extend a fuse")
@@ -356,10 +361,10 @@ func _walls() -> void:
 	g.bombs.append(b)
 	g._deflect(f,2)
 	var returned := g.bombs[0]
-	_check(returned.owner==0 and returned.end.x > -3.2+Game.BOMB_RADIUS and returned.end.x < -2.0,
-		"hammer stops a bomb at the near face of a crate")
+	_check(returned.owner==0 and returned.end.x > -3.2+Game.BOMB_RADIUS and returned.end.x > returned.start.x,
+		"hammer sends the ball back from the near face of a crate")
 	_check(returned.speed().x<0.0 and returned.speed(0.25).x>0.0,
-		"rolling bomb rebounds from a vertical wall")
+		"airborne bomb rebounds from a vertical wall")
 	f.p = Vector3(-6.6,0,8.5)
 	f.strike_offset = Vector3.RIGHT*5.0
 	g.bombs[0] = b

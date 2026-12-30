@@ -5,7 +5,7 @@ const Game = preload("res://match.gd")
 const Gap = preload("res://tests/glove_surface.gd")
 const LENGTH := 144
 const LABELS := ["拾取点燃","地面踢回","高抛弹跳","空中打回","手中引爆"]
-const CAPTIONS := ["F 拾取，五秒后爆炸","左键踢球，倒计时继续","落地弹两次，越弹越低","左键出拳，截住空中的球","来不及扔，自己也会受伤"]
+const CAPTIONS := ["触碰拾取，五秒后爆炸","左键踢飞，倒计时继续","落地弹两次，越弹越低","左键出拳，截住空中的球","来不及扔，自己也会受伤"]
 const DT := 1./60.
 var world
 var output := ""
@@ -49,6 +49,9 @@ func _stage() -> void:
 	world.game.countdown=0.
 	world.yaw=PI*.5
 	world.pitch=(12.6-(8.4 if shot==2 else 5.))/17.
+	if shot==3:
+		# Raise the reticle to meet the high throw on its way down.
+		world.pitch=0.
 	world._reset_orbit=true
 	for drop in world.game.drops:
 		drop.delay=99.
@@ -72,7 +75,7 @@ func _stage() -> void:
 			item.delay=0.
 			item.life=12.
 			item.kind=Game.BOMB
-			item.p=a.p+Vector3.RIGHT*1.54
+			item.p=a.p+Vector3.RIGHT*2.23
 		1,3:
 			# Enter with two seconds left. Throws and returns must preserve it.
 			b.held=Game.BOMB
@@ -83,8 +86,8 @@ func _stage() -> void:
 			a.held=Game.BOMB
 			a.bomb_age=Game.BOMB_FUSE-96.*DT
 
-func _key(code:Key, start:int) -> void:
-	if beat!=start and beat!=start+2:
+func _key(code:Key, start:int, duration:=2) -> void:
+	if beat!=start and beat!=start+duration:
 		return
 	var event:=InputEventKey.new()
 	event.keycode=code
@@ -106,7 +109,7 @@ func _process(_dt:float) -> bool:
 		_stage()
 	match shot:
 		0:
-			_key(KEY_F,18)
+			_key(KEY_W,15,4)
 			_key(KEY_E,92)
 		1,3:
 			if beat==17:
@@ -200,12 +203,12 @@ func _observe(_dt:float) -> void:
 				_check(world.ink._current.has(0) and world.ink._current[0].tip.distance_to(tip.global_position)<.001,"trail tip")
 				_save("kick" if kick else "punch")
 			if beat==78:
-				_check(live and live.grounded()==kick and live.speed().x>0. and live.age>4.2,"moving back with same fuse")
+				_check(live and not live.grounded() and live.speed().y>0. and live.speed().x>0. and live.age>4.2,"lofted back with same fuse")
 				_save("kicked" if kick else "punched")
 			if beat==119:
 				_check(live and b.hp==0,"no early blast")
 			if beat==125:
-				_check(not live and b.hp==38 and a.hp==0 and b.attacker==0,"thrower takes returned blast")
+				_check(not live and b.hp==Game.BLAST_DAMAGE and a.hp==0 and b.attacker==0,"thrower takes returned blast")
 				_save("kick_blast" if kick else "punch_blast")
 		2:
 			if beat==42:
@@ -226,11 +229,11 @@ func _observe(_dt:float) -> void:
 				_check(a.held==Game.BOMB and a.bomb_age>4.9 and a.hp==0,"in hand on final pulse")
 				_save("last")
 			if beat==96:
-				_check(a.held<0 and a.hp==38 and a.stun>0 and a.v.y>0 and not world.held_bombs[0].visible,"self damage")
+				_check(a.held<0 and a.hp==Game.BLAST_DAMAGE and a.stun>0 and a.v.y>0 and not world.held_bombs[0].visible,"self damage")
 			if beat==101:
 				_save("self")
 			if beat==117:
-				_check(a.hp==38 and a.damage==0 and a.attacker==-1 and b.hp==0,"single blast without self-credit")
+				_check(a.hp==Game.BLAST_DAMAGE and a.damage==0 and a.attacker==-1 and b.hp==0,"single blast without self-credit")
 				_save("hurt")
 	if frame==LENGTH*LABELS.size()-1:
 		print("Bomb showcase: ",checks," checks, ",errors," failures")

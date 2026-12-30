@@ -14,6 +14,9 @@ func _initialize() -> void:
 	_banks()
 	_structures()
 	_rim()
+	_rift_flight()
+	_rift_interruptions()
+	_rocket_air_stun()
 	_wall_strikes()
 	_parallel_wall_stun()
 	_sweep()
@@ -146,6 +149,132 @@ func _rim() -> void:
 		check(f.dead>0 and game.players[0].score==1, "genuine sea or outer boundary KO, sea=%s"%sea)
 
 
+func _rift_flight() -> void:
+	var slope:=Vector3(.48,.6,-.64)
+	var edge:=Vector3(Game.Terrain.RADIUS-2.12,4.,0.)
+	var rise:=Vector3(7.,0.,4.9)
+	for sample in [
+		["diagonal", Vector3.UP*6., slope, Vector3.UP*6.+slope*5.6],
+		["downward", Vector3.UP*6., -slope, Vector3.UP*6.-slope*5.6],
+		["up", Vector3.ZERO, Vector3.UP, Vector3.UP*5.6],
+		["down", Vector3.UP*7., Vector3.DOWN, Vector3.UP*1.4],
+		["floor", Vector3.UP*2., Vector3.DOWN, Vector3.ZERO],
+		["edge", edge, Vector3.RIGHT, edge+Vector3.RIGHT*5.6],
+		["vertical near edge", edge+Vector3.RIGHT*2., Vector3.UP, edge+Vector3(2.,5.6,0.)],
+		["through crate", Vector3(-4.5,0.,5.7), Vector3.BACK, Vector3(-4.5,0.,11.3)],
+		["through parapet", Vector3(-13.,4.25,0.), Vector3.RIGHT, Vector3(-7.4,4.25,0.)],
+		["inside stack", rise, Vector3.BACK, Vector3(7.,5.2,10.5)],
+		["under bridge", Vector3(8.4,0.,0.), Vector3.RIGHT, Vector3(14.,0.,0.)],
+		["bridge pier", Vector3(8.4,0.,4.), Vector3.RIGHT, Vector3(14.,3.35,4.)],
+	]:
+		var label:String=sample[0]
+		var game:=_duel(1)
+		var f:=game.players[0]
+		var other:=game.players[1]
+		var from:Vector3=sample[1]
+		var axis:Vector3=sample[2]
+		var expected:Vector3=sample[3]
+		other.p=Vector3(0.,0.,-8.)
+		game.control(0,Vector3.ZERO,Game.SKILL,axis)
+		game.tick(DT)
+		f.p=from
+		f.v=Vector3.DOWN*6.
+		f.grounded=false
+		if label=="through crate": other.p=Vector3(-4.5,0.,10.75)
+		game.control(0,Vector3.ZERO,Game.SKILL,axis)
+		game.tick(DT)
+		check(f.cast_pending and Game.skill_axis(f).distance_to(axis)<.0001,label+" second R aims")
+		check(Game.devil_destination(from,axis).distance_to(expected)<.0001,label+" predicted exit")
+		if label=="through crate":
+			check(C.blocked(f.p+Vector3.UP,other.p+Vector3.UP) and Game.skill_contains(f,other),
+				"warning sees through the crate")
+		# Windup tracks the reticle. After release the movement and the
+		# swept cone must stay on the final ray, even during hit stop.
+		var smooth:=true
+		var prev:=from
+		for frame in 36:
+			if f.travel>0.: game.control(0,Vector3.ZERO,0,-axis)
+			game.tick(DT)
+			var delta:=f.p-prev
+			smooth=smooth and delta.length()<1.05 and delta.dot(axis)>-.0001
+			prev=f.p
+			if f.travel>0. and not Game.devil_running(f): break
+		check(smooth,label+" continuous movement")
+		check(f.p.distance_to(expected)<.001 and not _inside_solid(f.p),
+			label+" safe landing at "+str(expected)+", got "+str(f.p))
+		check(is_equal_approx(f.travel,5.6),label+" full ray distance")
+		if label=="through crate":
+			check(other.hp==23 and f.cast_hits==1,"exactly one core contact behind crate")
+		game.tick(DT)
+		check(f.p.distance_to(expected)<.1 and not _inside_solid(f.p),label+" no snap on next tick")
+
+
+func _rift_interruptions() -> void:
+	for interrupted in ["self blast","skin change"]:
+		var game:=_duel(1)
+		var f:=game.players[0]
+		game.players[1].p=Vector3.ZERO
+		f.p=Vector3(-4.5,0.,5.7)
+		game.control(0,Vector3.ZERO,Game.SKILL,Vector3.BACK)
+		game.tick(DT)
+		game.control(0,Vector3.ZERO,Game.SKILL,Vector3.BACK)
+		for frame in 19:
+			game.tick(DT)
+			if _inside_solid(f.p): break
+		check(Game.devil_running(f) and _inside_solid(f.p),interrupted+" during passage")
+		if interrupted=="self blast":
+			game._hit(f,f,Vector3.RIGHT,55,22.)
+		else:
+			game.set_skin(0,2)
+		check(not Game.devil_running(f) and not _inside_solid(f.p),interrupted+" ejects safely")
+
+
+func _rocket_air_stun() -> void:
+	var game:=_duel()
+	var f:=game.players[0]
+	var target:=game.players[1]
+	f.p=Vector3(0.,.25,0.)
+	f.grounded=false
+	f.v=Vector3.DOWN*5.
+	target.p=Vector3.RIGHT*5.9
+	game.control(0,Vector3.ZERO,Game.SKILL,(target.p-f.p).normalized())
+	for frame in 24:
+		game.tick(DT)
+		if target.hp>0: break
+	check(f.grounded and target.hp==35 and target.wall_stun==.70 and target.wall_armed,
+		"airborne startup survives landing before the rocket connects")
+	for frame in 42: game.tick(DT)
+	check(target.wall_stun==0.,"air to ground stun expires after 42 ticks")
+	game=_duel()
+	f=game.players[0]
+	target=game.players[1]
+	f.grounded=false
+	f.p.y=1.5
+	f.facing=Vector3.BACK
+	f.attack_pitch=Game.elevation(target.p-f.p)
+	game._release_skill(f)
+	check(target.wall_stun==.70 and target.wall_armed,"a wall can follow a dive")
+	for frame in 12:
+		game.tick(DT)
+		if not target.wall_armed: break
+	check(target.wall_stun==.70 and not target.wall_armed,"wall refreshes a dive stun")
+	for case in ["ground","air","armor","dive"]:
+		game=_duel()
+		f=game.players[0]
+		target=game.players[1]
+		f.grounded=case=="ground"
+		f.p=Vector3.ZERO if f.grounded else Vector3.UP*3.
+		target.p=Vector3.RIGHT*4.8
+		target.grounded=case!="air"
+		target.cast_pending=case=="armor"
+		if not target.grounded: target.p.y=1.
+		f.facing=Vector3.RIGHT
+		f.attack_pitch=Game.elevation(target.p-f.p)
+		game._release_skill(f)
+		check(target.hp==35 and target.wall_stun==(.70 if case=="dive" else .0),
+			"rocket immediate stun for "+case)
+
+
 func _rocket_wall_stun() -> void:
 	var game := _duel()
 	var f := game.players[1]
@@ -203,8 +332,8 @@ func _wall_strikes() -> void:
 			armed=armed or target.wall_armed or target.wall_stun>0.
 			if target.hp>0 and is_equal_approx(target.p.z,wall_z):
 				touched=true
-				check(target.stun>0. and is_equal_approx(target.stun,before-DT),
-					attack+" maintains ordinary launch hitstun through contact")
+				check(is_equal_approx(target.stun,Game._remaining(before,DT)),
+					attack+" wall contact never extends ordinary hitstun")
 				break
 		check(touched and not armed,attack+" hits the crate without arming a wall stun")
 		for i in 55:

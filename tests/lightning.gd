@@ -39,7 +39,8 @@ func setup(skin:=0, count:=2) -> void:
 		who.facing=who.aim
 	var bolt:=Game.Drop.new()
 	bolt.kind=Game.BOLT
-	game._collect(bolt,f)
+	bolt.p=f.p
+	game._collect_on_contact(bolt)
 	check(f.bolt==1. and f.held<0,"pickup arms one charge")
 
 
@@ -59,8 +60,8 @@ func duration() -> void:
 	check(forced>0. and forced<.5 and g.hitstop>0.,"light hit starts all three timers together")
 	g.held=Game.BOMB
 	for frame in 30:
-		game.control(1,Vector3.BACK,Game.DOWN|Game.SKILL|Game.JUMP|Game.DASH|Game.GUARD_DOWN|Game.USE)
-		check(g.fist==0. and g.cast==0. and g.dash==0. and g.guard==0. and g.held==Game.BOMB
+		game.control(1,Vector3.BACK,Game.DOWN|Game.SKILL|Game.JUMP|Game.DASH|Game.USE)
+		check(g.fist==0. and g.cast==0. and g.dash==0. and g.held==Game.BOMB
 			and g.jump_buffer==0. and g.desired.is_zero_approx() and not Game.can_turn(g),"locked frame "+str(frame))
 		game.tick(DT)
 		check(is_equal_approx(g.paralysis,(29-frame)*DT)
@@ -124,7 +125,7 @@ func overlapping_hits() -> void:
 	check(g.punch_pending,"a fresh punch is available on recovery")
 
 	setup()
-	g.hp=160
+	g.hp=400
 	game._hit(f,g,Vector3.RIGHT,20,19.5)
 	Game._electrify(f,g,true)
 	var first := g.stun
@@ -144,14 +145,18 @@ func overlapping_hits() -> void:
 		game.tick(DT)
 	check(Game.can_turn(g) and g.dash==0 and g.jump_buffer<=0 and g.cast==0,"no action queued through launch")
 
+	# Measure the same heavy hit in isolation so the test checks timer
+	# overlap without duplicating the combat tuning formula.
+	setup()
+	g.hp=1
+	game._hit(f,g,Vector3.LEFT,24,18.)
+	var new_lock := g.stun
 	setup()
 	game._hit(f,g,Vector3.RIGHT,1,1.)
 	for i in 4:
 		game.tick(DT)
 	var old := g.stun
 	game._hit(f,g,Vector3.LEFT,24,18.)
-	var growth := g.hp/(g.hp+260.)
-	var new_lock := minf(.115+18.*.0075+growth*.86,1.58*g.v.y/Game.GRAVITY)
 	check(g.stun>old and is_equal_approx(g.stun,new_lock),"longer follow-up replaces rather than adds")
 	Game._electrify(f,g,true)
 	for i in 20:
@@ -166,16 +171,15 @@ func overlapping_hits() -> void:
 
 func overlapping_skills() -> void:
 	setup()
-	g.guard=.5
-	g.parry=.1
 	game._slam(f)
-	check(f.dive_recovery==Game.DIVE_RECOVERY and f.stun==.36 and f.bolt==1.,"parried slam starts parallel locks")
-	for i in 21:
-		game.tick(DT)
-	check(f.dive_recovery==0. and f.stun>0. and not Game.can_turn(f),"counter survives the shorter landing lock")
-	game.control(0,Vector3.ZERO,Game.JUMP|Game.SKILL|Game.DASH)
+	check(f.dive_recovery==Game.DIVE_RECOVERY and f.stun==0. and f.bolt==0. and g.paralysis==.5,
+		"direct slam spends charge and starts landing recovery")
+
+	setup(3)
+	game.control(0,Vector3.ZERO,Game.SKILL|Game.SKILL_UP,f.facing)
 	game.tick(DT)
-	check(Game.can_turn(f) and f.grounded and f.cast==0. and f.dash==0.,"parry releases on schedule without queued inputs")
+	game.tick(DT)
+	check(g.slowed>0. and g.frozen==0. and g.paralysis==0. and f.bolt==1., "tapped ice slows without spending lightning")
 
 	for caster in [0,1]:
 		setup(3)
@@ -184,12 +188,13 @@ func overlapping_skills() -> void:
 		game.set_skin(caster,3)
 		source.bolt=1.
 		game.control(caster,Vector3.ZERO,Game.SKILL,source.facing)
-		for i in 30:
+		for i in roundi(Game.ICE_CHARGE_FULL/DT)+1:
 			game.tick(DT)
-			if victim.frozen>0:
-				break
+		check(victim.frozen==0. and source.bolt==1., "ice retains the bolt through full charge")
+		game.control(caster,Vector3.ZERO,Game.SKILL_UP,source.facing)
+		game.tick(DT)
 		check(victim.frozen==Game.ICE_TIME and victim.paralysis==.5,"same initial timers in either seat")
-		for i in 179:
+		for i in roundi(Game.ICE_TIME/DT)-1:
 			game.tick(DT)
 		check(victim.paralysis==0. and victim.frozen>0. and not Game.can_turn(victim),"ice is last")
 		game.tick(DT)
@@ -208,6 +213,8 @@ func overlapping_skills() -> void:
 	setup(1)
 	g.p.z=.2
 	g.stun=.65
+	game.control(0,Vector3.ZERO,Game.SKILL|Game.SKILL_UP,Vector3.RIGHT)
+	game.tick(DT)
 	game.control(0,Vector3.ZERO,Game.SKILL,Vector3.RIGHT)
 	for i in 30:
 		game.tick(DT)
@@ -229,22 +236,18 @@ func overlapping_skills() -> void:
 
 
 func retention() -> void:
-	for state in ["miss","shield","dodge","parry","block","armor"]:
+	for state in ["miss","shield","dodge","armor"]:
 		setup()
 		match state:
 			"miss": g.p=Vector3.LEFT*3.
 			"shield": g.shield=.4
 			"dodge": g.dash=.1
-			"parry":
-				g.guard=.5
-				g.parry=.1
-			"block": g.guard=.5
 			"armor": g.cast_pending=true
 		punch()
 		check(f.bolt==1. and g.paralysis==0.,"preserve against "+state)
 	setup()
 	check(not Game._can_collect(f,Game.BOLT) and f.bolt==1.,"no accidental double consumption")
-	game._hit(f,g,Vector3.RIGHT,38,15.5)
+	game._hit(f,g,Vector3.RIGHT,Game.BLAST_DAMAGE,Game.BLAST_FORCE)
 	check(f.bolt==1. and g.paralysis==0.,"unrelated item damage")
 	setup()
 	punch()

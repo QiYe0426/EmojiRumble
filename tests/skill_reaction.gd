@@ -17,7 +17,7 @@ func check(ok:bool,label:String) -> void:
 		if errors<=12: printerr("FAIL ",label)
 
 func _sample(look:Vector3,stop:=false,frozen:=false) -> void:
-	actor.animate_pose(DT,look,3.,false,0.,1,0.,.78,0.,2.35,false,0.,false,0.,DT,
+	actor.animate_pose(DT,look,3.,false,0.,1,0.,.78,0.,2.35,false,false,0.,DT,
 		0.,Vector3.ZERO,-1.,Vector3.ZERO,false,false,0.,0.,stop,frozen)
 
 func _pose(a:Face=actor) -> Array:
@@ -57,7 +57,7 @@ func _ice() -> void:
 	var location:=live.global_transform
 	live.adopt_frozen_pose(actor)
 	check(live.global_transform==location and not live._halo.visible,"ice transfer preserves live position and hides old charge")
-	live.animate_pose(DT,Vector3.FORWARD,0.,false,0.,1,0.,.3,0.,2.35,false,0.,false,0.,DT,
+	live.animate_pose(DT,Vector3.FORWARD,0.,false,0.,1,0.,.3,0.,2.35,false,false,0.,DT,
 		0.,Vector3.FORWARD,-1.,Vector3.ZERO,false,false,0.,0.,true,true)
 	live.react_to_skill(3,Vector3.FORWARD,1.,.2)
 	var display:=actor
@@ -93,7 +93,7 @@ func _thaw(hz:int,power:float) -> void:
 	for a in [live,base]:
 		root.add_child(a)
 		a.setup(1)
-		a.animate_pose(0.,Vector3.LEFT,0.,false,0.,1,0.,.78,power,2.35,false,0.,false,0.,0.,
+		a.animate_pose(0.,Vector3.LEFT,0.,false,0.,1,0.,.78,power,2.35,false,false,0.,0.,
 			0.,Vector3.RIGHT,-1.,Vector3.ZERO,false,false,0.,0.,true,true)
 		a.react_to_skill(3,Vector3.RIGHT,1.,0.)
 	# Ensure the transition captures the actual frame, not a new pose based
@@ -154,7 +154,7 @@ func _charge() -> void:
 			var a:=Face.new()
 			root.add_child(a)
 			a.setup(0)
-			a.animate_pose(0.,Vector3.FORWARD,0.,false,0.,hand,0.,.6,1.,2.35,false,0.,false,0.,DT,
+			a.animate_pose(0.,Vector3.FORWARD,0.,false,0.,hand,0.,.6,1.,2.35,false,false,0.,DT,
 				0.,Vector3.BACK,-1.,Vector3.ZERO,false,false,0.,0.,true,id==3)
 			var loaded:=a._fists[1 if hand<0 else 0]
 			var radius:=loaded.scale.x
@@ -175,7 +175,7 @@ func _charge() -> void:
 	charging.setup(0)
 	var locked:Array
 	for i in 11:
-		charging.animate_pose(0.,Vector3.LEFT,0.,false,0.,1,0.,0.,i*.1,2.35,false,0.,false,0.,DT,
+		charging.animate_pose(0.,Vector3.LEFT,0.,false,0.,1,0.,0.,i*.1,2.35,false,false,0.,DT,
 			0.,Vector3.RIGHT,-1.,Vector3.ZERO,false,false,0.,0.,false,true)
 		charging.react_to_skill(3,Vector3.RIGHT,1.,0.)
 		if i==0:
@@ -192,7 +192,7 @@ func _thaw_silhouette() -> void:
 		a.setup(skin)
 		for i in 8:
 			var force:=Vector3.BACK.rotated(Vector3.UP,TAU*i/8.)
-			a.animate_pose(0.,Vector3.FORWARD,0.,false,0.,1,0.,.78,1.,2.35,false,0.,false,0.,0.,
+			a.animate_pose(0.,Vector3.FORWARD,0.,false,0.,1,0.,.78,1.,2.35,false,false,0.,0.,
 				0.,force,-1.,Vector3.ZERO,false,false,0.,0.,true,true)
 			a.react_to_skill(3,force,1.,0.)
 			for frame in 14:

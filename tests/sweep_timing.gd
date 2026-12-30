@@ -50,7 +50,7 @@ func _cast() -> void:
 			game.players[2].hp=124
 		1:
 			# Later contact belongs to the earlier roster slot.
-			positions[1]=Vector3(4.8,0.,-1.35)
+			positions[1]=Vector3(4.8,0.,-1.7)
 			positions[2]=Vector3(1.95,0.,.2)
 		4:
 			positions[1]=Vector3.LEFT*8.
@@ -65,8 +65,14 @@ func _cast() -> void:
 		f.v=Vector3.ZERO
 		w.avatars[f.id].position=f.p
 	for d in game.drops: d.delay=99.
+	if skin==1:
+		game.control(0,Vector3.ZERO,Game.SKILL|Game.SKILL_UP,Vector3.RIGHT)
+		game.tick(DT)
 	game.control(0,Vector3.ZERO,Game.SKILL,Vector3.RIGHT)
-	for step in 90:
+	var full_hold:=ceili(Game.ICE_CHARGE_FULL/DT)+1 if skin==3 else 0
+	for step in 90+full_hold:
+		if skin==3 and step==full_hold:
+			game.control(0,Vector3.ZERO,Game.SKILL_UP,Vector3.RIGHT)
 		game.tick(DT)
 		if game.sweep!=null: return
 		if skin==4 and game.players[2].hp==14 and game.players[1].p.x< -6.:

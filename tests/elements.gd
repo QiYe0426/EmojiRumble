@@ -1,12 +1,15 @@
 extends SceneTree
 ## Reproducible in-engine closeups, exercising normal keyboard control and HUD.
 const Rules=preload("res://match.gd")
+const ICE_PRESS:=10
+const ICE_RELEASE:=32
 var world
 var n:=0
 var errors:=0
 var output:=""
 var ticks:=0
 var first_y:=0.0
+var extra_hold:=roundi(Rules.ICE_CHARGE_FULL*60.)+1-(ICE_RELEASE-ICE_PRESS)
 
 func _initialize() -> void:
 	if not OS.get_cmdline_user_args().is_empty():
@@ -73,6 +76,11 @@ func event(kind:int,_at:Vector3,_who:int,value:int,victim:int) -> void:
 func _process(_dt:float) -> bool:
 	if not world.is_node_ready():
 		return false
+	# Extend the first windup to full charge without moving the later cues
+	# relative to the release, movement and throw.
+	if n==27 and extra_hold>0:
+		extra_hold-=1
+		return false
 	n+=1
 	if n==1:
 		world.audio.muted=DisplayServer.get_name()=="headless"
@@ -84,21 +92,28 @@ func _process(_dt:float) -> bool:
 	if n>=68 and n<=81:
 		world.yaw+=0.022
 	match n:
-		10,155:
-			tap(KEY_R)
+		ICE_PRESS:
+			world._face_closest()
+			key(KEY_R)
 		28:
-			check(p[3].cast_pending and p[2].frozen==0,"long cone windup before ice")
+			check(p[3].cast_pending and p[3].ice_charge>=Rules.ICE_CHARGE_MIN and p[2].frozen==0,"long cone windup before ice")
 			capture("ice_cone")
+		ICE_RELEASE:
+			check(p[3].ice_charge>=Rules.ICE_CHARGE_FULL-.0001,"full charge before release")
+			key(KEY_R,false)
 		34:
 			check(p[2].frozen>2.75 and world.ices[2].visible and p[5].hp==0,"ice forms on the target only")
 			capture("frozen")
+			world.yaw=0.
+			world.pitch=.33
 		40:
 			key(KEY_W)
-		55:
+		# Walk the extra two ticks needed to regain the full-charge recoil.
+		57:
 			key(KEY_W,false)
 			check(p[2].p.z<0.8 and p[2].frozen>0,"player moves the block by contact")
 			capture("push")
-		57,93:
+		58,93:
 			tap(KEY_G)
 		76:
 			check(p[2].carried_by==3 and p[3].carrying==2 and p[2].p.y>p[3].p.y+1.85,"G raises frozen player")
@@ -114,6 +129,8 @@ func _process(_dt:float) -> bool:
 			start(4,{4:Vector2(0,1.3),0:Vector2(-1.44,-0.95),2:Vector2(1.53,0.02)})
 			world.pitch=0.62
 			world.arm=8.4
+		155:
+			tap(KEY_R)
 		171:
 			check(p[0].hp==7 and p[0].poisoned>0 and world.poison.visible,"visible poison and first pulse")
 			check(world.ui._pulse[0]>0,"percentage pulse")

@@ -116,11 +116,11 @@ func _kick(hand:int, distance:float) -> void:
 	var shoe:=actor._shoes[1 if hand>0 else 0]
 	actor.animate_pose(DT,dir,0.,false,0.,hand,0.,0.,0.)
 	var old:=actor.foot_position(hand)
-	actor.animate_pose(DT,dir,0.,false,0.,hand,0.,0.,0.,3.,false,0.,false,0.,DT,1.,
+	actor.animate_pose(DT,dir,0.,false,0.,hand,0.,0.,0.,3.,false,false,0.,DT,1.,
 		Vector3.ZERO,-1.,center,true)
 	check((shoe.global_position-old).dot(dir)<-.32,"draws heel back")
 	check(Gap._gap(shoe.global_transform,actor._head.global_transform)>=-.0003,"withdrawn foot clears own head")
-	actor.animate_pose(0.,dir,0.,false,1.,hand,0.,0.,0.,3.,false,0.,false,0.,DT,0.,
+	actor.animate_pose(0.,dir,0.,false,1.,hand,0.,0.,0.,3.,false,false,0.,DT,0.,
 		Vector3.ZERO,-1.,center,false,false,0.,0.,true)
 	actor.stop_foot_at_ball(hand,center,r)
 	check(absf(Gap._gap(shoe.global_transform,ball))<.0003,"toe touches surface")
@@ -130,7 +130,7 @@ func _kick(hand:int, distance:float) -> void:
 	var planted:=shoe.global_position
 	actor.stop_foot_at_ball(hand,center+dir*.17,r)
 	check(shoe.global_position.is_equal_approx(planted),"frozen kick never follows the ball")
-	actor.animate_pose(DT,dir,0.,false,.24,hand,0.,0.,0.,3.,false,0.,false,0.,DT,0.,Vector3.ZERO,-1.,center)
+	actor.animate_pose(DT,dir,0.,false,.24,hand,0.,0.,0.,3.,false,false,0.,DT,0.,Vector3.ZERO,-1.,center)
 	var returning:=shoe.global_position
 	actor.stop_foot_at_ball(hand,center+dir*3.,r,false)
 	check(returning.is_equal_approx(shoe.global_position),"no dragging on recovery")
@@ -145,7 +145,7 @@ func _air(hand:int) -> void:
 	f.hand=hand
 	actor.stroke.sample(f)
 	var center:=Vector3(0.,1.24,-2.7)
-	actor.animate_pose(DT,Vector3.FORWARD,0.,true,1.,hand,0.,0.,0.,3.,false,0.,false,
+	actor.animate_pose(DT,Vector3.FORWARD,0.,true,1.,hand,0.,0.,0.,3.,false,false,
 		0.,DT,0.,Vector3.ZERO,-1.,center+Vector3.BACK*.9)
 	actor.stop_glove_at_ball(hand,center,.45,true)
 	check(actor.fist_position(hand).z< -1.6 and actor.foot_position(hand).z> -1.1,"air hit uses glove")

@@ -1,4 +1,4 @@
-# 疯狂 emoji 乱斗 · 服务器版（协议 12）
+# 疯狂 emoji 乱斗 · 服务器版（协议 14）
 
 `authority.gd` 用一个无界面的 Godot 4.5.1 进程运行多场好友对局。每个房间独立计算移动、技能命中、道具、电脑玩家和胜负。服务器每秒模拟 60 次，每秒约 30 次发送对局状态。全员特写期间暂停对局并同步回放进度，结算后以较低频率同步最终状态。
 
@@ -8,7 +8,7 @@
 - 每房 2 到 6 个席位，空位由电脑补齐。6 位房间号只用于加入房间，没有账号验证，请私下分享。中途加入可以接替电脑。
 - 只有当前房主能请求开始或再来一局。服务器核对当前局编号，拒绝局中重开和重复请求。房主离开后，其余玩家继续比赛，最早加入且仍在房内的人接任房主。
 - 服务器在内存中保存对局。最后一人离开会关闭房间，重启服务会中断所有房间。对局期间超过 0.5 秒未收到玩家操作，角色会停止持续输入。全员特写期间保留输入。对局中 30 秒、选人和结算界面 10 分钟没有客户端消息时，服务器会关闭该连接。
-- v1.5.0 下载包使用协议 11，与本服务不兼容。仓库中的 Node 中继只供恢复旧版时使用。局域网仍使用玩家主持的 ENet 连接。
+- 协议 14 在状态快照中同步小恶魔的隐身剩余时间和接近 ±90° 的攻击俯仰角。客户端和服务端需要一起更新，已发布的 v1.6.0 下载包采用协议 12。局域网仍使用玩家主持的 ENet 连接。
 
 ## 本机复测
 
@@ -21,12 +21,13 @@ $env:EMOJI_MAX_ROOMS = '4'
 & $engine --headless --audio-driver Dummy --path . --script res://server/authority.gd
 ```
 
-第二个终端检查本机健康状态并运行测试。需要两个空闲房间。如果改用其他本机端口，同时修改 WebSocket 地址和健康检查端口。只有编辑器版本接受 `EMOJI_RELAY_URL` 指向本机回环地址。
+第二个终端检查本机健康状态，确认 `version` 为 `14` 后运行测试。需要两个空闲房间。如果改用其他本机端口，同时修改 WebSocket 地址和健康检查端口。只有编辑器版本接受 `EMOJI_RELAY_URL` 指向本机回环地址。
 
 ```powershell
 $engine = '..\GodotTools\Godot_v4.5.1-stable_win64_console.exe'
 $env:EMOJI_RELAY_URL = 'ws://127.0.0.1:28428/arena'
 Invoke-RestMethod 'http://127.0.0.1:28429/health'
+& $engine --headless --audio-driver Dummy --path . --fixed-fps 60 --script res://tests/stealth.gd
 & $engine --headless --audio-driver Dummy --path . --script res://tests/relay_timing.gd
 & $engine --headless --audio-driver Dummy --path . --script res://tests/guest_motion.gd
 & $engine --headless --audio-driver Dummy --path . --script res://tests/online_scene.gd
@@ -34,7 +35,7 @@ Invoke-RestMethod 'http://127.0.0.1:28429/health'
 Remove-Item Env:EMOJI_RELAY_URL
 ```
 
-- `relay_timing.gd` 检查输入发送时机和连续快照处理顺序。`guest_motion.gd` 检查不同延迟下的本地移动表现。
+- `stealth.gd` 检查隐身与近垂直瞄准的协议同步。`relay_timing.gd` 检查输入发送时机和连续快照处理顺序。`guest_motion.gd` 检查不同延迟下的本地移动表现。
 - `online_scene.gd` 启动两个游戏进程，验证开局、技能、伤害、冰冻和离场。
 - `online_rooms.gd` 同时检查六人房和双人房，覆盖权限、拒绝超员、对局隔离、中途加入、全员特写、电脑接管、房主移交和房间回收。在这条命令末尾加 `-- --full-round` 可等一局自然结束，验证新房主发起再来一局。
 

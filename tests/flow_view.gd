@@ -3,6 +3,7 @@ extends SceneTree
 ## Add --write-movie clip.avi before --script, or pass a PNG directory after --.
 const Rules = preload("res://match.gd")
 const STEP: AABB = Rules.Cover.Forts.BLOCKS[12]
+const LANE_YAW := -.084 # Offset the shoulder camera to put the reticle on the lane.
 const CUT := 108
 const HOLD := 221
 const RELEASE := 300
@@ -78,7 +79,9 @@ func stage(duel: bool) -> void:
 	world.activate("play")
 	world.game.countdown = 0
 	world.game.clock = 98 if duel else 100
-	world.yaw = PI/2 if duel else 0.0
+	world.yaw = PI/2 if duel else LANE_YAW
+	if not duel:
+		world.pitch = .222
 	for f: Rules.Fighter in world.game.players:
 		f.human = true
 		if f.id > 1:
@@ -113,8 +116,10 @@ func mouse(down: bool) -> void:
 
 func _physics_process(_dt: float) -> bool:
 	# Ignore live pointer drift while the movie writer is recording.
-	if frame > 0:
-		world.yaw = PI/2 if frame>=CUT else 0.0
+	if frame >= CUT:
+		world._face_closest()
+	elif frame > 0:
+		world.yaw = LANE_YAW
 	return false
 
 
@@ -132,7 +137,7 @@ func _after_tick() -> void:
 		1:
 			world.audio.muted = DisplayServer.get_name() == "headless"
 			stage(false)
-		42:
+		32,42:
 			for down in [true,false]:
 				var event := InputEventKey.new()
 				event.keycode = KEY_R
@@ -212,7 +217,7 @@ func _check_punch(a: Rules.Fighter, b: Rules.Fighter) -> void:
 		impacts.append(frame)
 		check(frame==expected and pending and not a.punch_pending,"damage on contact tick")
 		var stop_ticks := 5 if a.combo==3 or a.strike_kind==1 else 3
-		check(is_equal_approx(a.hitstop,stop_ticks/60.0) and is_equal_approx(a.hitstop,b.hitstop),"matching impact pause")
+		check(is_equal_approx(a.hitstop,stop_ticks/60.0) and b.hitstop>0. and b.hitstop<a.hitstop,"victim leaves impact pause first")
 		check(Rules.invulnerable(a) and Rules.invulnerable(b),"both fighters protected on contact")
 		check(Rules.punch_pose(a).x>0.98,"contact at full extension")
 		last_hp = b.hp

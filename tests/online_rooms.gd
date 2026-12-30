@@ -149,12 +149,28 @@ func _run() -> void:
 		if f.active!=(f.id<2) or f.human!=(f.id==1):
 			_fail("incorrect active or bot seats after departure")
 			return
-	duel.join_online(second,5)
+	duel.join_online(second,1)
 	if not await _until("original creator returns as ordinary client",func():
 		return duel.joined and duel.round_id==1 and duel.updates>0 and friend.game.players[0].human): return
 	if duel.is_owner or not friend.is_owner or slots[6]!=0 or duel.game.player_count!=2 or duel.game.sweep!=null:
 		_fail("reusing transport ID 1 stole ownership or received the other match")
 		return
+	# Run both R presses through the real client and authority, with a view
+	# so close to vertical that the original horizontal threshold lost yaw.
+	var heading:=Vector3(.6,0.,-.8)
+	var pitch:=deg_to_rad(89.99)
+	for press in 2:
+		duel.send_controls(Vector3.LEFT,Game.SKILL|Game.SKILL_UP,Game.tilted(heading,pitch))
+		if not await _until("stealth stage %d"%(press+1),func():
+			for peer in [duel,friend]:
+				var hero:Game.Fighter=peer.game.players[0]
+				if hero.skin!=1 or not hero.facing.is_equal_approx(heading) or absf(hero.attack_pitch-pitch)>.00005:
+					return false
+				if press==0 and (hero.stealth<=0. or hero.skill_cd>0.): return false
+				if press==1 and (hero.stealth>0. or hero.skill_cd<=0.): return false
+			return true): return
+		pitch=-pitch
+	print("Two-stage stealth, vertical aim and shared cooldown OK")
 	# Also transfer ownership in a live six-player match.
 	var updates := peers[1].updates
 	creator.close()
@@ -177,11 +193,21 @@ func _run() -> void:
 			friend.send_controls(Vector3.ZERO,0)
 			duel.send_controls(Vector3.ZERO,0)
 			return friend.game.winner>=0 and duel.game.winner>=0,150000): return
+		duel.select_fighter(2,"红队")
+		friend.select_fighter(3,"蓝队")
+		if not await _until("both players reselect without replacing the result",func():
+			for peer in [duel,friend]:
+				if peer.skins[0]!=2 or peer.skins[1]!=3 or peer.game.players[0].skin!=1 or peer.game.players[1].skin!=4:
+					return false
+			return true): return
 		if duel.game.winner!=friend.game.winner or duel.request_start() or not friend.request_start():
 			_fail("winner mismatch or invalid restart permission")
 			return
 		if not await _until("round two",func():
-			return friend.round_id==2 and duel.round_id==2 and friend.game.winner<0 and duel.game.winner<0 and duel.game.countdown<1.25): return
+			for peer in [duel,friend]:
+				if peer.round_id!=2 or peer.game.winner>=0 or peer.game.players[0].skin!=2 or peer.game.players[1].skin!=3:
+					return false
+			return duel.game.countdown<1.25): return
 		print("Full match ended and new owner started a rematch OK")
 	for peer in peers: peer.close()
 	if not errors.is_empty():

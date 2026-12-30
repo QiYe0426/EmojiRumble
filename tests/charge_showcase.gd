@@ -6,6 +6,7 @@ const ORDER := [3,2,1,5,0,4]
 const CUT_FRAMES := ceili(preload("res://sweep_cut.gd").LENGTH*60.)
 const LENGTH := 144+CUT_FRAMES
 const CAST := 49
+const ICE_HOLD := roundi(Game.ICE_CHARGE_MIN*60.)+1
 const RELEASE := 100+CUT_FRAMES
 var world
 var frame := -1
@@ -50,7 +51,9 @@ func _stage() -> void:
 	world.player_count=2
 	world.me=skin
 	world.activate("select")
+	world._solo_roster(skin)
 	world.activate("start")
+	_check(world.game.players[0].skin==skin,"selected hero starts the duel")
 	world.game.countdown=0
 	world.game.clock=90
 	world.yaw=PI
@@ -88,9 +91,13 @@ func _process(_dt:float) -> bool:
 		_stage()
 	elif beat==7:
 		_key(KEY_J,true)
-	elif beat==CAST:
+	elif skin==1 and beat==CAST-8:
 		_key(KEY_R,true)
-	elif beat==CAST+2:
+		_key(KEY_R,false)
+	elif beat==CAST:
+		world._face_closest()
+		_key(KEY_R,true)
+	elif beat==CAST+(ICE_HOLD if skin==3 else 2):
 		_key(KEY_R,false)
 	elif beat==RELEASE:
 		_key(KEY_J,false)
@@ -128,7 +135,7 @@ func _observe(_dt:float) -> void:
 	if beat==CAST+1+roundi(Game.CAST_DELAY[skin]*33.):
 		_check(a.cast_pending and actor._halo.visible and a.power==1.,"charged hand and skill windup coexist")
 		_save("wind%d"%skin)
-	if beat==CAST+2+roundi(Game.CAST_DELAY[skin]*60.):
+	if beat==CAST+2+roundi(Game.CAST_DELAY[skin]*60.)+(0 if skin==3 else 2):
 		_check(a.cast>0. and not a.cast_pending and a.charging,"release keeps charge")
 		_save("cast%d"%skin)
 	if skin==2 and b.wall_stun>0. and not wall:

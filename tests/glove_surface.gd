@@ -101,9 +101,9 @@ func _duel(skin:int, hand:int, index:int, frame:Vector3) -> void:
 		var contact := i==steps
 		var hurt := .96 if contact else .0
 		var recoil := .65 if contact else .0
-		victim.animate_pose(dt,-forward,0,frame.y>0.,0,-hand,0,hurt,0,3.2,false,0,false,0,dt,0,
+		victim.animate_pose(dt,-forward,0,frame.y>0.,0,-hand,0,hurt,0,3.2,false,false,0,dt,0,
 			delta.normalized(),-1.,Vector3.ZERO,false,false,.0,.0,contact)
-		attacker.animate_pose(dt,forward,0,frame.y<0.,step,hand,0,0,0,3.65,false,0,false,recoil,dt,0,
+		attacker.animate_pose(dt,forward,0,frame.y<0.,step,hand,0,0,0,3.65,false,false,recoil,dt,0,
 			Vector3.ZERO,-1.,hit,false,false,.0,.0,contact)
 		var target := victim._head.global_transform
 		var original := glove.global_transform
@@ -133,7 +133,7 @@ func _bomb() -> void:
 	victim.visible=false
 	for hand in [-1,1]:
 		var glove := attacker._fists[1 if hand>0 else 0]
-		attacker.animate_pose(DT,Vector3.BACK,0,false,1.,hand,0,0,0,3.7,false,0,false,0,DT,0,
+		attacker.animate_pose(DT,Vector3.BACK,0,false,1.,hand,0,0,0,3.7,false,false,0,DT,0,
 			Vector3.ZERO,-1.,center)
 		glove.global_position=center
 		attacker.stop_glove_at_ball(hand,center,radius,true)

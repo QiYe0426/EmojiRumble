@@ -56,7 +56,7 @@ func _pose(actor: View, f: Rules.Fighter, point: Vector3, dt := 0.0) -> void:
 	var dash := maxf(f.lunge/0.22,f.dash/0.145)
 	actor.stroke.sample(f)
 	actor.animate_pose(dt,f.facing,0,not f.grounded,p.x,f.hand,dash,0,f.power,
-		f.strike_reach,false,0,false,0,dt,p.y,Vector3.ZERO,-1.0,point,f.punch_pending)
+		f.strike_reach,false,false,0,dt,p.y,Vector3.ZERO,-1.0,point,f.punch_pending)
 	samples += 1
 
 

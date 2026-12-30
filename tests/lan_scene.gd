@@ -4,6 +4,10 @@ var world
 var guest := false
 var began := false
 var joined_once := false
+var cast_started := false
+var cast_released := false
+var preview_update := 0
+var chose_again := false
 var time_limit := 0
 var client_pid := -1
 var portrait := false
@@ -19,7 +23,7 @@ func _initialize() -> void:
 	guest = "--guest" in OS.get_cmdline_user_args()
 	world=load("res://main.tscn").instantiate()
 	root.add_child.call_deferred(world)
-	time_limit=Time.get_ticks_msec()+15000
+	time_limit=Time.get_ticks_msec()+21000
 
 func _process(_dt:float) -> bool:
 	if not world.is_node_ready():
@@ -62,19 +66,46 @@ func _process(_dt:float) -> bool:
 			world._lobby()
 			client_pid=OS.create_process(OS.get_executable_path(),["--headless","--audio-driver","Dummy","--path",ProjectSettings.globalize_path("res://"),"--script","res://tests/lan_scene.gd","--","--guest"])
 	elif guest:
-		if world.page=="game" and world.room.updates>2 and world.game.countdown<=0.0:
+		if world.page=="lobby" and world.room.round_id==0 and world.room.preferred!=5:
+			# Keep seat three, but use a directional skill without an ice windup.
+			world.activate("skin5")
+		elif world.page=="game" and world.room.round_id==2:
+			if world.me!=3 or world.game.players[0].skin!=5 or world.game.players[3].skin!=2 or world.game.winner>=0:
+				printerr("FAIL guest did not enter round two in the reselected heroes")
+				quit(6)
+				return false
+			world.activate("home")
+			quit(0)
+		elif world.page=="game" and world.room.updates>2 and world.game.countdown<=0.0:
 			if world.me!=3 or not world.game.players[0].human:
 				quit(2)
-			if world.game.winner<0:
+			if world.game.winner<0 and not cast_started:
+				cast_started=true
+				preview_update=world.room.updates
 				world._keys|=world.Game.SKILL
-			elif world.victory.elapsed>.75:
+			elif not cast_released and world.room.updates>=preview_update+6:
+				if world._preview_skin!=5 or world.game.players[3].skill_cd>0. or not world.telegraph.visible:
+					printerr("FAIL guest preview missing or triggered a cast early")
+					quit(10)
+					return false
+				world._keys|=world.Game.SKILL_UP
+				cast_released=true
+			elif world.victory.elapsed>.95:
 				if not _sees_finish():
 					quit(3)
 					return false
-				world.activate("home")
-				quit(0)
+				if world.game.players[0].skin!=0:
+					printerr("FAIL host's new selection replaced the replay hero")
+					quit(7)
+					return false
+				world.activate("play")
+				if world.page!="over" or not world.waiting_next or world.room.round_id!=1:
+					quit(8)
+					return false
+				world.activate("reselect")
+				world.activate("skin2")
 	else:
-		if world.room.seats.size()==2 and world.page=="lobby":
+		if world.room.seats.size()==2 and world.page=="lobby" and world.room.round_id==0 and world.room.skins[3]==5:
 			world.activate("play")
 		if world.page=="game" and not joined_once and world.game.players[3].skill_cd>0:
 			joined_once=true
@@ -98,12 +129,21 @@ func _process(_dt:float) -> bool:
 			world.game._out(victim)
 		if not portrait and world.victory.elapsed>.6:
 			portrait=_sees_finish()
+		if portrait and not chose_again and world.victory.elapsed>.7:
+			chose_again=true
+			world.activate("reselect")
+			world.activate("skin5")
+		if chose_again and world.page=="lobby" and world.room.skins[3]==2:
+			if world.ui._portrait_skin(0)!=5 or world.ui._portrait_skin(3)!=2 or world.game.players[0].skin!=0:
+				quit(9)
+				return false
+			world.activate("play")
 		if joined_once and world.room.seats.size()==1 and not OS.is_process_running(client_pid):
-			if OS.get_process_exit_code(client_pid)!=0 or not portrait:
+			if OS.get_process_exit_code(client_pid)!=0 or not portrait or world.room.round_id!=2 or world.game.players[0].skin!=5:
 				printerr("FAIL host or guest missed the winner or final knockout")
 				quit(4)
 				return false
-			print("LAN lobby, guest skill, all-target insert, shared low-angle winner and last KO, return to AI: OK")
+			print("LAN lobby, guest skill, shared victory, reselect, rematch, return to AI: OK")
 			quit(0)
 	return false
 

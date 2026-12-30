@@ -165,8 +165,13 @@ func _run() -> void:
 		# Use real casts against one opponent, with a lit bomb on the caster.
 		source.held=Game.BOMB
 		source.bomb_age=1.
-		w.game._special(source)
+		if skin==1:
+			w.game.control(0,Vector3.ZERO,Game.SKILL|Game.SKILL_UP,source.aim)
+			w.game.tick(DT)
+		w.game.control(0,Vector3.ZERO,Game.SKILL,source.aim)
 		for step in 52:
+			if skin==3 and source.ice_held and source.ice_charge>=Game.ICE_CHARGE_MIN:
+				w.game.control(0,Vector3.ZERO,Game.SKILL_UP,source.aim)
 			w.game.tick(DT)
 			if w.finale>0.: break
 		var fuse:=source.bomb_age

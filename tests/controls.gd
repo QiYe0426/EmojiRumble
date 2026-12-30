@@ -162,8 +162,11 @@ func _process(_dt: float) -> bool:
 			verify(world.game.players[world.me].bolt==1.0 and world.game.players[world.me].held<0,"contact arms lightning without E")
 			world.game.players[world.me].recovery = 0.0
 			key(KEY_R)
+		58:
+			verify(world.game.players[world.me].skill_cd==0. and world._preview_skin==2,"R previews before release")
+			key(KEY_R,false)
 		60:
-			verify(world.game.players[world.me].skill_cd>0,"R activates fighter skill")
+			verify(world.game.players[world.me].skill_cd>0,"releasing R activates fighter skill")
 			world.game.players[world.me].score = 5
 			world.game.winner = world.me
 		65:
@@ -174,12 +177,16 @@ func _process(_dt: float) -> bool:
 			for f in world.game.players:
 				if f.id!=world.me:
 					f.dead=99
-			key(KEY_C)
+			verify(world.controls.owner(KEY_C)=="" and world.controls.owner(-MOUSE_BUTTON_MIDDLE)=="" and world.controls.owner(KEY_F)=="","retired default bindings are free")
 		73:
-			verify(world.game.players[world.me].guard>0.6 and world.shields[world.me].visible,"C raises the shield")
+			key(KEY_C)
+			key(KEY_F)
+			button(MOUSE_BUTTON_MIDDLE)
+			verify(world._keys==0 and world.controls.held.is_empty(),"unused buttons cannot trigger an action")
 			key(KEY_C,false)
+			key(KEY_F,false)
+			button(MOUSE_BUTTON_MIDDLE,false)
 		78:
-			verify(not world.shields[world.me].visible,"C release lowers the shield")
 			key(KEY_G)
 		79:
 			verify(world.game.players[world.me].throw_cd>0,"G starts a throw")
@@ -191,11 +198,7 @@ func _process(_dt: float) -> bool:
 			button(MOUSE_BUTTON_RIGHT)
 		95:
 			verify(not world.game.players[world.me].diving and world.game.players[world.me].dash>0,"right click cancels dive")
-			world.game.players[world.me].guard_cd=0.0
-			button(MOUSE_BUTTON_MIDDLE)
 		97:
-			verify(world.shields[world.me].visible,"middle button guards")
-			button(MOUSE_BUTTON_MIDDLE,false)
 			world.game.players[world.me].throw_cd=0.0
 			button(MOUSE_BUTTON_XBUTTON1)
 		99:
@@ -207,15 +210,19 @@ func _process(_dt: float) -> bool:
 		104:
 			click(Vector2(720,460))
 			verify(world.page=="home" and world.popup=="", "back to title")
-			verify(not world.shields[world.me].visible,"no shield on title")
 		108:
 			click(Vector2(781,55))
 		110:
 			click(Vector2(620,519))
 			verify(world.popup=="bindings","local controls in options")
 		112:
-			click(Vector2(961,184))
+			verify(not world.ui.hits.has("bind:guard:0") and not world.ui.hits.has("bind:pick:0"),"retired bindings are absent")
+			for action in world.LocalControls.DEFAULTS:
+				verify(world.ui.hits.has("bind:"+action+":0"),"binding available for "+action)
+			click(world.ui.hits["bind:skill:0"].get_center())
 			verify(world.popup=="capture","accepting a new skill binding")
+			button(MOUSE_BUTTON_WHEEL_UP)
+			verify(world.popup=="capture","skill requires a key that can be held")
 		113:
 			key(KEY_ENTER)
 			verify(world.popup=="capture" and world.page=="home","Enter cannot start a match during capture")
@@ -226,14 +233,14 @@ func _process(_dt: float) -> bool:
 			key(KEY_ESCAPE)
 			verify(world.popup=="bindings" and world.controls.primary("skill")=="R","cancelling a swap changes neither action")
 		115:
-			click(Vector2(961,184))
-			key(KEY_F)
+			click(world.ui.hits["bind:skill:0"].get_center())
+			key(KEY_E)
 			verify(world.popup=="swap_binding","conflict requires confirmation")
 		117:
 			click(Vector2(836,504))
-			verify(world.controls.primary("pick")=="R" and world.controls.primary("skill")=="F","confirmed keyboard swap")
+			verify(world.controls.primary("use")=="R" and world.controls.primary("skill")=="E","confirmed keyboard swap")
 		119:
-			click(Vector2(382,364))
+			click(world.ui.hits["bind:jump:0"].get_center())
 			button(MOUSE_BUTTON_RIGHT)
 			button(MOUSE_BUTTON_RIGHT,false)
 			verify(world.popup=="swap_binding","mouse binding conflict")
@@ -241,7 +248,7 @@ func _process(_dt: float) -> bool:
 			click(Vector2(836,504))
 			verify(world.controls.primary("jump")=="右键" and world.controls.primary("dash")=="空格","mouse and keyboard swap")
 		123:
-			click(Vector2(382,184))
+			click(world.ui.hits["bind:forward:0"].get_center())
 			key(KEY_BACKSPACE)
 			verify(world.popup=="capture","only movement key cannot be erased")
 			button(MOUSE_BUTTON_WHEEL_UP)
@@ -263,9 +270,14 @@ func _process(_dt: float) -> bool:
 			world.game.countdown=0.0
 			verify(world._keys==0,"no input leaked from menus")
 			key(KEY_R)
-			verify(world._keys==world.Game.PICK,"old skill key now picks")
-			key(KEY_F)
+			verify(world._keys==world.Game.USE,"old skill key now throws a bomb")
+			key(KEY_E)
 			verify((world._keys & world.Game.SKILL)!=0,"new skill key fires")
+			key(KEY_L)
+			key(KEY_E,false)
+			verify(world.controls.down("skill") and (world._keys & world.Game.SKILL_UP)==0,"alternate skill key keeps the charge")
+			key(KEY_L,false)
+			verify(not world.controls.down("skill") and (world._keys & world.Game.SKILL_UP)!=0,"last skill release ends the charge")
 			button(MOUSE_BUTTON_RIGHT)
 			verify((world._keys & world.Game.JUMP)!=0 and (world._keys & world.Game.DASH)==0,"new mouse action")
 			key(KEY_T)

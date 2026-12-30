@@ -98,6 +98,8 @@ func _process(_dt:float) -> bool:
 		_stage()
 	var press_at:int=[19,4,57,32,24][shot]
 	var key:Key=KEY_R if shot==4 else KEY_J
+	if shot==0 and t>=press_at and t<=press_at+10:
+		world._face_closest()
 	if t==press_at:
 		_press(key,true)
 	elif t==(57 if shot==1 else press_at+2):
@@ -168,7 +170,7 @@ func _observe(_dt:float) -> void:
 					and world.game.bombs[0].mode==Game.Bomb.KICK and world.game.bombs[0].age>4.7,"kick back")
 				_photo("bat")
 			if t==97:
-				_check(b.hp==38 and a.hp==0,"returned blast")
+				_check(b.hp==Game.BLAST_DAMAGE and a.hp==0,"returned blast")
 				_photo("blast")
 		3:
 			if t==29:
@@ -181,7 +183,7 @@ func _observe(_dt:float) -> void:
 			if t==18:
 				_photo("threshold")
 			if t==56:
-				_check(a.score==1 and b.dead>0 and world.exits[1].visible,"executed")
+				_check(a.score==1 and b.dead>0 and world.finale>0. and world.sweep_cut.actors[1].visible,"execution enters the duel replay")
 				_photo("finish")
 	if frame==PERIOD*SHOTS.size()-1:
 		print("Footwork, bomb, lightning and finisher replay: ",errors," failures")

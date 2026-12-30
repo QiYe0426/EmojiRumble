@@ -192,16 +192,23 @@ func _guest_frame() -> void:
 		initial_updates = world.room.updates
 		phase = "guest combat"
 		# The two actual spawn points are twelve metres apart on the flat court.
-		var aim := host.p-caster.p
-		world.yaw = atan2(aim.x,-aim.z)
-		for pressed: bool in [true,false]:
-			var key := InputEventKey.new()
-			key.physical_keycode = KEY_R
-			key.keycode = KEY_R
-			key.pressed = pressed
-			root.push_input(key,true)
-	elif phase=="guest combat" and world.room.updates>initial_updates and _frozen_hit():
+		world._face_closest()
+		_skill(true)
+	elif phase=="guest combat" and world.room.updates>initial_updates and world.game.players[CASTER].ice_charge>=.6:
+		if not world.avatars[CREATOR]._skill_highlight:
+			_fail("ice preview did not identify the exposed host")
+			return
+		_skill(false)
+		phase="guest release"
+	elif phase=="guest release" and _frozen_hit():
 		_leave()
+
+func _skill(pressed:bool) -> void:
+	var key := InputEventKey.new()
+	key.physical_keycode = KEY_R
+	key.keycode = KEY_R
+	key.pressed = pressed
+	root.push_input(key,true)
 
 
 func _event(kind: int, _at: Vector3, who: int, value: int, _victim: int) -> void:

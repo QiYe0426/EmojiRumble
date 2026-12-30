@@ -5,7 +5,7 @@ extends RefCounted
 const Rules = preload("res://match.gd")
 
 
-static func apply(actor, skin: int, progress: float, hand: int, charging := false) -> void:
+static func apply(actor, skin: int, progress: float, hand: int, charging := false, pitch:=0.) -> void:
 	if progress <= 0.0 or progress >= 1.0 or skin < 0 or skin >= Rules.COUNT:
 		return
 	# The two halves have different durations. The contact pose is always
@@ -15,6 +15,7 @@ static func apply(actor, skin: int, progress: float, hand: int, charging := fals
 	var h := -1.0 if hand < 0 else 1.0
 	if charging:
 		_one_handed(actor,skin,t,h)
+		_aim(actor,skin,t,pitch,hand)
 		return
 	# Plant both feet as the arms open. Keep the broadest silhouette for
 	# several frames, then accelerate through the existing contact frame.
@@ -34,6 +35,22 @@ static func apply(actor, skin: int, progress: float, hand: int, charging := fals
 		3: _frost(actor,t,h)
 		4: _poison(actor,t,h)
 		5: _heart(actor,t,h)
+	_aim(actor,skin,t,pitch)
+
+static func _aim(actor,skin:int,t:float,pitch:float,free_hand:=0) -> void:
+	if skin in [0,4] or absf(pitch)<.00001:
+		return
+	# Rotate the sampled cast around chest height in rig space (+Z forward).
+	# The loaded glove and the feet retain their own animation.
+	var amount:=-pitch*smoothstep(.04,.58,t)*(1.-smoothstep(1.18,1.92,t))
+	var tilt:=Basis(Vector3.RIGHT,amount)
+	for i in 2:
+		if free_hand!=0 and i!=(1 if free_hand>0 else 0):
+			continue
+		var hand:MeshInstance3D=actor._fists[i]
+		hand.position=Vector3.UP+tilt*(hand.position-Vector3.UP)
+		hand.basis=tilt*hand.basis
+	actor._head.basis=Basis(Vector3.RIGHT,amount*.53)*actor._head.basis
 
 
 static func _pulse(t: float, start: float, peak: float, end: float) -> float:

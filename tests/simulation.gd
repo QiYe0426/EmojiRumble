@@ -88,6 +88,15 @@ func _tick(game: Arena, frames: int) -> void:
 		game.tick(DT)
 
 
+func _hide_devil(game: Arena, slot: int, look: Vector3 = Vector3.RIGHT) -> void:
+	var f:=game.players[slot]
+	if f.skin!=1:
+		return
+	game.control(slot,Vector3.ZERO,Arena.SKILL|Arena.SKILL_UP,look)
+	game.tick(DT)
+	_check(f.stealth==Arena.STEALTH_TIME and f.skill_cd==0. and not f.cast_pending,"first R hides the devil")
+
+
 func _give(game: Arena, kind: int) -> Arena.Drop:
 	var drop := Arena.Drop.new()
 	drop.kind = kind
@@ -107,7 +116,7 @@ func _test_field() -> void:
 	for fighter in game.players:
 		var p := fighter.p
 		_check(fighter.grounded and is_equal_approx(p.y, Arena.level(p)) and not Arena.Cover.occupied(p)
-			and not Arena._on_pad(p, 1.3) and Arena.flat(p).length() < Arena.Terrain.RADIUS,
+			and not Arena._on_pad(p, Arena.PAD_RADIUS) and Arena.flat(p).length() < Arena.Terrain.RADIUS,
 			"spawn %d has clear ground at %s" % [fighter.id, p])
 		for other in game.players:
 			if other.id < fighter.id:
@@ -200,7 +209,7 @@ func _test_player_counts() -> void:
 	pickup.p = idle.p
 	game.drops.append(pickup)
 	game.tick(DT)
-	_check(idle.held == -1 and game.nearby_drop(idle)==null and pickup.delay==0,
+	_check(idle.held == -1 and idle.bolt==0 and pickup.delay==0,
 		"disabled fighters cannot collect nearby items")
 	idle.dead = DT*0.5
 	game.clock = DT
@@ -259,10 +268,11 @@ func _test_targeting() -> void:
 		var baseline := _arena(2)
 		baseline.players[0].p = f.p
 		baseline.players[0].grounded = f.grounded
-		game.control(0,Vector3.ZERO,PUNCH,Vector3.RIGHT)
-		_tick(game,1+JAB)
+		for frame in 1+JAB:
+			game.control(0,Vector3.ZERO,PUNCH if frame==0 else 0,(target.p-f.p).normalized())
+			game.tick(DT)
 		_tick(baseline,1+JAB)
-		_check(target.hp==Arena.FIST_DAMAGE[0] and f.strike_offset.is_equal_approx(target.p-f.p) and
+		_check(target.hp==Arena.FIST_DAMAGE[0] and f.strike_offset.normalized().dot(Arena.attack_axis(f))>.99999 and
 			(f.strike_offset.y>1.8 if above else f.strike_offset.y< -1.8) and f.facing==Vector3.RIGHT and
 			is_equal_approx(f.p.y,baseline.players[0].p.y) and is_equal_approx(f.v.y,baseline.players[0].v.y),
 			"diagonal punch follows the opponent without altering the attacker's elevation, upward=%s" % above)
@@ -288,7 +298,7 @@ func _test_assist_and_steering() -> void:
 		var b := game.players[(i+1)%Arena.COUNT]
 		var direction := Vector3.RIGHT.rotated(Vector3.UP,deg_to_rad(Arena.FIST_ANGLE[i]-2.))
 		b.p = direction*(Arena.FIST_RANGE[i]-.08)
-		game.control(i,Vector3.ZERO,PUNCH,Vector3.RIGHT)
+		game.control(i,Vector3.ZERO,PUNCH,direction)
 		game.tick(DT) # Pose zero. The nine-frame clock starts here.
 		var start := a.p
 		var stepping := a.strike_lock==b.id and start==Vector3.ZERO
@@ -355,7 +365,7 @@ func _test_assist_and_steering() -> void:
 	var before := b.facing
 	duel.control(1,Vector3.FORWARD,Arena.JUMP|Arena.DASH|Arena.SKILL|PUNCH,Vector3.FORWARD)
 	_tick(duel,8)
-	_check(forced>.2 and b.stun>0 and b.v.z==0 and b.facing==before and b.fist==0 and b.cast==0 and
+	_check(forced>8*DT and b.stun>0 and b.v.z==0 and b.facing==before and b.fist==0 and b.cast==0 and
 		b.dash==0 and b.jumps==1,"knockback ignores commands during hitstun")
 	_tick(duel,ceili(b.stun/DT)+2)
 	_check(b.stun==0 and b.p.y>0 and b.v.z<0. and b.jumps==1 and b.dash==0 and b.cast==0,
@@ -397,8 +407,8 @@ func _test_footwork() -> void:
 		var aim_at_plant := f.strike_offset
 		_tick(game,JAB-4)
 		_check(rival.hp>0 and rival.p.z>1. and planted.z>0. and f.p.is_equal_approx(planted)
-			and f.strike_lock==1 and f.strike_offset.z>aim_at_plant.z and f.strike_offset.is_equal_approx(rival.p-f.p),
-			"glove keeps following a moving target after the step ends, skin %d"%skin)
+			and f.strike_lock==1 and is_equal_approx(f.strike_offset.z,aim_at_plant.z) and f.strike_offset.normalized()==Vector3.RIGHT,
+			"glove hits inside the contact radius without bending away from the crosshair, skin %d"%skin)
 	var game := _arena(2)
 	var a := game.players[0]
 	var b := game.players[1]
@@ -425,8 +435,8 @@ func _test_footwork() -> void:
 		b.hp=percent
 		game._hit(a,b,Vector3.RIGHT,15,16.)
 		var growth := b.hp/(b.hp+260.)
-		var old := minf(.067+.005*16.+growth*.62,1.24*b.v.y/Arena.GRAVITY)
-		_check(b.stun>old*1.24 and b.stun<1.62*b.v.y/Arena.GRAVITY,"longer lockout, air recovery preserved %d"%percent)
+		var old := minf(.115+.0075*16.+growth*.86,1.58*b.v.y/Arena.GRAVITY)
+		_check(b.stun>0. and b.stun<old*.8 and b.stun<1.2*b.v.y/Arena.GRAVITY,"earlier recovery during launch %d"%percent)
 	var v := Vector3.RIGHT*8.8
 	for step in 9:
 		var previous := v
@@ -469,6 +479,7 @@ func _test_charge_cast() -> void:
 			_tick(game,23)
 			var saved := f.power
 			var hand := f.hand
+			_hide_devil(game,0)
 			game.control(0,Vector3.ZERO,Arena.SKILL,Vector3.RIGHT)
 			_tick(game,4)
 			_check(f.cast_pending and f.charging and f.power>saved and f.hand==hand,"charge grows during cast %d"%skin)
@@ -477,6 +488,8 @@ func _test_charge_cast() -> void:
 				game.control(0,Vector3.ZERO,Arena.UP)
 			var intact := true
 			for j in 46:
+				if skin==3 and j==20:
+					game.control(0,Vector3.ZERO,Arena.SKILL_UP,Vector3.RIGHT)
 				game.tick(DT)
 				if f.cast<=0.:
 					break
@@ -506,8 +519,8 @@ func _test_skill_volumes() -> void:
 	# Test both the warning helper and the actual contact path in clear air.
 	var cases := [
 		[0, Vector3(1.0,3.8,0.0), Vector3(3.5,3.0,0.0)],
-		[2, Vector3(3.3,2.1,0.0), Vector3(2.0,1.65,0.0)],
-		[3, Vector3(12.0,1.45,0.0), Vector3(4.0,0.6,0.6)],
+		[2, Vector3(3.3,2.1,0.0), Vector3(2.0,2.5,0.0)],
+		[3, Vector3(12.0,1.38,0.0), Vector3(4.0,0.80,0.80)],
 		[5, Vector3(3.5,3.0,0.0), Vector3(1.0,1.6,0.0)]
 	]
 	for sample in cases:
@@ -594,9 +607,10 @@ func _test_pads_and_edges() -> void:
 		_check(f.grounded and not f.pad_ready, "standing on a pad cannot retrigger it")
 		_place(f, pad.x + 2.0, pad.y)
 		game.tick(DT)
-		_place(f, pad.x, pad.y)
+		_check(f.grounded and f.pad_ready, "leaving the wider pad rearms it")
+		_place(f, pad.x + 1.5, pad.y)
 		game.tick(DT)
-		_check(f.v.y > 17.0, "leave and return to reactivate a pad")
+		_check(f.v.y > 17.0, "returning to the wider rim activates the pad")
 
 	var edge := Arena.Terrain.RADIUS
 	# Stand on the extra land in every direction, then step off its true edge.
@@ -718,7 +732,7 @@ func _test_cover() -> void:
 	prize.life = 15
 	prize.p = Vector3(f.p.x, bridge.end.y, 0)
 	game.drops.append(prize)
-	game.control(0, Vector3.ZERO, Arena.PICK)
+	game.tick(DT)
 	_check(f.hammer == 0.0 and prize.delay == 0, "a bridge pickup cannot be taken from the underpass")
 	game.control(0, Vector3.ZERO, Arena.JUMP)
 	var high := f.p.y
@@ -872,16 +886,15 @@ func _test_punches() -> void:
 	game.control(0,Vector3.ZERO,Arena.UP,Vector3.LEFT)
 	_tick(game,1+HEAVY)
 	_check(game.players[1].hp==jab+22 and f.facing==Vector3.LEFT,"uses facing at release")
-	for interrupt in [Arena.CANCEL,Arena.GUARD_DOWN]:
-		game=_duel(0,Arena.FIST_RANGE[0]+0.4)
-		f=game.players[0]
-		game.control(0,Vector3.ZERO,Arena.DOWN,Vector3.RIGHT)
-		_tick(game,75)
-		game.control(0,Vector3.ZERO,interrupt)
-		_tick(game,1)
-		game.control(0,Vector3.ZERO,Arena.UP)
-		_tick(game,5)
-		_check(not f.charging and f.power==0 and f.damage==0 and f.fist==0,"cancel does not discharge %d"%interrupt)
+	game=_duel(0,Arena.FIST_RANGE[0]+0.4)
+	f=game.players[0]
+	game.control(0,Vector3.ZERO,Arena.DOWN,Vector3.RIGHT)
+	_tick(game,75)
+	game.control(0,Vector3.ZERO,Arena.CANCEL)
+	_tick(game,1)
+	game.control(0,Vector3.ZERO,Arena.UP)
+	_tick(game,5)
+	_check(not f.charging and f.power==0 and f.damage==0 and f.fist==0,"cancel does not discharge")
 	game=_arena()
 	f=game.players[0]
 	game.control(0,Vector3.ZERO,Arena.DOWN,Vector3.RIGHT)
@@ -948,6 +961,7 @@ func _test_timing() -> void:
 	for skin in Arena.COUNT:
 		var duel := _duel(skin,1.8)
 		var attacker := (skin+1)%Arena.COUNT
+		_hide_devil(duel,skin)
 		duel.control(attacker,Vector3.ZERO,PUNCH,Vector3.LEFT)
 		# Start the jab early enough to land inside even the shortest tell.
 		var lead := maxi(0,1+JAB-roundi(Arena.CAST_DELAY[skin]/DT))
@@ -958,8 +972,11 @@ func _test_timing() -> void:
 		_check(caster.hp == Arena.FIST_DAMAGE[attacker] and caster.cast_pending and
 			caster.stun == 0 and caster.v.is_zero_approx(), "jab damages without breaking skill armor %d" % skin)
 		var cast := caster.cast
-		_tick(duel, 2)
+		_tick(duel, 1)
 		_check(caster.cast == cast and caster.cast_pending, "hit stop pauses skill preparation %d" % skin)
+		if skin==3:
+			_tick(duel,16)
+			duel.control(skin,Vector3.ZERO,Arena.SKILL_UP,Vector3.RIGHT)
 		_tick(duel, 38)
 		_check(caster.damage > 0 and not caster.cast_pending and caster.cast == 0, "armored skill finishes %d" % skin)
 
@@ -972,10 +989,13 @@ func _test_armor() -> void:
 		duel.set_skin(1, 2)
 		var target := duel.players[1]
 		var start := target.p
+		_hide_devil(duel,0)
 		duel.control(0, Vector3.ZERO, Arena.SKILL, Vector3.RIGHT)
 		_tick(duel, 8 if skin == 3 else 3)
 		duel.control(1, Vector3.ZERO, Arena.SKILL, Vector3.LEFT)
 		for frame in 17:
+			if skin==3 and frame==14:
+				duel.control(0,Vector3.ZERO,Arena.SKILL_UP,Vector3.RIGHT)
 			duel.tick(DT)
 			if target.hp > 0:
 				break
@@ -998,6 +1018,7 @@ func _test_armor() -> void:
 	game.set_skin(1, 2)
 	f = game.players[1]
 	_place(f, 2.1, .89)
+	_hide_devil(game,0)
 	game.control(0, Vector3.ZERO, Arena.SKILL, Vector3.RIGHT)
 	game.control(1, Vector3.ZERO, Arena.SKILL, Vector3.LEFT)
 	_tick(game, 15)
@@ -1033,7 +1054,7 @@ func _test_hitstop() -> void:
 	game.tick(DT)
 	game.control(2, Vector3.ZERO, PUNCH, Vector3.BACK)
 	_tick(game, JAB)
-	_check(is_equal_approx(a.hitstop, 3 * DT) and a.hitstop == b.hitstop, "light contact stops both for three frames")
+	_check(is_equal_approx(a.hitstop, 3 * DT) and is_equal_approx(b.hitstop,2*DT), "light contact stops receiver for one less frame")
 	var first := a.p
 	var second := b.p
 	var cloud := Arena.Cloud.new()
@@ -1045,18 +1066,18 @@ func _test_hitstop() -> void:
 	bomb.end = cloud.p
 	game.control(3, Vector3.ZERO, Arena.THROW_BTN, Vector3.RIGHT)
 	game.tick(DT)
-	# Add the blast after the third fighter's jab, which would reflect it.
+	_check(a.p == first and b.p == second and a.hitstop>0 and b.hitstop>0 and
+		a.hp==0 and b.hp==15 and game.players[2].damage==0 and game.players[3].throw_cd<.5,
+		"jab, throw and poison cannot affect either stopped fighter")
+	# The victim resumes a tick earlier. The attacker is still protected.
 	bomb.age = Arena.BOMB_FUSE - DT * 0.5
 	game.bombs.append(bomb)
 	game.tick(DT)
-	_check(a.p == first and b.p == second and a.hitstop > 0 and b.hitstop > 0 and
-		a.hp == 0 and b.hp == 15 and a.poisoned == 0 and b.poisoned == 0 and game.bombs.is_empty() and
-		game.players[2].damage == 0 and game.players[3].throw_cd < 0.5,
-		"third-party jab, throw, poison and bomb cannot affect either stopped fighter")
+	_check(a.p==first and b.p!=second and a.hitstop>0 and a.hp==0 and b.hp==15+Arena.BLAST_DAMAGE and game.bombs.is_empty(),
+		"only the receiver has resumed movement and can take blast damage")
 	cloud.pulse = 0
 	game.tick(DT)
-	_check(a.hitstop == 0 and b.hitstop == 0 and a.hp == 7 and b.hp == 22 and
-		a.p != first and b.p != second, "movement and vulnerability resume on the same frame")
+	_check(a.hitstop==0 and b.hitstop>0 and a.hp==7 and a.p!=first, "attacker resumes movement and becomes vulnerable")
 	game = _arena(3)
 	a = game.players[0]
 	for i in [1, 2]:
@@ -1064,10 +1085,10 @@ func _test_hitstop() -> void:
 	a.hammer = 1.0
 	game.control(0, Vector3.ZERO, PUNCH, Vector3.RIGHT)
 	_tick(game, 1 + HEAVY)
-	_check(is_equal_approx(a.hitstop, 5 * DT) and a.hitstop == game.players[1].hitstop and
-		a.hitstop == game.players[2].hitstop and a.damage == 54, "one heavy swing hits both and stops all for five frames")
+	_check(is_equal_approx(a.hitstop, 5 * DT) and is_equal_approx(game.players[1].hitstop,3*DT) and
+		game.players[1].hitstop == game.players[2].hitstop and a.damage == 54, "both heavy victims have shorter impact stops")
 	_tick(game, 4)
-	_check(a.hitstop > 0 and game.players[2].hitstop > 0, "fifth heavy contact frame is protected")
+	_check(a.hitstop > 0 and game.players[2].hitstop == 0, "heavy victims move before attacker")
 	game.tick(DT)
 	_check(a.hitstop == 0 and game.players[2].hitstop == 0, "heavy stop ends on time")
 	game = _arena(3)
@@ -1076,6 +1097,7 @@ func _test_hitstop() -> void:
 	b = game.players[1]
 	_place(b, 1.8, .72)
 	_place(game.players[2], 3.8, 0.0)
+	_hide_devil(game,0)
 	game.control(0, Vector3.ZERO, Arena.SKILL, Vector3.RIGHT)
 	for frame in 20:
 		game.tick(DT)
@@ -1105,9 +1127,9 @@ func _test_dive() -> void:
 	_check(f.grounded and not f.diving and game.players[1].hp >= 20 and
 		is_equal_approx(f.hitstop, 5 * DT) and f.dive_recovery == Arena.DIVE_RECOVERY, "slam lands into heavy stop and recovery")
 	var landing := f.p
-	game.control(0, Vector3.RIGHT, Arena.JUMP | Arena.DASH | Arena.GUARD_DOWN | PUNCH | Arena.SKILL | Arena.THROW_BTN)
+	game.control(0, Vector3.RIGHT, Arena.JUMP | Arena.DASH | PUNCH | Arena.SKILL | Arena.THROW_BTN)
 	_tick(game, ceili(Arena.DIVE_RECOVERY/DT)-1)
-	_check(f.dive_recovery > 0 and f.p == landing and f.guard == 0 and f.fist == 0 and f.cast == 0 and
+	_check(f.dive_recovery > 0 and f.p == landing and f.fist == 0 and f.cast == 0 and
 		f.dash == 0 and f.throw_cd == 0 and f.grounded, "landing recovery prevents attacks, dodges, jumps and movement")
 	game.tick(DT)
 	_check(f.dive_recovery == 0 and f.recovery == 0 and f.dash == 0 and f.grounded,
@@ -1162,11 +1184,17 @@ func _test_duplicate_skins() -> void:
 			if kind in [Arena.WINDUP, Arena.SPECIAL] and who == 0 and value == skin:
 				phases.append(kind)
 		)
+		_hide_devil(game,0)
 		game.control(0, Vector3.ZERO, Arena.SKILL, Vector3.RIGHT)
 		game.tick(DT)
 		_check(is_equal_approx(f.skill_cd, Arena.SKILL_CD[skin]) and is_equal_approx(f.cast, Arena.CAST_LENGTH[skin]),
 			"skill timing uses skin %d" % skin)
-		_tick(game, roundi(Arena.CAST_DELAY[skin] / DT))
+		if skin==3:
+			_tick(game,roundi(Arena.ICE_CHARGE_MIN/DT)-1)
+			game.control(0,Vector3.ZERO,Arena.SKILL_UP,Vector3.RIGHT)
+			game.tick(DT)
+		else:
+			_tick(game, roundi(Arena.CAST_DELAY[skin] / DT))
 		_check(phases == [Arena.WINDUP, Arena.SPECIAL], "skill cues carry slot and skin %d" % skin)
 		if skin == 1:
 			_check(Arena.devil_running(f) and f.travel > 0, "devil moves outside slot one")
@@ -1214,7 +1242,7 @@ func _test_responsiveness() -> void:
 	var g := game.players[1]
 	game.control(0,Vector3.ZERO,Arena.DOWN,Vector3.RIGHT)
 	_tick(game,1+JAB)
-	_check(f.hitstop>0 and g.hitstop==f.hitstop,"both sides stop on contact")
+	_check(f.hitstop>g.hitstop and g.hitstop>0,"both stop, victim resumes first")
 	game.control(0,Vector3.ZERO,Arena.UP | Arena.JUMP,Vector3.LEFT)
 	_tick(game,3)
 	_check(f.v.y>0 and not f.grounded,"queue a jump through the impact")
@@ -1226,9 +1254,6 @@ func _test_responsiveness() -> void:
 	_check(game.players[1].hp == 0 and game.players[0].punch_pending,"rush prepares for eight frames")
 	game.tick(DT)
 	_check(game.players[1].hp==Arena.FIST_DAMAGE[0]+8 and game.players[0].lunge>0,"punch during dash gains reach and damage")
-	game.control(0,Vector3.ZERO,Arena.GUARD_DOWN,Vector3.LEFT)
-	_tick(game,6)
-	_check(game.players[0].guard>0 and game.players[0].facing==Vector3.LEFT,"guard cancels recovery and takes new heading")
 	game = _duel(0,Arena.REACH[1]+0.70)
 	game.control(0,Vector3.RIGHT,Arena.DASH | PUNCH)
 	_tick(game,1)
@@ -1240,36 +1265,9 @@ func _test_responsiveness() -> void:
 func _test_interactions() -> void:
 	var game:=_arena(2)
 	var g:=game.players[1]
-	g.cooldown=0.67
-	game.control(0,Vector3.ZERO,PUNCH,Vector3.RIGHT)
-	_tick(game,JAB)
-	game.control(1,Vector3.ZERO,Arena.GUARD_DOWN,Vector3.LEFT)
-	_tick(game,1)
-	_check(g.hp == 0 and game.players[0].stun>0.3 and g.cooldown==0,"perfect guard stuns and refunds dash")
-	_tick(game,6)
-	_check(game.players[0].v.x<0,"parry knocks attacker back")
-	game=_arena(2)
-	g=game.players[1]
-	game.control(1,Vector3.ZERO,Arena.GUARD_DOWN,Vector3.LEFT)
-	_tick(game,13)
-	game.control(0,Vector3.ZERO,PUNCH,Vector3.RIGHT)
-	_tick(game,1+JAB)
-	_check(g.hp == 0 and g.guard>0 and game.players[0].stun<=0,"late guard blocks without counter")
-	game.control(1,Vector3.ZERO,Arena.GUARD_UP)
-	game.control(1,Vector3.ZERO,Arena.GUARD_DOWN)
-	_tick(game,1)
-	_check(g.guard<=0 and g.guard_cd>0,"release lowers guard and cooldown prevents instant reuse")
-	game=_arena(2)
-	game.control(1,Vector3.ZERO,Arena.GUARD_DOWN,Vector3.RIGHT)
-	game.control(0,Vector3.ZERO,PUNCH,Vector3.RIGHT)
-	_tick(game,1+JAB)
-	_check(game.players[1].hp > 0,"attacks from behind bypass guard")
-	game=_arena(2)
-	g=game.players[1]
-	game.control(1,Vector3.ZERO,Arena.GUARD_DOWN,Vector3.LEFT)
 	game.control(0,Vector3.ZERO,Arena.THROW_BTN,Vector3.RIGHT)
 	_tick(game,1)
-	_check(g.hp == 14 and g.guard==0 and g.v.x>15 and g.v.y>8,"throw launches through perfect guard")
+	_check(g.hp == 14 and g.v.x>15 and g.v.y>8,"close throw launches opponent")
 	game=_duel(0,Arena.THROW_RANGE+0.15)
 	game.control(0,Vector3.ZERO,Arena.THROW_BTN,Vector3.RIGHT)
 	_tick(game,1)
@@ -1290,8 +1288,8 @@ func _test_interactions() -> void:
 		_tick(game,1)
 		var b:=game.bombs[0]
 		if heading==Vector3.RIGHT:
-			_check(b.owner==0 and is_equal_approx(b.end.x-b.start.x,Arena.BOMB_BAT_DISTANCE[0]),
-				"reflect changes bomb ownership and nudges from the actual contact point")
+			_check(b.owner==0 and b.velocity.y>0 and b.end.x>b.start.x+Arena.BOMB_BAT_DISTANCE[0],
+				"reflect changes bomb ownership and lifts from the actual contact point")
 		else:
 			_check(b.owner==1 and b.end.x<0,"a punch cannot reflect a bomb from behind")
 
@@ -1332,9 +1330,8 @@ func _test_contact_response() -> void:
 	d.kind=Arena.BOMB
 	d.life=2.0
 	game.drops.append(d)
-	game.control(0,Vector3.ZERO,Arena.PICK)
-	_tick(game,5)
-	_check(f.held==Arena.BOMB,"F buffered during hitstop")
+	game.tick(DT)
+	_check(f.held==Arena.BOMB and f.hitstop>0,"touch pickup during hitstop")
 
 
 func _test_aim() -> void:
@@ -1439,15 +1436,18 @@ func _test_skills() -> void:
 		var f := game.players[skin]
 		var target := game.players[(skin + 1) % Arena.COUNT]
 		f.hp = 19
+		_hide_devil(game,skin)
 		game.control(skin, Vector3.ZERO, Arena.SKILL, Vector3.RIGHT)
 		game.tick(DT)
 		_check(f.cast > 0 and is_equal_approx(f.skill_cd, Arena.SKILL_CD[skin]) and f.facing == Vector3.RIGHT,
 			"cast and cooldown skin %d" % skin)
-		var delay := roundi(Arena.CAST_DELAY[skin]/DT)
+		var delay := roundi((Arena.ICE_CHARGE_FULL if skin==3 else Arena.CAST_DELAY[skin])/DT)
 		if delay>0:
 			_tick(game,delay-1)
 			_check(f.cast_pending and target.hp == 0 and game.clouds.is_empty() and f.p.x==0,
 				"no movement or damage before skill release %d" % skin)
+			if skin==3:
+				game.control(skin,Vector3.ZERO,Arena.SKILL_UP,Vector3.RIGHT)
 			game.tick(DT)
 			_check(not f.cast_pending,"release on scheduled frame skin %d"%skin)
 		match skin:
@@ -1460,7 +1460,7 @@ func _test_skills() -> void:
 			2:
 				_check(target.hp == 35 and target.v.x > 17.0, "rocket punch damage and launch")
 			3:
-				_check(is_equal_approx(target.frozen,3.0) and target.hp == 16, "ice cone freezes distant target for three seconds")
+				_check(is_equal_approx(target.frozen,4.0) and target.hp == 16, "ice cone freezes distant target for four seconds")
 			4:
 				_check(game.clouds.size() == 1 and target.hp == 7 and f.hp == 19, "poison spares its caster")
 			5:
@@ -1475,8 +1475,8 @@ func _test_skills() -> void:
 			game.control(target.id, Vector3.LEFT, Arena.DASH | Arena.JUMP | PUNCH)
 			_tick(game, 20)
 			_check(target.p.is_equal_approx(start) and target.dash == 0 and target.fist == 0, "frozen inputs are blocked")
-			_tick(game, 150)
-			_check(target.frozen>0 and target.p.is_equal_approx(start),"ice remains intact near the end of three seconds")
+			_tick(game, 210)
+			_check(target.frozen>0 and target.p.is_equal_approx(start),"ice remains intact near the end of four seconds")
 			_tick(game, 13)
 			game.control(target.id,Vector3.LEFT,0)
 			_tick(game, 4)
@@ -1494,7 +1494,11 @@ func _test_skills() -> void:
 
 	for skin in [1, 2, 3, 5]:
 		var game := _duel(skin, -2.5)
+		_hide_devil(game,skin)
 		game.control(skin, Vector3.ZERO, Arena.SKILL, Vector3.RIGHT)
+		if skin==3:
+			_tick(game,24)
+			game.control(skin,Vector3.ZERO,Arena.SKILL_UP,Vector3.RIGHT)
 		_tick(game,1+roundi(Arena.CAST_LENGTH[skin]/DT))
 		_check(game.players[(skin + 1) % Arena.COUNT].hp == 0, "directional skill ignores rear target %d" % skin)
 	for skin in [1, 3]:
@@ -1503,9 +1507,16 @@ func _test_skills() -> void:
 		var target := game.players[skin + 1]
 		_place(f, -4.5, 5.95)
 		_place(target, -4.5, 10.55)
+		_hide_devil(game,skin,Vector3.BACK)
 		game.control(skin, Vector3.ZERO, Arena.SKILL, Vector3.BACK)
+		if skin==3:
+			_tick(game,24)
+			game.control(skin,Vector3.ZERO,Arena.SKILL_UP,Vector3.BACK)
 		_tick(game,1+roundi(Arena.CAST_LENGTH[skin]/DT))
-		_check(f.p.z < 7.2 and target.hp == 0 and target.frozen <= 0, "crate blocks skill %d" % skin)
+		if skin==1:
+			_check(f.p.z>10.5 and target.hp==23,"rift crosses the crate and hits the far side")
+		else:
+			_check(f.p.z < 7.2 and target.hp == 0 and target.frozen <= 0, "crate blocks skill %d" % skin)
 
 
 func _test_pierce() -> void:
@@ -1530,6 +1541,7 @@ func _test_pierce() -> void:
 		if kind in [Arena.WINDUP,Arena.SPECIAL,Arena.SKILL_RESULT]:
 			phases.append(kind)
 	)
+	_hide_devil(game,1)
 	game.control(1,Vector3.ZERO,Arena.SKILL,Vector3.RIGHT)
 	_tick(game,6)
 	_check(phases==[Arena.WINDUP] and f.p.x==0,"no dash or damage during demon anticipation")
@@ -1557,7 +1569,7 @@ func _test_pierce() -> void:
 	for victim in [0,2]:
 		var end := game.players[victim].p
 		_check(absf(end.z)<0.01 and is_equal_approx(end.x,2.0 if victim==0 else 4.1),"inner contact slides perpendicular to the dash")
-	for side:float in [-1.17,.53]:
+	for side:float in [-1.17,.8]:
 		game = _duel(1,2.6)
 		var target := game.players[2]
 		_place(target,2.6,side)
@@ -1566,23 +1578,25 @@ func _test_pierce() -> void:
 			if kind==Arena.PIERCE:
 				outer.append(value)
 		)
+		_hide_devil(game,1)
 		game.control(1,Vector3.ZERO,Arena.SKILL,Vector3.RIGHT)
 		_tick(game,15)
 		_check(target.pull_left>0 and absf(target.p.z)<absf(side) and absf(target.p.z)>0.01,"outer contact pulls gradually")
 		_tick(game,15)
 		_check(target.hp == 0 and game.players[1].damage==0 and outer==[0],"outer contact cannot deal damage after entering the core")
 		_check(absf(target.p.z)<0.01 and is_equal_approx(target.p.x,2.6),"outer contact finishes on the original perpendicular")
-	for distance:float in [1.02,1.021,2.65,2.651]:
+	for distance:float in [1.5,1.501,3.45,3.451]:
 		game=_duel(1,2.4)
 		var dir:=Vector3(0.6,0,-0.8)
 		var side:=dir.cross(Vector3.UP)
 		var original:=dir*2.35+side*distance*(2.35/Arena.SKILL_RANGES[1])
 		var target:=game.players[2]
 		_place(target,original.x,original.z)
+		_hide_devil(game,1,dir)
 		game.control(1,Vector3.ZERO,Arena.SKILL,dir)
 		_tick(game,40)
-		_check(target.hp==(23 if distance<=1.02 else 0),"diagonal dash damage boundary "+str(distance))
-		var expected:=dir*2.35 if distance<=2.65 else original
+		_check(target.hp==(23 if distance<=1.5 else 0),"diagonal dash damage boundary "+str(distance))
+		var expected:=dir*2.35 if distance<=3.45 else original
 		_check(Arena.flat(target.p).distance_to(expected)<0.01,"perpendicular attraction boundary "+str(distance))
 	# Dash just outside the fort at roof height. Equal-height targets on the
 	# battlement are separated from the lane by either a parapet or its gap.
@@ -1597,12 +1611,14 @@ func _test_pierce() -> void:
 		target.p = Vector3(-12.05, roof, z)
 		var lane := Vector3(caster.p.x, roof, z)
 		_check(Arena.Cover.blocked(lane + Vector3.UP, target.p + Vector3.UP) == blocked, "fort parapet ray")
+		_hide_devil(game,1,Vector3.BACK)
 		game.control(1, Vector3.ZERO, Arena.SKILL, Vector3.BACK)
 		_tick(game, 32)
 		_check(caster.travel > 4.5 and caster.cast_hits == (0 if blocked else 1) and
 			is_equal_approx(target.p.x, -12.05 if blocked else lane.x), "fort parapet stops lateral pull, gate admits it (%s)" % blocked)
 	game = _duel(1,4.1)
 	_place(game.players[2],4.1,1.86)
+	_hide_devil(game,1)
 	game.control(1,Vector3.ZERO,Arena.SKILL,Vector3.RIGHT)
 	_tick(game,roundi(Arena.CAST_DELAY[1]/DT))
 	game.control(2,Vector3.BACK,0)
@@ -1620,7 +1636,9 @@ func _test_ice() -> void:
 			events.append(kind)
 	)
 	game.control(3,Vector3.ZERO,Arena.SKILL,Vector3.RIGHT)
-	_tick(game,roundi(Arena.CAST_LENGTH[3]/DT)+3)
+	_tick(game,45)
+	game.control(3,Vector3.ZERO,Arena.SKILL_UP,Vector3.RIGHT)
+	_tick(game,18)
 	game.control(3,Vector3.RIGHT,0)
 	_tick(game,10)
 	_check(ice.frozen>0 and ice.p.x>2.35 and ice.v.x>0,"walking against an ice block pushes it")
@@ -1645,7 +1663,7 @@ func _valid_drop(d: Arena.Drop) -> bool:
 	# The underpass and deck share XZ but have different walkable floors.
 	var floor_y := Arena.Cover.floor_at(d.p, d.p.y + 0.08)
 	return d.delay <= 0 and d.life > 0 and d.p.is_finite() and is_equal_approx(d.p.y, floor_y) and (
-		Arena.flat(d.p).length() < Arena.Terrain.RADIUS and not Arena.Cover.occupied(d.p) and not Arena._on_pad(d.p, 1.1))
+		Arena.flat(d.p).length() < Arena.Terrain.RADIUS and not Arena.Cover.occupied(d.p) and not Arena._on_pad(d.p, Arena.PAD_RADIUS))
 
 
 func _test_drop_sites() -> void:
@@ -1679,7 +1697,7 @@ func _test_drop_sites() -> void:
 				if other != d and d.p.distance_squared_to(other.p) < 7.6:
 					issue = "pickups overlap at %s and %s" % [d.p, other.p]
 			for f in game.players:
-				if f.p.distance_squared_to(d.p) < 3.0:
+				if f.p.distance_squared_to(d.p) < Arena.PICKUP_RADIUS*Arena.PICKUP_RADIUS:
 					issue = "pickup %s overlaps player at %s" % [d.p, f.p]
 			if d.route >= 0 and is_equal_approx(d.p.y, Arena.Cover.floor_at(d.p, INF)):
 				seen[Vector2(d.p.x, d.p.z)] = true
@@ -1694,8 +1712,7 @@ func _test_items() -> void:
 	var game := _arena()
 	var f := game.players[0]
 	var heart := _give(game, Arena.HEART)
-	game.control(0, Vector3.ZERO, Arena.PICK)
-	_check(heart.delay == 0 and f.held < 0 and game.nearby_drop(f)==null, "zero damage leaves a heart on the ground")
+	_check(heart.delay == 0 and f.held < 0, "zero damage leaves a heart on the ground")
 	f.hp = 20
 	game.tick(DT)
 	_check(f.hp == 0 and f.held < 0 and heart.delay > 0, "heart immediately reduces low damage to zero")
@@ -1705,13 +1722,14 @@ func _test_items() -> void:
 		"item respawns on a reachable surface at a new spot")
 	heart.kind = Arena.BOLT
 	heart.p = f.p + Vector3.UP * 1.5
-	game.control(0, Vector3.ZERO, Arena.PICK)
-	_check(f.bolt == 0 and heart.delay==0, "F cannot reach through a height difference")
-	heart.p = f.p + Vector3.RIGHT * 1.7
+	game.tick(DT)
+	_check(f.bolt == 0 and heart.delay==0, "touch cannot reach through a height difference")
+	heart.p = f.p + Vector3.RIGHT * (Arena.PICKUP_RADIUS+0.1)
 	game.tick(DT)
 	_check(f.bolt == 0 and heart.delay==0, "outside the automatic pickup radius")
-	game.control(0, Vector3.ZERO, Arena.PICK)
-	_check(f.bolt==1.0 and f.held<0 and heart.delay>0, "F activates a nearby bolt immediately")
+	heart.p = f.p + Vector3.RIGHT * 1.7
+	game.tick(DT)
+	_check(f.bolt==1.0 and f.held<0 and heart.delay>0, "touch activates a nearby bolt immediately")
 	game.control(0, Vector3.RIGHT, 0)
 	_tick(game, 16)
 	_check(game.players[0].bolt==1. and is_equal_approx(game.players[0].v.x,Arena.RUN_SPEED[game.players[0].skin]),
@@ -1719,39 +1737,42 @@ func _test_items() -> void:
 	game.control(0, Vector3.ZERO, 0)
 	_tick(game, 460)
 	_check(game.players[0].bolt==1., "lightning persists until a direct hit")
-	for use_key:bool in [false,true]:
+	for distance:float in [0.0,1.7]:
 		game = _arena()
 		f = game.players[0]
 		f.hp = 90
 		_give(game,Arena.BOMB)
 		var duplicate := _give(game,Arena.BOMB)
-		var at := f.p+Vector3.RIGHT*1.7 if use_key else f.p
+		var at := f.p+Vector3.RIGHT*distance
 		for kind in [Arena.HEART,Arena.BOLT,Arena.HAMMER]:
 			var drop := Arena.Drop.new()
 			drop.p = at
 			drop.kind = kind
 			drop.life = 10.0
 			game.drops.append(drop)
-			if use_key:
-				_check(game.nearby_drop(f)==drop,"F skips a closer duplicate bomb")
-				game.control(0,Vector3.ZERO,Arena.PICK)
-			else:
-				game.tick(DT)
+			game.tick(DT)
 			_check(drop.delay>0 and f.held==Arena.BOMB and duplicate.delay==0 and game.bombs.is_empty(),
-				"bonus %d preserves the bomb and leaves a spare on the ground, F=%s" % [kind,use_key])
+				"bonus %d preserves the bomb and leaves a spare on the ground at %.1f m" % [kind,distance])
 		_check(f.hp==45 and f.bolt==1.0 and f.hammer==Arena.HAMMER_TIME,"three effects stack with a bomb")
 		var bolt := _give(game,Arena.BOLT)
 		var hammer := _give(game,Arena.HAMMER)
-		game.control(0,Vector3.ZERO,Arena.PICK)
-		_check(bolt.delay==0 and hammer.delay==0 and game.nearby_drop(f)==null,"spare bolt and fresh hammer stay available")
+		_check(bolt.delay==0 and hammer.delay==0,"spare bolt and fresh hammer stay available")
 		f.hammer = Arena.HAMMER_REFRESH
-		game.control(0,Vector3.ZERO,Arena.PICK)
+		game.tick(DT)
 		_check(f.hammer==Arena.HAMMER_TIME and hammer.delay>0 and bolt.delay==0,"refresh hammer in the last two seconds")
 		f.bolt = 0.0
 		game.tick(DT)
 		_check(f.bolt==1.0 and bolt.delay>0,"spent charge can be replaced")
 		game.control(0,Vector3.ZERO,Arena.USE)
 		_check(f.held<0 and game.bombs.size()==1,"E throws the preserved bomb")
+	game = _arena(2)
+	var contested := Arena.Drop.new()
+	contested.kind = Arena.BOLT
+	contested.p = Vector3.RIGHT*1.6
+	contested.life = 10.0
+	game.drops.append(contested)
+	game.tick(DT)
+	_check(game.players[0].bolt==0 and game.players[1].bolt==1., "the nearest fighter wins overlapping touch zones")
 	game = _arena()
 	f = game.players[0]
 	f.hp = 60
@@ -1811,7 +1832,7 @@ func _test_bombs() -> void:
 	_check(game.bombs[0].mode==Arena.Bomb.LOW and is_equal_approx(game.bombs[0].end.x, 3.0),
 		"minimum throw rolls to three meters")
 	_tick(game, roundi(Arena.BOMB_FUSE / DT))
-	_check(f.hp==38 and f.damage==0 and f.attacker==-1, "a close throw hurts the owner without granting credit")
+	_check(f.hp==Arena.BLAST_DAMAGE and f.damage==0 and f.attacker==-1, "a close throw hurts the owner without granting credit")
 	game = _arena()
 	f = game.players[0]
 	_give(game, Arena.BOMB)
@@ -1831,10 +1852,12 @@ func _test_fuse_boundaries() -> void:
 	drop.life = 10.0
 	drop.p = f.p+Vector3.RIGHT*1.6
 	game.drops.append(drop)
-	game.control(0,Vector3.ZERO,Arena.PICK|Arena.USE,Vector3.RIGHT,5.0)
+	game.control(0,Vector3.ZERO,Arena.USE,Vector3.RIGHT,5.0)
+	game.tick(DT)
+	_check(f.held==Arena.BOMB and f.bomb_age==0.0,"touch starts a fresh fuse with E already buffered")
 	game.tick(DT)
 	_check(f.held<0 and f.bomb_age==0.0 and game.bombs.size()==1 and is_equal_approx(game.bombs[0].age,DT),
-		"same-frame pickup and throw advance the fuse exactly once")
+		"buffered throw after pickup advances the fuse exactly once")
 	for release:bool in [false,true]:
 		game = _arena()
 		f = game.players[0]
@@ -1847,7 +1870,7 @@ func _test_fuse_boundaries() -> void:
 			_check(game.bombs.size()==1 and is_equal_approx(game.bombs[0].thrown_at,299*DT),
 				"release in the final frame carries all 299 elapsed ticks")
 		game.tick(DT)
-		_check(f.hp==38 and f.held<0 and f.bomb_age==0.0 and game.bombs.is_empty(),
+		_check(f.hp==Arena.BLAST_DAMAGE and f.held<0 and f.bomb_age==0.0 and game.bombs.is_empty(),
 			"one explosion at tick 300, released=%s"%release)
 	# Punch contact is resolved before the fuse advances. On its last live
 	# frame a kick transfers credit and still detonates in that very tick.
@@ -1868,9 +1891,9 @@ func _test_fuse_boundaries() -> void:
 		game.control(0,Vector3.ZERO,PUNCH,Vector3.RIGHT)
 		_tick(game,JAB+1)
 		_check(events==([Arena.BOOM] if expires_early else [Arena.REFLECT,Arena.BOOM])
-			and game.bombs.is_empty() and f.hp==38 and game.players[1].hp==38,
+			and game.bombs.is_empty() and f.hp==Arena.BLAST_DAMAGE and game.players[1].hp==Arena.BLAST_DAMAGE,
 			"exactly one blast at the kick boundary, expired before contact=%s"%expires_early)
-		_check((game.players[1] if expires_early else f).damage==38,
+		_check((game.players[1] if expires_early else f).damage==Arena.BLAST_DAMAGE,
 			"last live owner receives credit only for the opponent, early=%s"%expires_early)
 
 

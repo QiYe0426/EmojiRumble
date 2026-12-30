@@ -20,7 +20,7 @@ func check(ok:bool,label:String) -> void:
 func _initialize() -> void:
 	quit(2)
 	game.effect.connect(_event)
-	for attack in ["jab","throw","self blast","parry","rift core","rift edge","bolt cloud","ice","heart","rocket","laugh"]:
+	for attack in ["jab","throw","self blast","rift core","rift edge","bolt cloud","ice","heart","rocket","laugh"]:
 		_release_under_control(attack)
 	_hold_through_ice()
 	_early_charge()
@@ -61,10 +61,6 @@ func _receive(label:String) -> void:
 			game._resolve_punch(enemy)
 		"throw": game._throw_enemy(enemy)
 		"self blast": game._explode(f,f.p+Vector3.UP)
-		"parry":
-			enemy.guard=.5
-			enemy.parry=.1
-			game._guarded(f,enemy)
 		"rift core","rift edge":
 			enemy.p=Vector3(3.8,0.,.3 if label=="rift core" else 1.35)
 			game.set_skin(1,1)
@@ -119,7 +115,7 @@ func _check_release(label:String,saved:float,hand:int) -> void:
 func _hold_through_ice() -> void:
 	_setup()
 	_receive("ice")
-	for frame in 194:
+	for frame in roundi(Game.ICE_TIME/DT)+14:
 		game.control(0,Vector3.ZERO,0,Vector3.LEFT)
 		game.tick(DT)
 	check(f.frozen==0. and f.power==1. and f.holding and swings==0,"thaw never releases a held button")
@@ -167,7 +163,7 @@ func _tap() -> void:
 	check(swings==0 and not f.charge_armed,"fresh press during control remains blocked")
 
 func _cancel() -> void:
-	for button in [Game.GUARD_DOWN,Game.THROW_BTN,Game.DIVE]:
+	for button in [Game.THROW_BTN,Game.DIVE]:
 		_setup()
 		if button==Game.DIVE:
 			f.p.y=1.5

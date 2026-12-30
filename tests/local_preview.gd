@@ -102,7 +102,7 @@ func _process(_dt: float) -> bool:
 			world.activate("bind:skill:0")
 			capture("capture")
 		74:
-			world._propose_binding(KEY_F)
+			world._propose_binding(KEY_E)
 			capture("swap")
 		76:
 			world.activate("home")

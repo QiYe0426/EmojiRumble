@@ -68,7 +68,15 @@ func reaction_age(i:int) -> float:
 
 func _continue_motion(w,hit:Game.Contact) -> bool:
 	var f:Game.Fighter=w.game.players[hit.id]
-	return skin in [0,2,5] and not hit.armored and w.game.winner<0 and f.reaction_skin==skin and f.p.distance_squared_to(hit.at)<.16
+	if skin not in [0,2,5] or hit.armored or w.game.winner>=0 or f.reaction_skin!=skin:
+		return false
+	# A short victim hitstop can end a few ticks before the cut starts.
+	# Resume anywhere on the sampled launch, never on a redirected path.
+	var end:=actors[hit.id].position
+	if (end-f.p).dot(f.v)<=0.:
+		return false
+	var nearest:=Geometry3D.get_closest_point_to_segment(f.p,hit.at,end)
+	return f.p.distance_squared_to(nearest)<.16
 
 func resume(w) -> void:
 	w.impact.finish_sweep(caster)
@@ -85,6 +93,7 @@ func resume(w) -> void:
 			var offset:=pos-hit.at
 			w._launch_handoff[hit.id]={"end":pos,"axis":offset.normalized(),"kind":skin,"time":0.}
 			if w.me==hit.id:
+				offset=pos-w._last_follow
 				w._camera_anchor+=offset
 				w._last_follow+=offset
 				w._pivot_y+=offset.y
@@ -169,7 +178,7 @@ func _start(w,shot:Game.Sweep) -> void:
 	w._update_camera(0.)
 	_previous=w.camera.transform
 	_lens=Vector3(w.camera.fov,w.camera.h_offset,w.camera.v_offset)
-	for node in w.avatars+w.shadows+w.hammers+w.shields+w.held_bombs+w.ices+w.exits+w.hazards+w.projectiles+w._other_clouds.values()+[w.poison,w.impact,w.ink,w.smoke,w.hit_frame,w.guide,w.telegraph,w.focus_ring]:
+	for node in w.avatars+w.shadows+w.hammers+w.held_bombs+w.ices+w.exits+w.hazards+w.projectiles+w._other_clouds.values()+[w.poison,w.impact,w.ink,w.smoke,w.hit_frame,w.guide,w.telegraph,w.focus_ring]:
 		if node.visible:
 			node.hide()
 			_hidden.append(node)
@@ -346,8 +355,9 @@ func _actor_poses(w,dt:float) -> void:
 	# The player already did the wind-up. Begin at the confirmed release.
 	var slow:=age/duration_for(count)
 	var progress:=lerpf(delay,length,.74*slow)
-	actor.animate_pose(dt*.24,record.facing,0.,record.airborne,0.,record.hand,0.,0.,record.power,
-		2.35,false,0.,false,0.,dt*.24,0.,Vector3.ZERO,progress/length)
+	actor.animate_pose(dt*.24,Game.flat(record.facing).normalized(),0.,record.airborne,0.,record.hand,0.,0.,record.power,
+		2.35,false,false,0.,dt*.24,0.,Vector3.ZERO,progress/length,
+		Vector3.ZERO,false,false,0.,0.,false,false,Game.elevation(record.facing))
 	for i in count:
 		var hit:=hits[i]
 		var a:=actors[hit.id]
@@ -374,7 +384,7 @@ func _actor_poses(w,dt:float) -> void:
 			ice.update_ice(a.position,Game.ICE_TIME,false,false,maxf(.0,ice_age-ice._age))
 		var lifted:=a.position.y>Game.Cover.floor_at(a.position,a.position.y+.05)+.11
 		var player:Game.Fighter=w.game.players[hit.id]
-		a.animate_pose(dt*.12,hit.facing,0.,lifted,0.,player.hand,0.,flash,player.power,2.35,false,0.,false,
+		a.animate_pose(dt*.12,hit.facing,0.,lifted,0.,player.hand,0.,flash,player.power,2.35,false,false,
 			0.,dt*.12,0.,hit.dir,-1.,Vector3.ZERO,false,false,0.,0.,false,frozen)
 		if hit.stuck_in_ice:
 			a.react_to_skill(3,hit.ice_dir,1.,0.)
@@ -434,7 +444,7 @@ func _frame(w,dt:float) -> void:
 		var aim:=_previous.origin-back
 		for mark in hits:
 			if mark.id==w.me and _continue_motion(w,mark):
-				aim+=actors[mark.id].position-mark.at
+				aim+=actors[mark.id].position-w._last_follow
 		anchor=anchor.lerp(aim,leave)
 		boom=_orbit(boom,back,leave)+Vector3.UP*sin(PI*leave)*.52
 		lens=lens.lerp(_lens,leave)

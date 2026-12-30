@@ -188,7 +188,7 @@ func launch(id: int, at: Vector3, skin: int, fatal: bool) -> void:
 
 func flight_scale(id: int) -> float:
 	# Only recoil that actually sent the fighter flying should shrink it.
-	# A wall, parry or frozen snapshot cannot make a stationary body vanish.
+	# A wall or frozen snapshot cannot make a stationary body vanish.
 	var w: Wake = _wakes.get(id)
 	if not w or w.big:
 		return 1.

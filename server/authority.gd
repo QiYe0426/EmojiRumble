@@ -240,7 +240,7 @@ func _receive(client: Client, data: PackedByteArray) -> void:
 		arena.room._receive_frame(data)
 		if first:
 			arena.permissions(client)
-	elif client.joined and op == Online.INPUT and data.size() == 32:
+	elif client.joined and op == Online.INPUT and data.size() == Online.INPUT_BYTES:
 		arena.room._receive_frame(data)
 	elif client.joined and op == Online.BEGIN and data.size() == 6:
 		arena.start(client.id, data.decode_u32(2))

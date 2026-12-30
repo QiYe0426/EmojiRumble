@@ -35,8 +35,8 @@ func start(skin:int,miss:=false) -> void:
 	world.game.clock=98
 	world.game.countdown=0
 	world.arm=9.4 if skin==1 else 7.55
-	world.pitch=0.34 if skin==1 else 0.55
-	world.yaw=0.0
+	world.pitch=0.625 if skin==1 else 0.55
+	world.yaw=-0.097 if skin==1 else 0.0
 	var points:=[Vector2(0.32,0.84),Vector2(0,3.3),Vector2(-0.66,-1.37),Vector2(-1.42,0.05),Vector2(4.2,-0.5),Vector2(3.6,-2.8)]
 	for f in world.game.players:
 		f.human=true
@@ -91,7 +91,7 @@ func _process(_dt:float) -> bool:
 			contacts=f.cast_hits
 			capture("slice"+str(contacts))
 	match n:
-		20,133,265:
+		10,20,133,255,265:
 			special()
 		24:
 			check(world.game.players[1].travel==0 and world.game.players[0].hp==0,"devil anticipation")

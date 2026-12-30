@@ -32,6 +32,7 @@ uniform vec3 high_corner[16];
 uniform int box_count;
 uniform vec3 base_pos;
 uniform vec2 heading;
+uniform float elevation;
 uniform float reach;
 uniform float half_angle;
 uniform float height_limit;
@@ -57,10 +58,12 @@ void vertex() {
 	float cap = airborne ? sqrt(max(.0,reach*reach-pow(abs(VERTEX.x)*height_limit,2.))) : reach;
 	float radius = mix(.56, max(.56,cap), UV.y);
 	xy = vec2(sin(bearing), cos(bearing)) * radius;
-	vec2 pt = base_pos.xz + heading * xy.y + vec2(-heading.y, heading.x) * xy.x;
 	altitude = airborne ? VERTEX.x : 0.;
 	part = airborne ? VERTEX.y : 0.;
-	float y = base_pos.y + altitude * height_limit;
+	float s = sin(elevation), c = cos(elevation);
+	float forward = airborne ? xy.y*c-altitude*height_limit*s : xy.y;
+	vec2 pt = base_pos.xz + heading * forward + vec2(-heading.y, heading.x) * xy.x;
+	float y = base_pos.y + altitude*height_limit*c + xy.y*s;
 	if (!airborne) {
 		y = ground(pt);
 		for (int i=0; i<box_count; ++i) {
@@ -73,7 +76,9 @@ void vertex() {
 	}
 	vec3 dst = vec3(pt.x, y, pt.y);
 	vec3 delta = dst - base_pos;
-	bool valid = airborne || (abs(delta.y) <= height_limit && dot(pt,pt) <= island_radius*island_radius && dot(delta,delta) <= reach*reach+.005);
+	float height = delta.y*c-forward*s;
+	float along = forward*c+delta.y*s;
+	bool valid = airborne || (abs(height) <= height_limit && along*sin(half_angle)>=abs(xy.x)*cos(half_angle)-.001 && dot(pt,pt) <= island_radius*island_radius && dot(delta,delta) <= reach*reach+.005);
 	vec3 eye = base_pos + vec3(0., 1., 0.);
 	vec3 inv = (step(vec3(0.),delta)*2.-1.) / max(abs(delta), vec3(.00001));
 	for (int i=0; i<box_count; ++i) {
@@ -282,29 +287,17 @@ func update_guide(game: Rules, user: Rules.Fighter, facing: Vector3, distance: f
 	arc_points.clear()
 	display_reach = 0.0
 	var slamming := user.diving or user.dive_windup > 0. or user.dive_recovery > 0.
-	_fan.visible = show_attacks and not slamming and user.guard <= 0.0
+	_fan.visible = show_attacks and not slamming
 	origin = user.p
 	kind = Rules.attack_type(user)
-	direction = facing if Rules.can_turn(user) else user.facing
+	direction = facing if Rules.can_turn(user) else Rules.attack_axis(user)
 	if slamming:
 		# Telegraph owns the projected ring for both local and remote dives.
-		return
-	if user.guard>0:
-		if user.grounded:
-			_arc(origin,direction,1.46,acos(0.10),0.095,Color("8efaff"),30)
-		else:
-			surface.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
-			surface.surface_set_color(Color("8efaff"))
-			for i in 31:
-				var ray := direction.rotated(Vector3.UP,acos(.10)*(i/15.-1.))
-				surface.surface_add_vertex(origin+ray*1.46+Vector3.UP*1.04)
-				surface.surface_add_vertex(origin+ray*1.46+Vector3.UP*.96)
-			surface.surface_end()
 		return
 	if show_attacks:
 		_attack_guide(game,user)
 	if user.held == Rules.BOMB:
-		var b := Rules.bomb_for(user,facing,distance)
+		var b := Rules.bomb_for(user,Rules.flat(facing).normalized(),distance)
 		for i in range(1,19):
 			arc_points.append(b.point(i / 18.0))
 		origin = b.end
@@ -322,11 +315,12 @@ func _attack_guide(game: Rules, user: Rules.Fighter) -> void:
 	var half_angle:=deg_to_rad(user.strike_angle if locked else Rules.angle_for(user.skin,kind))
 	if grabbing:
 		half_angle=minf(half_angle,acos(Rules.THROW_DOT))
-	var right := direction.cross(Vector3.UP)
+	var heading := Rules.flat(direction).normalized()
+	var right := heading.cross(Vector3.UP)
 	var direct := not grabbing and not Rules.follows_target(user)
 	var focus := Rules.strike_target(user,kind,direction,game.players,user.strike_lock if user.punch_pending else -1) if not direct else null
 	var line:=Rules.straight_offset(user,kind,direction,game.players) if direct else (
-		focus.p-origin if focus else direction*display_reach)
+		direction*(focus.p-origin).dot(direction) if focus else direction*display_reach)
 	var lead:=maxf(.0,user.fist-Rules.RETURN_TIME) if user.punch_pending else .0
 	var bomb:=game.first_bomb(user,line,lead) if not grabbing else null
 	if bomb:
@@ -341,7 +335,7 @@ func _attack_guide(game: Rules, user: Rules.Fighter) -> void:
 		var center := start+line
 		var radius := Rules.contact_radius(kind)
 		for other in game.players:
-			if other==user or Rules.invulnerable(other) or direction.dot(other.p-origin)<=0.:
+			if other==user or other.stealth>0. or Rules.invulnerable(other) or direction.dot(other.p-origin)<=0.:
 				continue
 			var chest := other.p+Vector3.UP
 			if center.distance_squared_to(chest)<=radius*radius and Rules._clear_line(start,chest) and Rules._clear_line(center,chest):
@@ -352,13 +346,13 @@ func _attack_guide(game: Rules, user: Rules.Fighter) -> void:
 	if focus and (not grabbing or focus.p.distance_to(origin)<=Rules.THROW_RANGE):
 		locked_id=focus.id
 		var offset := Rules.flat(focus.p-origin)
-		_offsets[0]=Vector2(right.dot(offset),direction.dot(offset))
+		_offsets[0]=Vector2(right.dot(offset),heading.dot(offset) if user.grounded else direction.dot(focus.p-origin))
 		targets.append(locked_id)
 		if not grabbing:
 			var radius := Rules.contact_radius(kind)
-			var center := focus.p+Vector3.UP
+			var center := origin+Vector3.UP+line
 			for other in game.players:
-				if other==focus or other==user or Rules.invulnerable(other):
+				if other==focus or other==user or other.stealth>0. or Rules.invulnerable(other):
 					continue
 				var chest := other.p+Vector3.UP
 				if center.distance_squared_to(chest)<=radius*radius and Rules._clear_line(origin+Vector3.UP,chest) and Rules._clear_line(center,chest):
@@ -371,7 +365,8 @@ func _attack_guide(game: Rules, user: Rules.Fighter) -> void:
 		_fan.mesh = shape
 	_paint.set_shader_parameter("airborne", not user.grounded)
 	_paint.set_shader_parameter("base_pos", origin)
-	_paint.set_shader_parameter("heading", Vector2(direction.x,direction.z))
+	_paint.set_shader_parameter("heading", Vector2(heading.x,heading.z))
+	_paint.set_shader_parameter("elevation",Rules.elevation(direction))
 	_paint.set_shader_parameter("reach", display_reach)
 	_paint.set_shader_parameter("half_angle", half_angle)
 	_paint.set_shader_parameter("height_limit", Rules.vertical_limit(user,kind))

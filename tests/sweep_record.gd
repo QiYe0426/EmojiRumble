@@ -112,7 +112,9 @@ func _roster_sizes() -> void:
 func _rift() -> void:
 	_setup(1)
 	game.players[2].p=Vector3(1.95,0.,.2)
-	game.players[1].p=Vector3(4.8,0.,-1.35)
+	game.players[1].p=Vector3(4.8,0.,-1.7)
+	game.control(0,Vector3.ZERO,Game.SKILL|Game.SKILL_UP,Vector3.RIGHT)
+	game.tick(DT)
 	game.control(0,Vector3.ZERO,Game.SKILL,Vector3.RIGHT)
 	for i in 40:
 		game.tick(DT)

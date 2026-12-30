@@ -51,7 +51,7 @@ func cast_sample(f: Rules.Fighter, skin: int, progress: float) -> void:
 	f.cast_length=Rules.CAST_LENGTH[skin]
 	f.cast=f.cast_length-Rules.CAST_DELAY[skin]*progress
 	var t := 1.-f.cast/f.cast_length
-	actor.animate_pose(STEP,f.facing,0,false,0,1,0,0,0,2.35,false,0,false,0,STEP,
+	actor.animate_pose(STEP,f.facing,0,false,0,1,0,0,0,2.35,false,false,0,STEP,
 		0,Vector3.ZERO,t,Vector3.ZERO,false,true)
 	danger.update(game,0)
 	check(actor._signals.visible and actor._signals.mesh.get_surface_count()==1,"cast anticipation %d"%skin)
@@ -102,7 +102,7 @@ func _run() -> void:
 		f.grounded=elevation>0.
 		other.p=f.p+Vector3(.0,elevation,-2.51)
 		target.position=other.p
-		aim.update_guide(game,f,f.facing,4.)
+		aim.update_guide(game,f,(other.p-f.p).normalized(),4.)
 		check(aim.locked_id==1 and aim.targets==[1],"elevated target")
 		check(aim.mesh.get_surface_count()==1,"contact outline")
 		var direction := other.p-f.p
@@ -111,7 +111,7 @@ func _run() -> void:
 		f.fist=Rules.RETURN_TIME
 		f.strike_delay=.15
 		actor.stroke.sample(f)
-		actor.animate_pose(STEP,f.facing,0,not f.grounded,1.,1,.0,.0,.0,3.6,false,.0,false,.0,STEP,
+		actor.animate_pose(STEP,f.facing,0,not f.grounded,1.,1,.0,.0,.0,3.6,false,false,.0,STEP,
 			.0,Vector3.ZERO,-1.,cheek)
 		check(actor.fist_position(1).distance_to(f.p+cheek)<.005,"slanted contact at %.1f"%elevation)
 		check(actor.position==f.p,"strike must not lift the root")
@@ -123,7 +123,7 @@ func _run() -> void:
 	target.visible=false
 	camera.position=Vector3(2.1,2.4,-4.4)
 	camera.look_at(Vector3(0,1.35,0))
-	actor.animate_pose(STEP,Vector3.FORWARD,0,false,0,1,0,0,0,2.35,false,.0,false,.0,STEP,
+	actor.animate_pose(STEP,Vector3.FORWARD,0,false,0,1,0,0,0,2.35,false,false,.0,STEP,
 		.0,Vector3.ZERO,-1.,Vector3.ZERO,false,false,.0,Rules.DIVE_RECOVERY*.60)
 	check(actor._signals.visible and actor._signals.mesh.get_surface_count()==1,"star ring during recovery")
 	await snapshot("stars")

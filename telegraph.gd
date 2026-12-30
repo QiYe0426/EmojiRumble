@@ -8,6 +8,8 @@ const VolumeGuide = preload("res://volume_guide.gd")
 var _wire := VolumeGuide.new()
 const FRIEND := Color("#28eaff")
 const DANGER := Color("#ff3b35")
+const ICE_FRIEND := Color("#46c8ff")
+const ICE_DANGER := Color("#ff5453")
 const DIVE := -2
 
 var _surface := ImmediateMesh.new()
@@ -42,6 +44,8 @@ func _ready() -> void:
 static func _cast_progress(f: Rules.Fighter) -> float:
 	if not f.cast_pending or f.cast <= 0.0 or f.cast_length <= 0.0 or f.dead > 0.0:
 		return -1.0
+	if f.skin==3:
+		return clampf(f.ice_charge/Rules.ICE_CHARGE_FULL,0.,1.)
 	var ratio: float = (f.cast_length-f.cast)/Rules.CAST_DELAY[f.skin]
 	return clampf(ratio,0.,1.)
 
@@ -71,7 +75,7 @@ static func _slam_progress(f: Rules.Fighter, eta: float) -> float:
 	return 1.-.34*clampf(eta/.23,0.,1.)
 
 
-func update(game: Rules, me: int, show_attacks:=true) -> void:
+func update(game: Rules, me: int, show_attacks:=true,preview_axis:=Vector3.ZERO) -> void:
 	if _surface.get_surface_count() > 0:
 		_surface.clear_surfaces()
 	_open = false
@@ -80,7 +84,10 @@ func update(game: Rules, me: int, show_attacks:=true) -> void:
 		return
 	var player := game.players[me]
 	var own := _cast_progress(player)
-	if player.diving:
+	if preview_axis!=Vector3.ZERO and player.skin!=3:
+		# The owner can inspect the full volume without starting the cast timer.
+		_draw_zone(player,-1,.78,FRIEND,Vector3.INF,preview_axis)
+	elif player.diving:
 		var landing := _landing(player)
 		var center := Vector3(landing.x,landing.y,landing.z)
 		if Rules.flat(center).length() < Land.RADIUS:
@@ -95,7 +102,7 @@ func update(game: Rules, me: int, show_attacks:=true) -> void:
 	var meter := 0.0
 	var target := Vector3.INF
 	for f in game.players:
-		if f == player or not f.active:
+		if f == player or not f.active or f.stealth>0.:
 			continue
 		var bit := 1 << f.id
 		if f.power >= 0.995:
@@ -140,14 +147,15 @@ func update(game: Rules, me: int, show_attacks:=true) -> void:
 			continue
 		if attack >= 0:
 			if Rules.follows_target(f):
-				var focus := Rules.strike_target(f,attack,f.facing,game.players)
+				var focus := Rules.strike_target(f,attack,Rules.attack_axis(f),game.players)
 				if not focus:
 					continue
-				at=focus.p+Vector3.UP
+				var axis:=Rules.attack_axis(f)
+				at=f.p+Vector3.UP+axis*(focus.p-f.p).dot(axis)
 			else:
-				if (player.p-f.p).dot(f.facing)<=0.:
+				if (player.p-f.p).dot(Rules.attack_axis(f))<=0.:
 					continue
-				at=f.p+Vector3.UP+Rules.straight_offset(f,attack,f.facing,game.players)
+				at=f.p+Vector3.UP+Rules.straight_offset(f,attack,Rules.attack_axis(f),game.players)
 			var chest := player.p+Vector3.UP
 			if at.distance_to(chest)>Rules.contact_radius(attack) or not Rules._clear_line(at,chest) or not Rules._clear_line(f.p+Vector3.UP,chest):
 				continue
@@ -162,16 +170,18 @@ func update(game: Rules, me: int, show_attacks:=true) -> void:
 		_surface.surface_end()
 
 
-func _draw_zone(f: Rules.Fighter, attack: int, meter: float, color: Color, at: Vector3 = Vector3.INF) -> void:
+func _draw_zone(f: Rules.Fighter, attack: int, meter: float, color: Color, at: Vector3 = Vector3.INF, preview_axis:=Vector3.ZERO) -> void:
 	if attack!=DIVE:
 		if _open:
 			_surface.surface_end()
 			_open=false
+		if attack<0 and f.skin==3 and Rules.ice_duration(f.ice_charge)>0.:
+			color=ICE_FRIEND if color==FRIEND else ICE_DANGER
 		_wire.begin(_surface,get_viewport().get_camera_3d(),color)
 		if attack>=0:
 			_wire.contact(f.p+Vector3.UP,at,Rules.contact_radius(attack),true)
 		else:
-			_wire.cast(f,f.facing.normalized(),meter)
+			_wire.cast(f,Rules.skill_axis(f) if preview_axis==Vector3.ZERO else preview_axis,meter)
 		_wire.finish()
 		return
 	_origin = at

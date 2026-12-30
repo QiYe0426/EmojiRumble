@@ -8,6 +8,7 @@ const StrikePose = preload("res://strike_pose.gd")
 const SkillPose = preload("res://skill_pose.gd")
 const SkillReaction = preload("res://skill_reaction.gd")
 const CombatSignals = preload("res://combat_signals.gd")
+const DevilEcho = preload("res://devil_echo.gd")
 var _signals: CombatSignals
 var stroke := StrikePose.new()
 var _dive_age := 0.0
@@ -17,6 +18,7 @@ var paralysis := 0.0
 var _shock_glow := 0.0
 var _armor := 0.0
 var _invulnerable := 0.0
+var _skill_highlight := false
 var _held_pose := false
 var _ice_frame := false
 var _reacted := false
@@ -41,7 +43,12 @@ uniform float flash;
 uniform float armor;
 uniform float shock;
 uniform float invulnerable;
+uniform bool skill_highlight = false;
 uniform float foreground_fade = 0.;
+#ifdef VEIL
+uniform float aim_fade = 0.;
+uniform bool cloaked = false;
+#endif
 uniform float squint;
 uniform vec4 suction;
 uniform float reach_extra;
@@ -95,6 +102,17 @@ void fragment() {
 	dye *= 0.62 + 0.38 * smoothstep(0.18,0.41,facing);
 	ALBEDO = dye * 0.75;
 	EMISSION = dye * 0.50 + vec3(gloss + flash) + vec3(0.04,0.05,0.08)*rim;
+	// Tint the curved edge, leaving facial ink and action cues legible.
+	if (skill_highlight) {
+		float pulse = .91 + .09*sin(TIME*4.8);
+		float edge = 1.-smoothstep(.12,.81,facing);
+		float light = pulse*edge*edge;
+		float paint_mask = smoothstep(.24,.62,max(dye.r,max(dye.g,dye.b)));
+		vec3 blue = mix(vec3(.02,.46,1.),vec3(.54,.95,1.),1.-smoothstep(.04,.48,facing));
+		ALBEDO *= 1.-light;
+		EMISSION = mix(EMISSION,blue,light);
+		EMISSION += pulse*vec3(.005,.12,.38)*(.20*paint_mask+.84*edge);
+	}
 	if (armor > 0.) {
 		// A two-tone enamel rim follows all five spheres and the horns.
 		// The moving glint uses cast time so it also freezes on contact.
@@ -132,8 +150,42 @@ void fragment() {
 		ALBEDO *= 1.-outline;
 		EMISSION = mix(EMISSION+vec3(.115,.21,.255)*invulnerable,cyan,outline);
 	}
+#ifdef VEIL
+	ALPHA = 1.;
+	if (cloaked) {
+		// Fine screen-space stippling thins the body without a solid rim.
+		// Lowering the camera and moving closer both clear more of the view.
+		float grain = fract(52.982*fract(dot(floor(FRAGCOORD.xy),vec2(.06711056,.00583715))));
+		float distance_fade = smoothstep(1.8,5.7,length(VERTEX));
+		float elevation = smoothstep(-.42,.25,INV_VIEW_MATRIX[2].y);
+		float density = (.41+.59*elevation) * (.43+.57*distance_fade);
+		float stipple = 1.-smoothstep(.31,.57,grain);
+		float fringe = 1.-smoothstep(.0,.65,facing);
+		ALBEDO = mix(ALBEDO,vec3(.38,.08,.93),.48);
+		EMISSION = mix(EMISSION,vec3(.66,.30,1.),.35)+fringe*vec3(.43,.30,.58);
+		ALPHA = density*(.055+.22*stipple+.14*fringe);
+	}
+	ALPHA *= 1.-aim_fade;
+#endif
 	ROUGHNESS = 0.52;
 	SPECULAR = 0.10;
+}
+"""
+
+# The back of a slightly enlarged sphere is depth-tested behind the
+# opaque fighter. Only the soft falloff outside its silhouette remains.
+const SKILL_AURA := """
+shader_type spatial;
+render_mode unshaded, cull_front, depth_draw_never, shadows_disabled;
+void vertex() {
+	VERTEX *= 1.36;
+}
+void fragment() {
+	float facing = clamp(abs(dot(normalize(NORMAL),VIEW)),0.,1.);
+	float band = smoothstep(.05,.74,facing);
+	float pulse = .87+.13*sin(TIME*4.8);
+	ALBEDO = mix(vec3(.02,.24,1.),vec3(.09,.68,1.),band*band);
+	ALPHA = pulse*band*band*.92*(1.-smoothstep(.74,.84,facing));
 }
 """
 
@@ -143,6 +195,7 @@ const CHARGE_INK := """
 shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never, fog_disabled;
 uniform vec2 charge;
+uniform float aim_fade = 0.;
 uniform vec4 skull;
 varying vec3 mask;
 void vertex() {
@@ -201,11 +254,32 @@ void fragment() {
 	float energy = max(max(outline,aura),max(edge,max(glint,spark)));
 	float clear = smoothstep(.66,1.09,length(p-mask.xy)/max(mask.z,.01));
 	ALBEDO = OUTPUT_IS_SRGB ? dye : pow(dye,vec3(2.2));
-	ALPHA = energy * smoothstep(.0,.21,u)*smoothstep(.41,.49,r)*clear;
+	ALPHA = energy * smoothstep(.0,.21,u)*smoothstep(.41,.49,r)*clear*(1.-aim_fade);
 }
 """
 
 static var _shader: Shader
+static var _veil_shader: Shader
+static var _skill_aura: ShaderMaterial
+const ECHO_DELAY := .45
+
+# Keep only movement. A delayed silhouette must not announce live attacks,
+# hit states, held items or the direction the opponent is now facing.
+class EchoPose:
+	var at:float
+	var point:Vector3
+	var yaw:float
+
+	func _init(elapsed:float,f:Rules.Fighter) -> void:
+		at=elapsed
+		point=f.p
+		yaw=atan2(f.facing.x,f.facing.z)
+
+var _veiled := false
+var _aim_fade := 0.
+var _echo_path:Array[EchoPose]=[]
+var _echo_clock:=0.
+var _echo:DevilEcho
 static var _charge_shader: Shader
 static var _charge_quad: QuadMesh
 static var _ball: SphereMesh
@@ -419,6 +493,7 @@ func setup(skin: int) -> void:
 	skin = posmod(skin, COLORS.size())
 	if skin == _last_skin:
 		return
+	set_skill_highlight(false)
 	reset_reaction()
 	_last_skin = skin
 	if _shader == null:
@@ -611,6 +686,120 @@ func _stop_glove(hand: int, target: Transform3D, at_contact: bool) -> void:
 	glove.global_position=tip
 
 
+func set_skill_highlight(active:bool) -> void:
+	active=active and _head!=null and not _veiled and _echo_path.is_empty()
+	if active==_skill_highlight:
+		return
+	_skill_highlight=active
+	if active and not _skill_aura:
+		_skill_aura=ShaderMaterial.new()
+		_skill_aura.shader=Shader.new()
+		_skill_aura.shader.code=SKILL_AURA
+	for paint in _paints:
+		paint.set_shader_parameter("skill_highlight",active)
+	# Head and limbs are spheres. Pointed horns use only the surface light.
+	_paints[0].next_pass=_skill_aura if active and not _deformed else null
+	_paints[1].next_pass=_skill_aura if active else null
+
+
+func _update_transparency() -> void:
+	# Retain the normal depth-tested shader for the common opaque case.
+	var active:=_veiled or _aim_fade>0.
+	if active and not _veil_shader:
+		_veil_shader=Shader.new()
+		_veil_shader.code="#define VEIL\n"+PAINT
+	var shader:=_veil_shader if active else _shader
+	for paint in _paints:
+		if paint.shader!=shader:
+			paint.shader=shader
+		if active:
+			paint.set_shader_parameter("cloaked",_veiled)
+			paint.set_shader_parameter("aim_fade",_aim_fade)
+
+func set_stealth(active:bool) -> void:
+	if active:
+		set_skill_highlight(false)
+	if not _echo_path.is_empty():
+		# The first visible guest pose must snap directly to the live fighter.
+		visible=false
+		_echo.hide()
+		_rig.show()
+		_echo_path.clear()
+		_echo_clock=0.
+	if active!=_veiled:
+		_veiled=active
+		_update_transparency()
+
+func show_echo(f:Rules.Fighter,subframe:float=0.) -> void:
+	# The countdown is the common time base for local ticks and network
+	# snapshots. Keep one sample per confirmed tick, even at high render rates.
+	var elapsed:=maxf(0.,Rules.STEALTH_TIME-f.stealth)
+	if not _echo_path.is_empty() and elapsed<_echo_path[-1].at:
+		_echo_path.clear()
+	if _echo_path.is_empty():
+		set_skill_highlight(false)
+		if _veiled:
+			set_stealth(false)
+		if not _echo:
+			_echo=DevilEcho.new()
+			add_child(_echo)
+		_rig.hide()
+		_halo.hide()
+		_signals.hide()
+		_echo.show()
+		_echo_clock=elapsed
+		rotation=Vector3.ZERO
+		scale=Vector3.ONE
+		reset_reaction()
+		set_invulnerability(0.,0.,0.)
+		set_pull(Vector3.ZERO,0.,false)
+		paralysis=0.
+		wall_stun=0.
+		bolt=0.
+	if _echo_path.is_empty() or elapsed>_echo_path[-1].at:
+		_echo_path.append(EchoPose.new(elapsed,f))
+
+	# Hold the entry point until the delay is filled. Between snapshots
+	# interpolate the recorded path, never extrapolate from live velocity.
+	var clock:=maxf(_echo_clock,elapsed+subframe)
+	_echo_clock=clock
+	var target:=clock-ECHO_DELAY
+	while _echo_path.size()>1 and _echo_path[1].at<=target-DevilEcho.TRAIL_LIFE:
+		_echo_path.pop_front()
+	# Sample backwards from the ghost, never from the live body. A stopped
+	# ghost sheds the remainder of its trail in place, even on a corner.
+	var cursor:=_echo_path.size()-1
+	var yaw:=0.
+	for i in _echo.wake.size():
+		var at:=target-i/30.
+		while cursor>0 and _echo_path[cursor].at>at:
+			cursor-=1
+		var past:=_echo_path[cursor]
+		var next:=_echo_path[mini(cursor+1,_echo_path.size()-1)]
+		var u:=clampf((at-past.at)/maxf(.00001,next.at-past.at),0.,1.)
+		var p:=past.point.lerp(next.point,u)
+		if i==0:
+			position=p
+			yaw=lerp_angle(past.yaw,next.yaw,u)
+		var delta:=p-position
+		_echo.wake[i]=Vector4(delta.x,delta.y,delta.z,delta.length())
+	_echo.sample(clock,yaw)
+	visible=true
+
+func set_aim_fade(amount:float) -> void:
+	var fade:=.88*clampf(amount,0.,1.)
+	if is_equal_approx(fade,_aim_fade):
+		return
+	var switching:=(_aim_fade>0.)!=(fade>0.)
+	_aim_fade=fade
+	if switching:
+		_update_transparency()
+	else:
+		for paint in _paints:
+			paint.set_shader_parameter("aim_fade",fade)
+	_halo_paint.set_shader_parameter("aim_fade",fade)
+	_signals.material_override.albedo_color=Color(1.,1.,1.,1.-fade)
+
 func set_foreground_fade(amount:float) -> void:
 	for mat in _paints:
 		mat.set_shader_parameter("foreground_fade",amount)
@@ -714,10 +903,11 @@ func _align_charge(hand:int,fit:bool) -> void:
 
 func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, punch: float,
 		hand: int, dash: float, hurt: float, power: float, reach: float = 2.35, showcase: bool = false,
-		guard: float = 0.0, diving: bool = false, recoil: float = 0.0, render_dt: float = -1.0,
+		diving: bool = false, recoil: float = 0.0, render_dt: float = -1.0,
 		windup: float = 0.0, impact_dir: Vector3 = Vector3.ZERO, cast_progress: float = -1.0,
 		contact_point:Vector3=Vector3.ZERO, preparing:bool=false, cast_pending:bool=false,
-		dive_windup:float=0., dive_recovery:float=0., hitstop:bool=false, frozen:bool=false) -> void:
+		dive_windup:float=0., dive_recovery:float=0., hitstop:bool=false, frozen:bool=false,
+		cast_pitch:=0.) -> void:
 	# Freeze only the local rig. The root can still slide, be carried or fly
 	# with its block. A thaw or a new freeze supersedes any older hitstop.
 	if frozen and _ice_frame:
@@ -739,7 +929,7 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 		_thaw.elapsed+=render_dt if render_dt>=0. else delta
 	if _thaw and (_thaw.elapsed>=SkillReaction.Thaw.DURATION or frozen or hitstop or
 			hurt>_last_hurt+.04 or showcase or _lifting or _pull_phase>=0. or punch>0. or
-			preparing or windup>0. or guard>0. or diving or cast_progress>=0. or dash>0.):
+			preparing or windup>0. or diving or cast_progress>=0. or dash>0.):
 		_thaw=null
 		_flash=-1.
 	if frozen!=_ice_frame:
@@ -781,7 +971,7 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 		_returning = true
 	_last_hand = hand
 	_last_strike = strike
-	var charging := power > 0.0 and not showcase and not diving and guard <= 0.0
+	var charging := power > 0.0 and not showcase and not diving
 	if charging:
 		_stored_power = power
 		_stored_hand = -hand
@@ -844,7 +1034,6 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 	var spring := cos(phase*10.0)
 	var recoil_z := kick*(0.26+0.09*spring)
 	var squeeze := kick*(0.102+0.052*spring)
-	var block := clampf(guard,0.0,1.0) * (1.0-strike)
 	var ready_dive := clampf(1.-dive_windup/Rules.DIVE_WINDUP,0.,1.)
 	if diving:
 		_dive_age = smoothstep(.62,1.,ready_dive)
@@ -853,7 +1042,6 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 	else:
 		_dive_age = move_toward(_dive_age,0.,delta*12.)
 	var dive := smoothstep(0.0,1.0,_dive_age)
-	var brace := maxf(block,dive)
 	_phase += delta * 4.3
 	_stride += delta * (6.7 + 1.25 * speed)
 	_run = lerpf(_run, clampf(speed * 0.15, 0.0, 1.0), 1.0 - exp(-18.0 * delta))
@@ -892,14 +1080,14 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 		for mat in _paints:
 			mat.set_shader_parameter("flash", flash)
 
-	var walk := _run * (1.0 - _lift) * (1.0 - dash) * (1.0 - 0.48 * maxf(brace,strike))
+	var walk := _run * (1.0 - _lift) * (1.0 - dash) * (1.0 - 0.48 * maxf(dive,strike))
 	var swing := sin(_stride) * walk
 	var bob := 0.04 * sin(_phase) * (1.0 - walk) + 0.095 * absf(swing)
-	var press := 0.18 * _squash + 0.13 * pull + 0.14 * block
+	var press := 0.18 * _squash + 0.13 * pull
 	var aim := facing if showcase else Vector3.BACK
 	var travel := _look if showcase else _travel
 	var lean := travel * (_run * 0.105 + 0.16 * dash) + aim * (
-		(0.115 if showcase else 0.32) * strike - 0.22 * pull - 0.065 * block)
+		(0.115 if showcase else 0.32) * strike - 0.22 * pull)
 	var shake := power * sin(_phase * 19.0) * 0.018
 	_head.position = Vector3(shake + 0.033 * swing, 1.056 + bob - press + 0.12*dive, 0.0) + lean
 	var roll := sin(_phase * 0.7) * 0.04 + 0.075 * swing - 0.12 * travel.x * _run
@@ -927,7 +1115,7 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 			yaw + 0.27 * _look.x + hand * (0.145 * punch - 0.105 * power), roll)
 	else:
 		var pitch := 0.53*dive + hit_axis.z * (0.43*crush + 0.29*launch - 0.16*rebound)
-		head_angles = Vector3(pitch,twist*0.68,roll*(1.0-0.74*brace))
+		head_angles = Vector3(pitch,twist*0.68,roll*(1.0-0.74*dive))
 	var stretch := 1.0 - press * 0.83 + 0.047 * _lift + bob * 0.36 + 0.075*dive - 0.49*squeeze
 	stretch = maxf(0.55,stretch + 0.19*dive)
 	var width := 0.69 / sqrt(stretch)
@@ -963,6 +1151,8 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 	if suction > 0.0:
 		if not _deformed:
 			_head.mesh = _pull_mesh
+			if _skill_highlight:
+				_paints[0].next_pass=null
 		tug = _rig.global_basis.transposed() * _tug
 		# Stretch the leading vertices toward a stationary world point while
 		# the far side is still far behind. Let the cheek catch up at the end.
@@ -975,6 +1165,8 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 		_deformed = true
 	elif _deformed:
 		_head.mesh = _ball
+		if _skill_highlight:
+			_paints[0].next_pass=_skill_aura
 		_paints[0].set_shader_parameter("suction",Vector4.ZERO)
 		_deformed = false
 	if _lifting and not showcase:
@@ -1003,8 +1195,8 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 		sock.position += Vector3(travel.x*0.125,0.0,travel.z*0.39) * step
 		sock.position.z += sign_x * _lift * 0.195 - 0.32 * dash
 		if not showcase:
-			sock.position.x += sign_x * (0.085 * block + 0.056 * strike + 0.09*pull)
-			sock.position.z += sign_x * (0.20*hand*strike - 0.18*draw_hand*pull + 0.14*block)
+			sock.position.x += sign_x * (0.056 * strike + 0.09*pull)
+			sock.position.z += sign_x * (0.20*hand*strike - 0.18*draw_hand*pull)
 			sock.position += Vector3(sign_x*(0.22*crush+0.11*flail-0.095*ripple),0.32*launch+0.12*flail,
 				sign_x*0.24*launch) - hit_axis * (0.14*crush+0.37*launch)
 			if dive>0:
@@ -1029,7 +1221,6 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 			# Opposite hand comes forward as the striking shoulder draws back.
 			center += Vector3(sign_x*drawn*0.19,0.17+0.06*drawn,0.29-0.92*drawn)*pull
 			center = center.lerp(Vector3(sign_x*0.88,0.85,-0.28),strike*other)
-			center = center.lerp(Vector3(sign_x*0.63,1.06,0.64),block)
 			if dive>0:
 				var fold := sin(PI*dive)
 				center = center.lerp(Vector3(sign_x*0.37,0.33,0.24),dive)
@@ -1050,7 +1241,7 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 			var cross_body := maxf(0.0, -facing.x * sign_x)
 			fist.position += Vector3(0.0, 0.18 - 0.27 * cross_body, 0.78 * cross_body) * arc
 		var boost := 0.094 if showcase else 0.130 + 0.110 * smoothstep(2.48,4.48,reach)
-		var radius := 0.232 + boost * drive + 0.071 * block + 0.13 * dive
+		var radius := 0.232 + boost * drive + 0.13 * dive
 		if charging and drawn > 0.0:
 			var ready := smoothstep(0.97,1.0,power)
 			var beat := TAU * _charge_time
@@ -1101,7 +1292,7 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 		# frame. Only the free arm casts, including through hit stop.
 		if charging:
 			stroke.apply(self,_last_skin,draw_hand,pull,0.0,false,0.0)
-		SkillPose.apply(self,_last_skin,cast_progress,hand,charging)
+		SkillPose.apply(self,_last_skin,cast_progress,hand,charging,cast_pitch)
 	elif stroke.kicking and (strike>0. or windup>0.):
 		stroke.kick_ball(self,hand,windup,strike,_returning,_rig.basis.transposed()*contact_point)
 	elif pull>0.0 or strike>0.0:

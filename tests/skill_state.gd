@@ -104,11 +104,16 @@ func _ice() -> void:
 	game._break_ice(b)
 	_idle(b,"shattering clears the pose")
 
+func _cast_rift() -> void:
+	game.control(0,Vector3.ZERO,Game.SKILL,Vector3.RIGHT)
+	game.tick(DT)
+	game.control(0,Vector3.ZERO,Game.SKILL,Vector3.RIGHT)
+
 func _rift() -> void:
 	_setup(1)
 	game.players[2].p=Vector3(1.95,0.,.2)
 	game.players[1].p=Vector3(4.8,0.,-1.35)
-	game.control(0,Vector3.ZERO,Game.SKILL,Vector3.RIGHT)
+	_cast_rift()
 	for step in 40:
 		game.tick(DT)
 		if game.sweep: break
@@ -143,7 +148,7 @@ func _frozen_rift(core:bool) -> void:
 	game.set_skin(2,3)
 	game._release_skill(c)
 	c.p=Vector3(1.95,0.,.2)
-	game.control(0,Vector3.ZERO,Game.SKILL,Vector3.RIGHT)
+	_cast_rift()
 	for step in 40:
 		game.tick(DT)
 		if game.sweep: break
@@ -200,6 +205,7 @@ func _redirect() -> void:
 	_setup(0)
 	var a:=game.players[0]
 	var b:=game.players[1]
+	b.hp=100 # Make the first launch longer than the fixed 0.25 s pull.
 	game._release_skill(a)
 	var old:=b.reaction_left
 	b.hitstop=0.

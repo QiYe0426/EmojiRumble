@@ -64,6 +64,19 @@ func _run() -> void:
 	root.add_child(fx)
 	root.add_child(frame)
 	fx.local_id = 0
+	# From the far shore the caster is outside normal particle range.
+	# The end of the beam still arrives here on its first rendered frame.
+	var start:=Vector3(-22.,8.,0.)
+	camera.position=Vector3(22.,10.,6.)
+	camera.look_at(start+Vector3.RIGHT*43.)
+	fx.burst(Rules.SPECIAL,start,3,3,Vector3.RIGHT)
+	check(_advance(1)>0,"a distant beam is visible near the defender on release")
+	if DisplayServer.get_name()!="headless" and fx._used>0:
+		var stamp:=fx._batch.get_instance_transform(0)
+		check((stamp.origin+stamp.basis.x).is_equal_approx(start+Vector3.RIGHT*Rules.ICE_BEAM_RANGE),"full-length flash on first frame")
+	fx.clear_all()
+	camera.position=Vector3(0,3,7)
+	camera.look_at(Vector3.UP)
 	var density: Array[int] = []
 	for level in range(1,4):
 		fx.burst(Rules.HIT,Vector3.UP,0,18,Vector3.FORWARD,1,level)
@@ -72,9 +85,9 @@ func _run() -> void:
 		check(fx._cues.is_empty() and fx._used==0,"contact cleared")
 	check(density[2]>density[1] and density[1]>density[0],"knockout, power and light use distinct layers")
 	for effect in [Rules.TOXIN,Rules.ICE_FORM,Rules.ICE_GRAB,Rules.ICE_THROW,Rules.ICE_BREAK,
-			Rules.SLAM,Rules.BOOM,Rules.PARRY,Rules.REFLECT]:
+			Rules.SLAM,Rules.BOOM,Rules.REFLECT,Rules.FROST_FAN]:
 		fx.burst(effect,Vector3.UP,0,0,Vector3.FORWARD,1)
-		check(_advance(23)>2,"element or defensive effect missing: %d"%effect)
+		check(_advance(23)>2,"combat effect missing: %d"%effect)
 		fx.clear_all()
 	for i in Rules.COUNT:
 		fx.burst(Rules.SPECIAL,Vector3.UP+Vector3.RIGHT*(i-2)*.52,i,i,Vector3.FORWARD)

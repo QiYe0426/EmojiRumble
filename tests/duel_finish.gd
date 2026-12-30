@@ -44,7 +44,7 @@ func _process(_dt:float) -> bool:
 		world.yaw=PI*.5
 		world.pitch=.10
 		world._reset_orbit=true
-	if frame==26: world._keys|=Game.SKILL
+	if frame==26: world._keys|=Game.SKILL|Game.SKILL_UP
 	return false
 
 func _take(label:String) -> void:

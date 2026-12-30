@@ -8,13 +8,11 @@ var held := {}
 var swing := 0
 var next_dash := 0
 var next_jump := 0
-var next_guard := 0
-var guarding_until := 0
 var next_throw := 0
 var events := {}
 
 func _on_effect(kind:int, _where:Vector3, who:int, _value:int, _victim:int) -> void:
-	if who==world.me and kind>=Rules.GUARD_START:
+	if who==world.me and kind>=Rules.THROW:
 		events.get_or_add(world.CUES[kind],[]).append(frame)
 
 func _slide(x:float,down:bool) -> void:
@@ -125,7 +123,7 @@ func _pilot() -> void:
 	if frame<262:
 		delta = Vector3(0.38,0,-2)
 	if f.dead>0 or f.frozen>0:
-		for code in [KEY_J,KEY_W,KEY_A,KEY_D,KEY_E,KEY_R,KEY_SPACE,KEY_K,KEY_G,KEY_C,KEY_CTRL]:
+		for code in [KEY_J,KEY_W,KEY_A,KEY_D,KEY_E,KEY_R,KEY_SPACE,KEY_K,KEY_G,KEY_CTRL]:
 			press(code,false)
 		return
 	var want := atan2(delta.x,-delta.z)
@@ -141,27 +139,22 @@ func _pilot() -> void:
 	press(KEY_W,absf(difference)<1.1 and delta.length()>1.58)
 	press(KEY_A,difference < -0.65 and difference > -1.7)
 	press(KEY_D,difference > 0.65 and difference < 1.7)
-	if aligned and next_guard<frame and f.guard_cd<=0 and strike_dist<2.65 and f.grounded:
-		guarding_until=frame+22
-		next_guard=frame+243
-	var guarding:=frame<guarding_until
-	var grabbing:=not guarding and next_throw<frame and aligned and strike_dist<2.1 and f.throw_cd<=0 and f.grounded
+	var grabbing:=next_throw<frame and aligned and strike_dist<2.1 and f.throw_cd<=0 and f.grounded
 	if grabbing:
 		next_throw=frame+202
-	press(KEY_C,guarding)
 	press(KEY_G,grabbing)
 	press(KEY_CTRL,not f.grounded and f.p.y-Rules.level(f.p)>1.9 and strike_dist<3.3 and not f.diving)
 	var punch_distance := Rules.reach_for(f.id,Rules.attack_type(f))-0.1+(0.58 if f.dash>0 else 0.0)
-	if not guarding and not grabbing and aligned and strike_dist<punch_distance and swing<frame and f.recovery<=0.035:
+	if not grabbing and aligned and strike_dist<punch_distance and swing<frame and f.recovery<=0.035:
 		swing = frame + (26 if frame%4 == 0 else 3)
-	press(KEY_J,not guarding and not grabbing and frame<swing)
+	press(KEY_J,not grabbing and frame<swing)
 	press(KEY_E,f.held>=0 and (f.held!=0 or (aligned and frame>226)))
-	press(KEY_R,not guarding and not grabbing and aligned and f.skill_cd<=0.02 and strike_dist<4.65 and f.recovery<0.03 and not f.charging and frame>425)
-	var dash := not guarding and next_dash<frame and aligned and delta.length()>3.4 and frame>268
+	press(KEY_R,not grabbing and aligned and f.skill_cd<=0.02 and strike_dist<4.65 and f.recovery<0.03 and not f.charging and frame>425)
+	var dash := next_dash<frame and aligned and delta.length()>3.4 and frame>268
 	press(KEY_K,dash)
 	if dash:
 		next_dash=frame+110
-	var jump := not guarding and f.grounded and next_jump<frame and frame>460
+	var jump := f.grounded and next_jump<frame and frame>460
 	press(KEY_SPACE,jump)
 	if jump:
 		next_jump = frame+149

@@ -3,6 +3,7 @@ extends RefCounted
 ## effects are sampled by elapsed time, independent of the display frame rate.
 
 const Rules = preload("res://match.gd")
+const Guide = preload("res://volume_guide.gd")
 const NIGHT := Color("#551091")
 const VIOLET := Color("#d798ff")
 const DURATION := [.54,.55,.425,.46,.52,.515]
@@ -87,10 +88,99 @@ static func _floor_point(p: Vector3, caster: Vector3) -> Vector3:
 	return p
 
 
-static func windup(fx, skin: int, p: Vector3, dir: Vector3, t: float) -> void:
+# The crystal at the caster's hands owns the centre. Particles converge on
+# its perimeter in the plane normal to the actual (slow-turning) shot.
+const MUZZLE:=1.1
+const PULSE_SECONDS:=.34
+const SHARD_SHADE:=[BLUE,FROST,ICE]
+const SHARD_LIGHT:=[ICE,Color.WHITE,FROST]
+
+static func _chip(fx,at:Vector3,long_axis:Vector3,size:float,alpha:float) -> void:
+	# Turn the narrow facet toward the eye, including when viewed side-on.
+	var across:Vector3=fx._eye.cross(long_axis)
+	if across.length_squared()<.02:
+		across=fx._right
+		long_axis=fx._up
+	fx._stamp(SHARD,at,across.normalized()*size*.95,long_axis*size,Color.WHITE,alpha)
+
+
+static func _gather(fx,origin:Vector3,dir:Vector3,side:Vector3,up:Vector3,level:float,full_age:float) -> void:
+	var strength:=smoothstep(.015,.21,level)
+	if strength<=0.: return
+	var reach:=Rules.Cover.clearance(origin,dir,MUZZLE,.04)
+	if reach<.2: return
+	var hub:=origin+dir*reach
+	var clock:=level*Rules.ICE_CHARGE_FULL+maxf(full_age,0.)
+	var heat:=smoothstep(.08,.99,level)
+	var radius:=.65+.24*heat+.036*sin(clock*6.7)
+	var twist:=clock*.54+level*level*1.32
+	# Uneven travel times keep individual glints moving during an indefinite hold.
+	for i in 16:
+		var progress:=fposmod(clock*(.76+.14*(i%4))+i*.61803,1.)
+		var alpha:=strength*smoothstep(0.,.21,progress)*(1.-smoothstep(.79,1.,progress))
+		if alpha<.03: continue
+		var phi:=i*2.39996+twist+.38*progress
+		var ray:=side*cos(phi)+up*sin(phi)
+		var across:=dir.cross(ray)
+		var span:=(1.-progress*progress)*(.79+.13*(i%5))
+		var at:=hub+ray*(radius+span)-dir*(.35*span)
+		alpha*=smoothstep(.5,1.65,fx._camera_position.distance_to(at))
+		if alpha<.03 or Rules.Cover.blocked(hub,at): continue
+		var half:=(.075+.023*(i%4))*(.72+heat*.63)
+		var axis:=(ray-across*(.37-.23*progress)).normalized()
+		_chip(fx,at,axis,half,alpha)
+		if i%3==0:
+			fx._stamp(fx.TWINKLE,at,fx._right*half*.85,fx._up*half*1.21,FROST,alpha*.94)
+		else:
+			fx._stamp(fx.LINE,at+axis*half*1.35,-axis*half*1.5,across*.021,ICE,alpha*.78)
+	if full_age<0.: return
+	# Only the small inner accents loop. The fracture ring fires just once.
+	for i in 6:
+		var a:=i*TAU/6.+twist
+		var ray:=side*cos(a)+up*sin(a)
+		var at:=hub+ray*(radius+.12)+dir*.035
+		var flash:=.5+.5*cos(6.6*clock+i*2.2)
+		fx._stamp(fx.TWINKLE,at,fx._right*(.10+flash*.1),fx._up*(.13+flash*.16),FROST,.49+flash*.48)
+	if full_age<PULSE_SECONDS:
+		_fracture(fx,hub,dir,side,up,full_age/PULSE_SECONDS,.76)
+
+
+# A radial pressure front, with ballistic chips that fly independently of
+# the ring. All movement is relative to the shot, never a vertical draft.
+static func _fracture(fx,hub:Vector3,dir:Vector3,side:Vector3,up:Vector3,t:float,power:float) -> void:
+	var travel:=1.-(1.-t)*(1.-t)
+	var fade:=1.-smoothstep(.21,1.,t)
+	var radius:=1.+travel*1.65*power
+	var offset:Vector3=fx._camera_position-hub
+	var axial:=offset.dot(dir)
+	var gap:=(offset-dir*axial).length()-radius
+	fade*=smoothstep(.14,.92,axial*axial+gap*gap)
+	var split:=.94+.08*cos(PI*t)
+	fx._stamp(fx.PRESSURE,hub,side*radius,up*radius,FROST,fade*.85,travel*.48,.057-.039*travel)
+	fx._stamp(fx.ARC,hub,side*radius*split,up*radius*split,ICE,fade*.78,.018-.012*travel)
+	for i in 14:
+		var phi:=i*2.39996
+		var ray:=side*cos(phi)+up*sin(phi)
+		var tangent:=dir.cross(ray)
+		var distance:=(.98+.21*(i%5))*power*travel
+		var delta:=ray*(.82+distance)+dir*(distance*.17)-Vector3.UP*(.27*t*t)
+		var at:=hub+delta
+		var opacity:=fade*smoothstep(.5,1.65,fx._camera_position.distance_to(at))
+		if opacity<.03 or Rules.Cover.blocked(hub,at): continue
+		var tip:=(ray+tangent*(.23+sin(i*2.3)*travel)).normalized()
+		var size:=(.115+.043*(i%4))*power*(1.-t*.57)
+		_chip(fx,at,tip,size,opacity)
+		if i%2==0:
+			fx._stamp(fx.MIST,hub+delta*.87,ray*.39,tangent*.54,ICE,opacity*.49,i+travel)
+		else:
+			fx._stamp(fx.LINE,at-ray*size,ray*size*1.54,tangent*size*.12,FROST,opacity*.92)
+
+
+static func windup(fx, skin: int, p: Vector3, dir: Vector3, t: float, full_age:=-1.) -> void:
 	var right: Vector3 = fx._right
 	var up: Vector3 = fx._up
-	var side := dir.cross(Vector3.UP)
+	var side := dir.cross(Vector3.UP).normalized()
+	var normal := side.cross(dir)
 	var k := 1.-t
 	var compress := smoothstep(.0,1.,t)
 	var alpha := .40+.60*smoothstep(.0,.24,t)
@@ -132,34 +222,16 @@ static func windup(fx, skin: int, p: Vector3, dir: Vector3, t: float) -> void:
 				var q := clampf(t*1.35-j*.33,0.,1.)
 				var center := p+dir*(1.65-.99*q)
 				var r := 1.31-.77*q
-				fx._stamp(fx.ARC,center,side*r,Vector3.UP*r,FIRE if j==0 else HONEY,alpha,.049+.055*q)
+				fx._stamp(fx.ARC,center,side*r,normal*r,FIRE if j==0 else HONEY,alpha,.049+.055*q)
 			for i in 6:
 				var a := i*TAU/6.+t*.61
-				var radial := side*cos(a)+Vector3.UP*sin(a)
+				var radial := side*cos(a)+normal*sin(a)
 				var pos := p+dir*(.90+.3*k)+radial*(1.32-.61*compress)
 				fx._stamp(fx.MIST,pos,radial*.47,dir*.5,FIRE,alpha*.68,i+t*4.)
 				fx._stamp(fx.FLARE,pos+dir*.47,-dir*.57,radial*.17,FIRE,alpha,12.*t+i)
 				fx._stamp(fx.WEDGE,pos,-dir*(.27+.18*t),radial*.088,HONEY,alpha)
 		3:
-			# Six facets align with a shrinking crystal aperture.
-			var focus := p+dir*(.67+.62*compress)+Vector3.UP*(.74*sin(PI*t))
-			var radius := 1.32-.57*compress
-			var twist := 1.85*k*k
-			var x := side*cos(twist)+Vector3.UP*sin(twist)
-			var y := Vector3.UP*cos(twist)-side*sin(twist)
-			fx._stamp(fx.HEX,focus,x*radius*1.42,y*radius*1.42,BLUE,alpha*.74,.051)
-			fx._stamp(fx.HEX,focus,x*radius,y*radius,ICE,alpha,.027+.035*compress)
-			for i in 6:
-				var a := (i+.5)*TAU/6.
-				var ray := x*cos(a)+y*sin(a)
-				var across := y*cos(a)-x*sin(a)
-				fx._stamp(fx.WEDGE,focus+ray*(radius+.39),-ray*.39,across*.083,FROST,alpha)
-				fx._stamp(fx.TWINKLE,focus+ray*radius*1.29,right*.14,up*.19,ICE,alpha)
-				fx._stamp(SHARD,focus+ray*radius,across*.115,ray*.245,Color.WHITE,alpha)
-				var bead := focus+ray*radius*(1.-compress)+dir*(.52*k)
-				fx._stamp(fx.TWINKLE,bead,right*.11,up*.15,LIGHT,alpha*.89)
-			var core := .12+.32*compress
-			fx._stamp(FLAKE,focus,x*core,y*core,Color.WHITE,alpha)
+			_gather(fx,p,dir,side,normal,t,full_age)
 		4:
 			# Uneven bubbles climb and swell before the spill.
 			fx._stamp(fx.ECHO,p-Vector3.UP*.81,side*1.43,dir*1.43,PLUM,.91*alpha,4.*t)
@@ -271,7 +343,8 @@ static func _streams(fx, center: Vector3, side: Vector3, along: Vector3, age: fl
 
 
 static func trail(fx, c) -> void:
-	var side := Vector3(c.dir.z,0.,-c.dir.x)
+	var side := Vector3(c.dir.z,0.,-c.dir.x).normalized()
+	var normal:Vector3=c.dir.cross(side)
 	# Two moving fangs ride the leading edge. Stop as soon as the actual
 	# sampled tip stops so this cannot turn into a phantom strike.
 	var front_age: float = c.age-c.stamps[-1]
@@ -283,11 +356,11 @@ static func trail(fx, c) -> void:
 		for core: bool in [false,true]:
 			var radius := Rules.cone_radius(1,distance,core)
 			if radius>.25:
-				fx._stamp(fx.ARC,center,side*radius,Vector3.UP*radius,LILAC if core else PURPLE,
+				fx._stamp(fx.ARC,center,side*radius,normal*radius,LILAC if core else PURPLE,
 					snap*.64,.029 if core else .016)
 		for hand: int in [-1,1]:
 			var fang: Vector3 = c.path[-1]+side*(hand*(.76+.38*rise))
-			var lift: Vector3 = Vector3.UP*.57+c.dir*(.26+.23*rise)
+			var lift: Vector3 = normal*.57+c.dir*(.26+.23*rise)
 			fx._stamp(fx.SCYTHE,fang,lift*1.43,side*hand*.53,NIGHT,snap*.93,.54)
 			fx._stamp(fx.SCYTHE,fang,lift*1.17,side*hand*.39,PURPLE,snap,.41)
 			fx._stamp(fx.WEDGE,fang+lift*.88,lift*.41,side*hand*.093,VIOLET,snap)
@@ -309,7 +382,7 @@ static func trail(fx, c) -> void:
 		var tail := 1.-smoothstep(.035,.235,c.age-c.stamps[i-1])
 		var half := (b-a)*.5
 		var mid := a+half
-		var low := mid-Vector3.UP*.76
+		var low := mid-normal*.76
 		fx._stamp(fx.RIFT,low,half,side*Rules.DEVIL_WIDTH,Color.WHITE,k,back,front,tail/maxf(.001,k))
 		# Fixed distances from the launch point keep every curve anchored.
 		# Interpolating the birth time also handles skipped render frames.
@@ -323,11 +396,11 @@ static func trail(fx, c) -> void:
 			mark = .58+index*1.32
 
 
-static func draw(fx, skin: int, p: Vector3, dir: Vector3, extent: float, t: float) -> void:
+static func draw(fx, skin: int, p: Vector3, dir: Vector3, extent: float, t: float, ice_level:=1.) -> void:
 	match skin:
 		0: _laugh(fx,p,extent,t)
 		2: _rocket(fx,p,dir,extent,t)
-		3: _freeze(fx,p,dir,extent,t)
+		3: _freeze(fx,p,dir,extent,t,ice_level)
 		4: _spill(fx,p,t)
 		5: _heart(fx,p,dir,extent,t)
 
@@ -385,50 +458,52 @@ static func _laugh(fx, p: Vector3, extent: float, t: float) -> void:
 
 
 static func _rocket(fx, p: Vector3, dir: Vector3, extent: float, t: float) -> void:
-	var side := dir.cross(Vector3.UP)
+	var side := dir.cross(Vector3.UP).normalized()
+	var normal:=side.cross(dir)
 	var travel := 1.-pow(1.-minf(1.,t*3.1),2.)
 	var reach := lerpf(.82,extent-.25,travel)
-	var tip := p+dir*reach+Vector3.UP*(.11+.38*sin(t*PI))
+	var tip := p+dir*reach
 	var fire := 1.-smoothstep(.19,.64,t)
 	var fade := 1.-smoothstep(.29,.83,t)
 	# A short-lived orange cone pushes the ring to full reach, followed by
 	# a slower, separated fan of hot fragments on the way out.
 	for j in 3:
 		var wave := clampf(t*1.57-.14*j,0.,1.)
-		var point := p+dir*reach*(.23+.245*j)+Vector3.UP*.19
+		var point := p+dir*reach*(.23+.245*j)
 		var aperture := .57+.94*wave+.098*j
 		var turn := .19*j+.57*wave
-		var x := side*cos(turn)+Vector3.UP*sin(turn)
-		var y := Vector3.UP*cos(turn)-side*sin(turn)
+		var x := side*cos(turn)+normal*sin(turn)
+		var y := normal*cos(turn)-side*sin(turn)
 		var stroke := 1.-smoothstep(.19,.84,wave)
 		fx._stamp(fx.ARC,point,x*aperture,y*aperture,MAGMA,stroke*.83,.086)
 		fx._stamp(fx.ARC,point,x*aperture*.95,y*aperture*.95,HONEY,stroke,.046)
-		fx._stamp(fx.MIST,point,side*aperture,Vector3.UP*aperture,FIRE,stroke*.54,wave*4.)
+		fx._stamp(fx.MIST,point,side*aperture,normal*aperture,FIRE,stroke*.54,wave*4.)
 	for i in 7:
 		var a := TAU*i/7.+t*1.22
-		var radial := side*cos(a)+Vector3.UP*sin(a)
+		var radial := side*cos(a)+normal*sin(a)
 		var half := dir*reach*(.41-.055*(i%2))
 		var at := tip-half+radial*(.53+.16*sin(PI*t))
 		fx._stamp(fx.FLARE,at,half,radial*.41,FIRE,fire,17.*t+i)
 		var slip := tip-dir*(reach*.45)+radial*(.96+.12*sin(PI*t+i))
 		fx._stamp(fx.LINE,slip,half*.88,radial*.067,HONEY if i%2 else LIGHT,fire*.94)
-	var spread := deg_to_rad(36.)
+	var spread := deg_to_rad(Rules.SKILL_ANGLES[2])
 	var edge := 1.-smoothstep(.38,1.,t)
-	fx._radius(p-Vector3.UP,reach,AMBER,edge,dir,spread)
+	if absf(dir.y)<.2:
+		fx._radius(p-Vector3.UP,reach,AMBER,edge,dir,spread)
 	for hand: int in [-1,1]:
-		var ray := dir.rotated(Vector3.UP,spread*hand)
-		var foot := _floor_point(p+ray*reach*.69,p)
-		fx._stamp(fx.FLARE,foot+Vector3.UP*.16,ray*reach*.31,Vector3.UP*.41,FIRE,edge,17.*t)
-		fx._stamp(fx.SCYTHE,foot+Vector3.UP*.18,ray*reach*.37,side*hand*.61,HONEY,edge,.34)
+		var ray := dir.rotated(normal,spread*hand)
+		var foot := p+ray*reach*.69
+		fx._stamp(fx.FLARE,foot,ray*reach*.31,normal*.41,FIRE,edge,17.*t)
+		fx._stamp(fx.SCYTHE,foot,ray*reach*.37,side*hand*.61,HONEY,edge,.34)
 		for i in 5:
 			var u := clampf((t-.063*i)*1.51,0.,1.)
 			var scatter := (side*hand*(.23+.124*i)+dir).normalized()
-			var pos := _floor_point(p+scatter*reach*(.48+.49*u),p)
+			var pos := p+scatter*reach*(.48+.49*u)
 			pos.y += (.52+.24*i)*sin(u*PI)
 			var axis := (scatter+Vector3.UP*(1.2-2.4*u)).normalized()
 			fx._stamp(fx.WEDGE,pos,axis*(.47-.39*u),fx._eye.cross(axis)*.105,HONEY if i%2 else FIRE,1.-u)
 	var r := .41+.76*smoothstep(.0,.55,t)
-	fx._stamp(fx.ARC,tip-dir*.18,side*r,Vector3.UP*r,HONEY,fade,.09*(1.-t))
+	fx._stamp(fx.ARC,tip-dir*.18,side*r,normal*r,HONEY,fade,.09*(1.-t))
 	var twist := .39*sin(PI*t*2.)
 	var size := (.64+.26*sin(PI*t))*(1.-.68*smoothstep(.25,.72,t))
 	fx._stamp(FIST,tip,(fx._right+fx._up*twist)*size,(fx._up-fx._right*twist)*size,Color.WHITE,fade)
@@ -438,7 +513,7 @@ static func _rocket(fx, p: Vector3, dir: Vector3, extent: float, t: float) -> vo
 		var count := 9 if fx._weight>.55 else 5
 		for i in count:
 			var a := TAU*i/count+.13
-			var ray := side*cos(a)+Vector3.UP*sin(a)
+			var ray := side*cos(a)+normal*sin(a)
 			var at := tip+ray*(.75+fan*(.57+.27*sin(i*3.4)))-dir*(fan*.39)
 			at.y -= .83*u*u
 			var axis := (ray-dir*.28).normalized()
@@ -446,67 +521,163 @@ static func _rocket(fx, p: Vector3, dir: Vector3, extent: float, t: float) -> vo
 				FIRE if i%2 else HONEY,(1.-u)*smoothstep(.0,.06,u))
 
 
-static func _freeze(fx, p: Vector3, dir: Vector3, extent: float, t: float) -> void:
-	if extent<.08:
-		return
-	var side := dir.cross(Vector3.UP)
-	var reach := dir*extent*(1.-pow(1.-minf(1.,t*6.+.22),2.))
-	var fade := 1.-smoothstep(.13,.51,t)
-	var line: Vector3 = fx._eye.cross(dir)
-	if line.length_squared()<.01:
-		line = side
-	line = line.normalized()
-	fx._stamp(fx.STRIP,p+reach*.5,reach*.5,line*.39,BLUE,fade*.49)
-	fx._stamp(fx.STRIP,p+reach*.5,reach*.5,line*.22,ICE,fade*.93)
-	fx._stamp(fx.STRIP,p+reach*.5,reach*.5,line*.089,LIGHT,fade)
-	var tip_radius := Rules.cone_radius(3,reach.length())
-	for i in 6:
-		var phi := TAU*i/6.
-		var off := side*cos(phi)+Vector3.UP*sin(phi)
-		var axis := (reach+off*tip_radius)*.5
-		fx._stamp(fx.LINE,p+axis,axis,(Vector3.UP*cos(phi)-side*sin(phi))*.051,ICE if i%2 else FROST,fade*.77)
-	var columns := clampi(ceili(extent*.77),2,8)
-	for i in columns:
-		var growth := clampf((t-.033*i)/.76,0.,1.)
-		var rise := smoothstep(.0,.32,growth)*(1.-smoothstep(.58,1.,growth))
-		if rise<.01:
+static func frost_fan(fx,p:Vector3,dir:Vector3,t:float) -> void:
+	var side := dir.cross(Vector3.UP).normalized()
+	var up := side.cross(dir)
+	var radius := (1.-pow(1.-t,3.))*Rules.ICE_FAN_RANGE
+	var fade := 1.-smoothstep(.28,1.,t)
+	for i in 32:
+		var angle := (i+.5)*PI/32.
+		var ray := side*cos(angle)+dir*sin(angle)
+		var across := dir*cos(angle)-side*sin(angle)
+		var tip := p+ray*radius
+		if Rules.Cover.blocked(p,tip):
 			continue
-		for hand: int in [-1,1]:
-			var q := (i+.42)/columns
-			var start := _floor_point(p+reach*q+side*(tip_radius*.81*hand*q),p)
-			if absf(start.y-p.y)>1.96:
-				continue
-			var axis := (Vector3.UP+dir*.33+side*hand*.22)*rise*(.36+.12*(i%3))
-			var center := start+axis
-			fx._stamp(fx.MIST,start,fx._right*.69,fx._up*.46,ICE,rise*.84,t*4.+i)
-			fx._stamp(SHARD,center,fx._right*(.22*rise),axis*1.33,Color.WHITE,rise)
-			if i%2==0:
-				fx._stamp(fx.TWINKLE,center+axis*1.33,fx._right*.17,fx._up*.23,FROST,rise)
-	# Refracted hexagons flare down the cone. Each breaks into a tumbling
-	# pair of blue diamonds, leaving the actual frozen player visible.
-	var count := clampi(ceili(extent*.54),1,6)
-	for i in count:
-		var u := clampf((t-.042*i)/.74,0.,1.)
-		if u>=1.:
-			continue
-		var pos := p+reach*((i+.78)/count)
-		var turn := PI*(.12*i+.27*u)
-		var x := side*cos(turn)+Vector3.UP*sin(turn)
-		var y := Vector3.UP*cos(turn)-side*sin(turn)
-		var size := maxf(.08,tip_radius*(i+.78)/count)*(.75+.34*smoothstep(.0,.53,u))
-		fx._stamp(fx.HEX,pos,x*size*1.16,y*size*1.16,BLUE,.77*(1.-smoothstep(.25,.75,u)),.068-.038*u)
-		fx._stamp(fx.HEX,pos,x*size,y*size,ICE,1.-smoothstep(.21,.67,u),.081-.044*u)
-		if u<.22:
-			continue
-		for flip: int in [-1,1]:
-			var at := pos+side*(flip*(.39+u*.51))
-			at.y += sin(PI*u)*(.61+.22*flip)-.63*u*u
-			var blade: Vector3 = fx._up+fx._right*(flip*(u-.51)*1.74)
-			fx._stamp(SHARD,at,fx._eye.cross(blade)*.126,blade*(.40-.21*u),Color.WHITE,1.-smoothstep(.42,1.,u))
-	var flake := p+reach
-	var r := .54+.20*sin(PI*t)
-	fx._stamp(FLAKE,flake,(fx._right*cos(t)-fx._up*sin(t))*r,(fx._up*cos(t)+fx._right*sin(t))*r,
-		Color.WHITE,1.-smoothstep(.32,.76,t))
+		fx._stamp(fx.STRIP,tip,across*radius*.051,ray*.16,ICE,.77*fade)
+		fx._stamp(fx.LINE,tip-ray*.14,across*radius*.051,ray*.046,LIGHT,fade)
+		if i%2==0:
+			var at := tip-ray*(.5+.35*sin(i*12.))+up*(.21*sin(t*6.+i))
+			fx._stamp(fx.MIST,at,across*.65,up*.45,ICE,.62*fade,i+t*2.)
+			fx._stamp(FLAKE,at,fx._right*.16,fx._up*.16,FROST,fade)
+
+static func _ice_shell(mesh:ImmediateMesh, lanes:Guide.IceLanes, alpha:float) -> void:
+	# Trim both edges of each translucent panel at changes in cover.
+	# A long diagonal across a blocked sector would draw through the wall.
+	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	for sample in Guide.IceLanes.SIDES+1:
+		var i:=sample%Guide.IceLanes.SIDES
+		var j:=(i+1)%Guide.IceLanes.SIDES
+		var d:=minf(lanes.depths[i],minf(lanes.depths[j],lanes.depths[i-1]))
+		mesh.surface_set_color(Color(ICE if i%3 else BLUE,.18*alpha))
+		mesh.surface_add_vertex(lanes.point(i,0.))
+		mesh.surface_set_color(Color(FROST if i%3==1 else ICE,.36*alpha))
+		mesh.surface_add_vertex(lanes.point(i,d))
+	mesh.surface_end()
+
+# The cut faces come from a narrow triangular ridge. All fragments share
+# one dynamic surface. Their ballistic travel is sampled, including in replays.
+static func _splinters(fx,lanes:Guide.IceLanes,t:float,power:float) -> void:
+	var mesh:ImmediateMesh=fx._floor
+	var opened:=false
+	for i in range(1,Guide.IceLanes.SIDES,2):
+		var depth:=lanes.depths[i]
+		if depth<.6: continue
+		var seed:=fposmod(i*.381966,1.)
+		var u:=clampf((t-.14*seed)/.86,0.,1.)
+		var opacity:float=smoothstep(.0,.14,u)*(1.-smoothstep(.49,1.,u))*fx._weight
+		if opacity<.03: continue
+		var along:=minf(depth*.75,.85+10.*seed*seed)
+		var ray:=lanes.rays[i]
+		var root:=lanes.point(i,along)
+		var out:=1.-(1.-u)*(1.-u)
+		var forward:=minf(depth-along,(.72+seed*2.3)*out)
+		var pos:=root+ray*out*(.86+seed)*power+lanes.axis*forward-Vector3.UP*(.91*u*u)
+		var size:=(.22+.28*seed)*power*(1.-u*.56)
+		var axis:=(lanes.axis+ray*(.38+u*1.5)).normalized()
+		var edge:=lanes.axis.cross(ray).rotated(axis,float(i)+u*4.6)*size*.29
+		var a:=pos-axis*size
+		var b:=pos+axis*size
+		if Rules.Cover.blocked(root,b) or Rules.Cover.blocked(root,a): continue
+		opacity*=smoothstep(.45,1.8,fx._camera_position.distance_to(pos))
+		if opacity<.03: continue
+		if not opened:
+			mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+			opened=true
+		var crest:=pos+axis.cross(edge)
+		for j in 3:
+			var side:=pos+edge.rotated(axis,(j+1)*TAU/3.+PI*.5)
+			mesh.surface_set_color(Color(SHARD_SHADE[j],opacity))
+			mesh.surface_add_vertex(a)
+			mesh.surface_add_vertex(crest)
+			mesh.surface_add_vertex(side)
+			mesh.surface_set_color(Color(SHARD_LIGHT[j],opacity))
+			mesh.surface_add_vertex(b)
+			mesh.surface_add_vertex(side)
+			mesh.surface_add_vertex(crest)
+			crest=side
+		fx._stamp(fx.TWINKLE,b,fx._right*size*.40,fx._up*size*.58,FROST,opacity/fx._weight)
+	if opened: mesh.surface_end()
+
+
+static func _freeze(fx,p:Vector3,dir:Vector3,extent:float,t:float,level:float) -> void:
+	var side:=dir.cross(Vector3.UP).normalized()
+	var lanes:=Guide.IceLanes.sample(p,dir)
+	var power:=lerpf(.67,1.,level)
+	# Stay readable when the camera follows a target inside the volume.
+	# Only the centre filament uses the centre ray's clearance.
+	var eye:Vector3=fx._camera_position-p
+	var along:=clampf(eye.dot(dir),0.,extent)
+	var distance:=(eye-dir*along).length()
+	var clear_view:=smoothstep(.53,2.23,distance)
+	var fade:=(1.-smoothstep(.16,.61,t))*(.14+.86*clear_view)
+	var impulse:=1.-smoothstep(.02,.29,t)
+	var line:Vector3=fx._eye.cross(dir)
+	line=side if line.length_squared()<.01 else line.normalized()
+	var hub:=p+dir*minf(MUZZLE,extent)
+	if extent>.04 and fade>.01:
+		var reach:=dir*extent
+		var size:=power*(.76+.37*impulse)
+		fx._stamp(fx.ICE_PRISM,p+reach*.5,reach*.5,line*.64*size,ICE,fade*.97,t,extent*.19)
+		fx._stamp(fx.STRIP,p+reach*.5,reach*.5,line*.27*size,ICE,fade*.78)
+		fx._stamp(fx.STRIP,p+reach*.5,reach*.5,line*.12*size,FROST,fade*.97)
+		# Concentrate the flash at the launcher, never on the camera axis.
+		if extent>.25 and impulse*clear_view>.02:
+			fx._stamp(fx.HALATION,hub,fx._right*1.48*power,fx._up*.74*power,ICE,impulse*clear_view*.76)
+			fx._stamp(fx.TWINKLE,hub,fx._right*1.02*power,fx._up*.83*power,FROST,impulse*clear_view)
+	if extent>.25 and t<.73 and clear_view>.1:
+		_fracture(fx,hub,dir,side,side.cross(dir),t/.73,power*1.2)
+	if fade*fx._weight>.01:
+		_ice_shell(fx._floor,lanes,fade*fx._weight*power)
+	# A second ring races along the shell. Split it into short edges so
+	# every segment disappears as soon as either ray reaches cover.
+	var wave:=MUZZLE+37.*t
+	# The centre stays at the authoritative origin. Bring the decorative
+	# ribs forward to the hands in the close view, clear of the face.
+	var rib_start:=MUZZLE*(1.-smoothstep(3.,5.,eye.length()))
+	for i in Guide.IceLanes.SIDES:
+		var j:=(i+1)%Guide.IceLanes.SIDES
+		var depth:=lanes.depths[i]
+		if depth<.04: continue
+		var a:=lanes.point(i,minf(rib_start,depth*.5))
+		var b:=lanes.point(i,depth)
+		var ray:=lanes.rays[i]
+		var across:=dir.cross(ray)
+		if i%3==0 or depth>minf(lanes.depths[j],lanes.depths[i-1])+.5:
+			fx._stamp(fx.STRIP,(a+b)*.5,(b-a)*.5,across*.036,FROST,fade*.74)
+		if lanes.depths[j]>.04:
+			if wave<minf(depth,lanes.depths[j]):
+				var q:=lanes.point(i,wave)
+				var r:=lanes.point(j,wave)
+				fx._stamp(fx.STRIP,(q+r)*.5,(r-q)*.5,dir*.14,FROST,fade*.83)
+			if absf(depth-lanes.depths[j])<.45:
+				var tip:=lanes.point(j,lanes.depths[j])
+				fx._stamp(fx.STRIP,(b+tip)*.5,(tip-b)*.5,ray*.056,FROST,fade)
+		if i%2==0:
+			var d:=minf(depth,1.2+t*23.+.137*i)
+			var span:=minf((d-minf(rib_start,d*.5))*.5,(.65+.069*i)*power)
+			var streak:=lanes.point(i,d-span)
+			fx._stamp(fx.LINE,streak,dir*span,across*.046,FROST,fade*.91)
+	# Refracted light still flashes beyond a pillar in exposed sectors.
+	for k in lanes.inner.size():
+		var i:=k*3
+		var depth:=lanes.inner[k]
+		if depth<.04: continue
+		var a:=lanes.point(i,minf(rib_start,depth*.5),.5)
+		var b:=lanes.point(i,depth,.5)
+		var across:=dir.cross(lanes.rays[i])
+		fx._stamp(fx.STRIP,(a+b)*.5,(b-a)*.5,across*.076,ICE,fade*.57)
+		var u:=clampf((t-.023*k)/.72,0.,1.)
+		var pos:=a.lerp(b,.16+.1*k)
+		var glint:=sin(PI*u)*smoothstep(.61,1.86,fx._camera_position.distance_to(pos))
+		fx._stamp(fx.TWINKLE,pos,fx._right*.26,fx._up*.37,FROST,glint)
+		_chip(fx,pos+across*.26*u,lanes.rays[i],.24,glint)
+	if t>0. and fx._weight>.13:
+		_splinters(fx,lanes,t,power)
+	if extent>.08 and extent<Rules.ICE_BEAM_RANGE and clear_view>.05:
+		var flake:=p+dir*extent
+		var r:=.41+.17*sin(PI*t)
+		fx._stamp(FLAKE,flake,(fx._right*cos(t)-fx._up*sin(t))*r,(fx._up*cos(t)+fx._right*sin(t))*r,
+			Color.WHITE,(1.-smoothstep(.32,.76,t))*clear_view)
 
 
 static func _spill(fx, p: Vector3, t: float) -> void:
@@ -570,28 +741,30 @@ static func _heart(fx, p: Vector3, dir: Vector3, extent: float, t: float) -> voi
 	var pulse := sin(PI*t)
 	var travel := smoothstep(.0,.20,t)*(1.-smoothstep(.23,.94,t))
 	var r0 := .86+(extent-.86)*travel
-	var side := dir.cross(Vector3.UP)
+	var side := dir.cross(Vector3.UP).normalized()
+	var normal:=side.cross(dir)
 	# A single heart-shaped wave stamps the fan low, then the two raised
 	# wings fold inward. The inner white rim trails the hot pink by a beat.
-	var foot := p-Vector3.UP*.78
+	var foot := p-normal*.78
 	for j in 2:
 		var r := r0*(1.-.22*j)
 		var center := foot+dir*(.46*r)+Vector3.UP*(.15*j)
 		var span := side*r*sin(angle)
 		fx._stamp(fx.BLOOM,center,span,dir*r*.58,ROSE if j==0 else PINK,fade*.84,.056)
 		fx._stamp(fx.BLOOM,center,span*.96,dir*r*.56,PINK if j==0 else LILAC,fade,.025)
-	fx._radius(p-Vector3.UP,r0,PINK,fade*.81,dir,angle)
+	if absf(dir.y)<.2:
+		fx._radius(p-Vector3.UP,r0,PINK,fade*.81,dir,angle)
 	# Raise the rim of the returning wave into the same spherical sector
 	# as the pull. The heart on the floor stays legible from above.
 	var rim := r0*sin(angle)
 	var rim_center := p+dir*(r0*cos(angle))
-	fx._stamp(fx.ARC,rim_center,side*rim,Vector3.UP*rim,PINK,fade*.59,.018)
-	fx._stamp(fx.ARC,p,Vector3.UP*r0,dir*r0,LILAC,fade*.63,.009,angle/PI)
+	fx._stamp(fx.ARC,rim_center,side*rim,normal*rim,PINK,fade*.59,.018)
+	fx._stamp(fx.ARC,p,normal*r0,dir*r0,LILAC,fade*.63,.009,angle/PI)
 	for hand: int in [-1,1]:
 		for i in 4:
 			var a := hand*angle*(.18+.23*i)
-			var ray := dir.rotated(Vector3.UP,a)
-			var pos := _floor_point(p+ray*r0*(.72+.084*i),p)
+			var ray := dir.rotated(normal,a)
+			var pos := p+ray*r0*(.72+.084*i)-normal*.65
 			var wake := (ray+Vector3.UP*(.23+.17*i)).normalized()
 			var length := (.49+.45*travel)*(1.-.098*i)
 			var arc := side*hand*.36+Vector3.UP*.27
@@ -609,7 +782,7 @@ static func _heart(fx, p: Vector3, dir: Vector3, extent: float, t: float) -> voi
 		var out := 1.-pow(1.-minf(u*6.,1.),3.)
 		var back := smoothstep(.13,.94,u)
 		var a := angle*((i+.5)/3.-1.)*(1.-.28*back)
-		var ray := dir.rotated(Vector3.UP,a)
+		var ray := dir.rotated(normal,a)
 		var r := .67+(extent-.79)*out*(1.-back)
 		var top := p+ray*r
 		top.y += .28+.44*sin(6.*u+i*2.31)

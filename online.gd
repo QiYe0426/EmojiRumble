@@ -10,6 +10,8 @@ const STATE := 5
 const INPUT := 6
 const CUE := 7
 const OWNER := 8
+const INPUT_BYTES := 36
+const CUE_BYTES := 35
 const ERRORS := {
 	"missing": "房间不存在或已关闭，请核对房间号",
 	"full": "房间已满，请换一个房间",
@@ -118,8 +120,8 @@ static func frame(to: int, kind: int, number: int, size: int) -> PackedByteArray
 	data.encode_u32(2, number)
 	return data
 
-static func input(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, distance: float) -> PackedByteArray:
-	var data := frame(1, INPUT, number, 32)
+static func input(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, distance: float, pitch:=0.) -> PackedByteArray:
+	var data := frame(1, INPUT, number, INPUT_BYTES)
 	data.encode_u32(6, sequence)
 	data.encode_u16(10, buttons)
 	data.encode_float(12, dir.x)
@@ -127,10 +129,11 @@ static func input(number: int, sequence: int, dir: Vector2, buttons: int, look: 
 	data.encode_float(20, look.x)
 	data.encode_float(24, look.y)
 	data.encode_float(28, distance)
+	data.encode_float(32, pitch)
 	return data
 
-static func event(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vector2, victim: int) -> PackedByteArray:
-	var data := frame(0, CUE, number, 31)
+static func event(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vector2, victim: int, pitch:=0.) -> PackedByteArray:
+	var data := frame(0, CUE, number, CUE_BYTES)
 	data[6] = cue
 	data[7] = who
 	data[8] = victim + 1
@@ -140,4 +143,5 @@ static func event(number: int, cue: int, at: Vector3, who: int, value: int, head
 	data.encode_float(19, at.z)
 	data.encode_float(23, heading.x)
 	data.encode_float(27, heading.y)
+	data.encode_float(31, pitch)
 	return data

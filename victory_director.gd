@@ -25,7 +25,7 @@ func _floor(p:Vector3) -> float:
 	return Game.level(p) if Game.Cover.on_island(p) else Game.Terrain.SEA_LEVEL
 
 func _framing(other:Vector3,close:float) -> Vector3:
-	# The lower quarter belongs to the title. Measure the required reach
+	# The lower third belongs to the title and controls. Measure the reach
 	# both horizontally and vertically, including for a mid-air finisher.
 	var delta:=(other-anchor)*(1.-close)
 	var span:=Game.flat(delta).length()
@@ -85,7 +85,7 @@ func _begin(w) -> void:
 	w.guide.visible=false
 	w.telegraph.visible=false
 	w.focus_ring.visible=false
-	for prop in w.goodies+w.projectiles+w.held_bombs+w.hazards+w.hammers+w.shields+w.exits:
+	for prop in w.goodies+w.projectiles+w.held_bombs+w.hazards+w.hammers+w.exits:
 		prop.visible=false
 	for f in w.game.players:
 		var a:Face=w.avatars[f.id]
@@ -128,7 +128,8 @@ func play(w,dt:float) -> void:
 	var focus:=anchor+Game.flat(framed-anchor)*.5*(1.-closer)+Vector3.UP*frame.z
 	cam.position=focus+orbit*frame.x-Vector3.UP*frame.y
 	cam.position.y=maxf(cam.position.y,minf(focus.y-.38,_floor(cam.position)+.23))
-	focus.y=maxf(focus.y,cam.position.y+.096*frame.x)
+	# Leave the winner's face above the rising banner and the score stars.
+	focus.y=maxf(focus.y-.20*smoothstep(.31,.68,elapsed),cam.position.y+.096*frame.x)
 	cam.fov=44.-4.6*closer
 	cam.look_at(focus,Vector3.UP)
 	# Sweep down from each spectator's view to the same low-angle framing.

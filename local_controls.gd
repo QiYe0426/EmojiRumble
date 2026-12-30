@@ -4,21 +4,21 @@ extends RefCounted
 const DEFAULTS := {
 	"forward":[KEY_W,0,0], "left":[KEY_A,0,0], "backward":[KEY_S,0,0], "right":[KEY_D,0,0],
 	"jump":[KEY_SPACE,0,0], "punch":[-MOUSE_BUTTON_LEFT,KEY_J,0],
-	"dash":[-MOUSE_BUTTON_RIGHT,KEY_K,KEY_SHIFT], "guard":[KEY_C,-MOUSE_BUTTON_MIDDLE,0],
+	"dash":[-MOUSE_BUTTON_RIGHT,KEY_K,KEY_SHIFT],
 	"throw":[KEY_G,-MOUSE_BUTTON_XBUTTON1,0], "dive":[KEY_V,KEY_CTRL,-MOUSE_BUTTON_XBUTTON2],
-	"skill":[KEY_R,KEY_L,0], "use":[KEY_E,0,0], "pick":[KEY_F,0,0], "focus":[KEY_Q,0,0],
+	"skill":[KEY_R,KEY_L,0], "use":[KEY_E,0,0], "focus":[KEY_Q,0,0],
 	"turn_left":[KEY_LEFT,0,0], "turn_right":[KEY_RIGHT,0,0],
 	"tilt_up":[KEY_UP,0,0], "tilt_down":[KEY_DOWN,0,0],
 	"zoom_in":[-MOUSE_BUTTON_WHEEL_UP,0,0], "zoom_out":[-MOUSE_BUTTON_WHEEL_DOWN,0,0],
 }
 const TITLES := {
 	"forward":"前进", "left":"左移", "backward":"后退", "right":"右移",
-	"jump":"跳跃", "punch":"出拳 / 蓄力", "dash":"冲刺", "guard":"防御",
+	"jump":"跳跃", "punch":"出拳 / 蓄力", "dash":"冲刺",
 	"throw":"抓投 / 举冰", "dive":"空中下砸", "skill":"英雄技能", "use":"投掷炸弹",
-	"pick":"拾取附近道具", "focus":"转向对手", "turn_left":"视角向左", "turn_right":"视角向右",
+	"focus":"转向对手", "turn_left":"视角向左", "turn_right":"视角向右",
 	"tilt_up":"抬高视角", "tilt_down":"压低视角", "zoom_in":"拉近镜头", "zoom_out":"拉远镜头",
 }
-const HELD := ["forward","left","backward","right","punch","guard","turn_left","turn_right","tilt_up","tilt_down"]
+const HELD := ["forward","left","backward","right","punch","skill","turn_left","turn_right","tilt_up","tilt_down"]
 const MOUSE_NAMES := {
 	-MOUSE_BUTTON_LEFT:"左键", -MOUSE_BUTTON_MIDDLE:"中键", -MOUSE_BUTTON_RIGHT:"右键",
 	-MOUSE_BUTTON_XBUTTON1:"侧键1", -MOUSE_BUTTON_XBUTTON2:"侧键2",
@@ -141,7 +141,7 @@ func input_action(event:InputEvent) -> String:
 	var action := owner(code)
 	if action not in HELD:
 		return action if event.is_pressed() else ""
-	# Keep a charge or shield active until every bound input is released.
+	# Keep a charge active until every bound input is released.
 	var was_down := down(action)
 	if event.is_pressed():
 		held[code] = true

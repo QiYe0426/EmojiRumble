@@ -1,29 +1,31 @@
 extends SceneTree
-## Six ordinary R inputs. With --fixed-fps 60 and --write-movie <file.avi>
+## Six hero skills. With --fixed-fps 60 and --write-movie <file.avi>
 ## the recording stops automatically after the last return to play. An
 ## optional directory after -- receives the key frames of each exchange.
 const Game=preload("res://match.gd")
 const Cover=preload("res://cover.gd")
 const SweepCut=preload("res://sweep_cut.gd")
 const PRESS:=33
+const ICE_HOLD:=roundi(Game.ICE_CHARGE_FULL*60.)+1
 const RECOVERY:=64
-const THAW_WAIT:=235
+const THAW:=roundi(Game.ICE_TIME*60.)
+const THAW_WAIT:=THAW+55
 # Player first, opponents in roster order. All x/z points use actual
 # terrain heights, except the bridge deck and the top of the western fort.
 const SCENES:=[
 	{label="laugh", skins=[0,1,2,3,4,5], yaw=.08, pitch=.48, arm=9.3,
 		points=[Vector2(0.,.65),Vector2(.12,-1.96),Vector2(2.92,-.53),
 			Vector2(2.,2.17),Vector2(-1.65,2.61),Vector2(-3.1,-.03)]},
-	{label="ice", skins=[3,2,5], yaw=0., pitch=.24, arm=6.35, floor=3.35,
-		points=[Vector2(14.,4.95),Vector2(13.12,-2.35),Vector2(15.1,-4.72)]},
-	{label="rocket", skins=[2,1,4,0], yaw=-PI*.5, pitch=.34, arm=7.,
+	{label="ice", skins=[3,2,5], yaw=-.037, pitch=.21, arm=6.35, floor=3.35,
+		points=[Vector2(14.,4.95),Vector2(13.4,-2.35),Vector2(15.2,-4.72)]},
+	{label="rocket", skins=[2,1,4,0], yaw=-1.64, pitch=.49, arm=7.,
 		points=[Vector2(-4.65,-1.9),Vector2(-8.11,-4.32),Vector2(-6.86,-2.12),Vector2(-7.75,.05)]},
-	{label="heart", skins=[5,0,3,1], yaw=.54, pitch=.36, arm=7.25,
+	{label="heart", skins=[5,0,3,1], yaw=.47, pitch=.55, arm=7.25,
 		points=[Vector2(-11.5,11.9),Vector2(-11.67,8.3),Vector2(-9.69,9.07),Vector2(-7.86,10.21)]},
-	{label="poison", skins=[4,3,5,2], yaw=-.12, pitch=.46, arm=8.1, floor=4.25,
+	{label="poison", skins=[4,3,5,2], yaw=-.12, pitch=.85, arm=8.1, floor=4.25,
 		points=[Vector2(-14.1,-2.22),Vector2(-16.2,-3.6),Vector2(-13.65,-5.15),Vector2(-12.06,-.65)]},
-	{label="devil", skins=[1,5,0], yaw=PI, pitch=.50, arm=7.4,
-		points=[Vector2(.4,-7.92),Vector2(.85,-5.01),Vector2(-.42,-2.86)]},
+	{label="devil", skins=[1,5,0], yaw=3.058, pitch=.25, arm=7.4,
+		points=[Vector2(.4,-7.92),Vector2(1.43,-3.8),Vector2(-.76,-2.64)]},
 ]
 const DAMAGE:=[22,23,35,16,7,14]
 const START_PERCENT:=[0,0,52,88,124,168]
@@ -137,10 +139,13 @@ func _process(_dt:float) -> bool:
 		if beat==25:
 			rival.human=true
 			world.game.control(1,Vector3.ZERO,Game.DOWN,rival.facing)
-		if resumed>=0 and beat-resumed==201:
+		if resumed>=0 and beat-resumed==THAW+21:
 			_check(rival.charging and rival.power>.99,"charge retained after thaw")
 			world.game.control(1,Vector3.ZERO,Game.UP,rival.facing)
-	if beat==PRESS or beat==PRESS+2:
+	if world.game.players[0].skin==1 and beat==PRESS-8:
+		_key(KEY_R,true)
+		_key(KEY_R,false)
+	if beat==PRESS or beat==PRESS+(ICE_HOLD if world.game.players[0].skin==3 else 2):
 		_key(KEY_R,beat==PRESS)
 	if resumed>=0:
 		var move:=KEY_S if world.game.players[0].skin==1 else KEY_W
@@ -179,7 +184,7 @@ func _check_cast(a:Game.Fighter,opponents:int) -> void:
 		var initial:int=START_PERCENT[i] if a.skin==0 else 0
 		_check(rival.hp==initial+DAMAGE[a.skin] and rival.dead<=0,"nonlethal skill damage to "+str(i))
 		if a.skin==3:
-			_check(rival.frozen>2.8,"both opponents frozen")
+			_check(rival.frozen>Game.ICE_TIME-.2,"both opponents frozen")
 
 func _check_view() -> void:
 	# Project the largest radius of each deformed head. Clear sightlines
@@ -228,7 +233,7 @@ func _slow_motion(cut:SweepCut,opponents:int) -> void:
 func _observe() -> void:
 	var a:Game.Fighter=world.game.players[0]
 	var opponents:int=world.game.player_count-1
-	if beat==PRESS+roundi(Game.CAST_DELAY[a.skin]*60.)-3:
+	if beat==PRESS+(ICE_HOLD if a.skin==3 else roundi(Game.CAST_DELAY[a.skin]*60.))-3:
 		_check(a.skin==SCENES[shot].skins[0] and a.cast_pending,"real skill windup")
 		_check(world.telegraph.visible and world.telegraph.mesh.get_surface_count()>0,"visible warning")
 		_check(world.finale<=0.,"no early sweep")
@@ -271,15 +276,15 @@ func _observe() -> void:
 				if a.skin==3:
 					_check(world.game.players[1].frozen>0. and world.game.players[2].frozen>0.,"ice survives the replay")
 				_take("resume")
-			168,189:
+			THAW-12,THAW+9:
 				if a.skin==3:
 					_check(world.game.players[1].power>.99,"full power through the frozen pose and thaw")
 					for id in [1,2]:
-						_check(world.avatars[id]._ice_frame==(beat-resumed<180),"keep the flinch until natural thaw")
-			205:
+						_check(world.avatars[id]._ice_frame==(beat-resumed<THAW),"keep the flinch until natural thaw")
+			THAW+25:
 				if a.skin==3:
 					_check(world.game.players[1].punch_pending and world.game.players[1].strike_kind==1,"charged counter after thaw")
-			228:
+			THAW+48:
 				if a.skin==3: _check(a.hp>0,"released heavy counter connects")
 		var delay:=THAW_WAIT if a.skin==3 else 0
 		if beat-resumed==42+delay:
@@ -287,7 +292,7 @@ func _observe() -> void:
 		if beat-resumed==RECOVERY+delay:
 			_check(world.finale<=0. and a.p.distance_to(position_at_resume)>.5,"movement restored")
 			_finish_shot()
-	elif beat>100 and contact<0 or beat>600:
+	elif (beat>100+(ICE_HOLD if a.skin==3 else 0) and contact<0) or beat>600+(ICE_HOLD+THAW if a.skin==3 else 0):
 		_check(false,"sweep missing or did not finish")
 		_finish_shot()
 

@@ -1,6 +1,7 @@
 extends Control
 ## All UI lives in the 1440 × 810 design viewport.
 const Face = preload("res://fighter_view.gd")
+const IceProjection = preload("res://ice_projection.gd")
 const Game = preload("res://match.gd")
 const Room = preload("res://room.gd")
 const Forts = preload("res://forts.gd")
@@ -18,8 +19,11 @@ const TRACK_LEFT := 468.0
 const TRACK_RIGHT := 972.0
 const STEP_COUNT := 56  # 0.20 through 3.00 in 0.05 increments.
 const WEB_FORM_SHIFT := 32.0
-const MAP_CENTER := Vector2(1302,173)
-const MAP_RADIUS := 94.0
+const MAP_CENTER := Vector2(1286,153)
+const MAP_RADIUS := 118.0
+# Midpoint of the free space between the open standings and the radar.
+const RANK_BANNER_X := 864.
+const ACTION_Y := 740.
 const SEATS := [Vector2(916,110), Vector2(578,262), Vector2(578,550),
 				Vector2(916,702), Vector2(1254,550), Vector2(1254,262)]
 const HEX_RADIUS := 66.0
@@ -41,6 +45,9 @@ var buttons := {}
 var pops: Array[Dictionary] = []
 var _hp:=PackedInt32Array()
 var _pulse:=PackedFloat32Array()
+var _point_age:=PackedFloat32Array()
+var _glint:GradientTexture1D
+var _gold_star:ImageTexture
 var _hovered := ""
 var _pressed := ""
 var _uv := PackedVector2Array()
@@ -49,6 +56,7 @@ var _indices := PackedInt32Array()
 var _web := OS.has_feature("web")
 var _map: ImageTexture
 var _arcade: GradientTexture2D
+var _stealth_edge: ImageTexture
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -185,8 +193,10 @@ func update_field() -> void:
 func clear_transient() -> void:
 	_hp.resize(Game.COUNT)
 	_pulse.resize(Game.COUNT)
+	_point_age.resize(Game.COUNT)
 	_hp.fill(-1)
 	_pulse.fill(0.0)
+	_point_age.fill(0.0)
 	_finish_slider()
 	pops.clear()
 	hits.clear()
@@ -202,6 +212,7 @@ func update_health(game:Game,dt:float) -> void:
 			_pulse[i]=0.44
 		_hp[i]=f.hp
 		_pulse[i]=maxf(0,_pulse[i]-dt)
+		_point_age[i]=_point_age[i]+dt if Game.match_point(f) else 0.
 
 func _percent_color(f: Game.Fighter) -> Color:
 	var tone := PAPER
@@ -478,6 +489,13 @@ func _nickname_modal() -> void:
 	_button("random_nickname",Vector2(554,537),Vector2(132,60),"随机",PAPER,23)
 	_button("save_nickname",Vector2(796,537),Vector2(286,60),"进入游戏" if first else "保存昵称",LEMON,26)
 
+func _portrait_skin(slot: int) -> int:
+	if root.page == "home":
+		return slot
+	if root.page == "lobby":
+		return root.room.skins[slot]
+	return root.game.players[slot].skin
+
 func _identity() -> void:
 	var editable: bool = root.page in ["home","select","lobby"] and root.popup==""
 	var binding_form:bool = root.popup in ["bindings","capture","swap_binding","reset_bindings"]
@@ -489,7 +507,7 @@ func _identity() -> void:
 	_box(center+Vector2(0,4),extent,SLOT_SHADOW,26)
 	var hot := editable and _hovered=="nickname"
 	_box(center,extent,INK,26,3,LEMON if hot else PAPER)
-	var skin:int = root.me if root.page=="home" else root.game.players[root.me].skin
+	var skin := _portrait_skin(root.me)
 	_face(center-Vector2(102 if compact else 97,0),16 if compact else 19,skin,PAPER,2)
 	var label:String = root.nickname if root.nickname!="" else "设置昵称"
 	_fitted(label,center+Vector2(4 if editable else 20,-1),157 if editable else 184,20,PAPER)
@@ -650,7 +668,7 @@ func _radar(game: Game, id: int) -> void:
 	var p := game.players[id].p
 	var origin := projection*Vector2(p.x,p.z).limit_length(Game.Terrain.RADIUS)
 	for g in game.players:
-		if not g.active or g.dead > 0 or g.id==id:
+		if not g.active or g.dead > 0 or g.id==id or g.stealth>0.:
 			continue
 		var pos := projection*Vector2(g.p.x,g.p.z).limit_length(Game.Terrain.RADIUS)
 		var face := Vector2(g.facing.x,g.facing.z).rotated(angle).normalized()
@@ -678,7 +696,7 @@ func _radar(game: Game, id: int) -> void:
 static func finish_threat(attacker:Game.Fighter, target:Game.Fighter) -> bool:
 	# The threshold applies before the shockwave's own damage. The skill's
 	# real range and sight check keep the hint off through walls.
-	if attacker.skin!=0 or target.hp<Game.LAUGH_FINISH or target.cast_pending or Game.invulnerable(target):
+	if attacker.skin!=0 or target.hp<Game.LAUGH_FINISH or Game.armored(target) or Game.invulnerable(target):
 		return false
 	if not attacker.cast_pending and (attacker.skill_cd>0 or not Game.can_turn(attacker) or attacker.dive_recovery>0):
 		return false
@@ -695,23 +713,25 @@ static func _control_status(f:Game.Fighter) -> String:
 		return "眩晕"
 	if f.paralysis>0:
 		return "麻痹"
+	if f.slowed>0:
+		return "减速 %.1f"%maxf(.1,f.slowed)
 	return ""
 
 static func _control_tint(f:Game.Fighter) -> Color:
-	if f.frozen>0:
+	if f.frozen>0 or f.slowed>0:
 		return AQUA
 	return Color("dda2ff") if f.pull_left>0 else LEMON
 
-func _overhead(f:Game.Fighter, at:Vector2, occupied:Array[Rect2], valid:bool, locked:bool, finish:bool) -> void:
+func _overhead(f:Game.Fighter, at:Vector2, occupied:Array[Rect2], valid:bool, locked:bool, finish:bool, highlighted:=false) -> void:
 	var status := _control_status(f)
 	var tone := LEMON
 	if status!="":
 		tone=_control_tint(f)
-	elif f.cast_pending:
+	elif Game.armored(f):
 		status="霸体"
-	elif f.guard>0:
-		status="格挡" if f.parry>0 else "防御"
-		tone=LEMON if f.parry>0 else AQUA
+	elif f.skin==3 and f.cast_pending:
+		status="蓄力"
+		tone=AQUA
 	elif f.poisoned>0:
 		status="中毒"
 		tone=Color("cdff50")
@@ -741,7 +761,7 @@ func _overhead(f:Game.Fighter, at:Vector2, occupied:Array[Rect2], valid:bool, lo
 	var p := Vector2(plate.get_center().x,plate.end.y-18)
 	if plate.end.y<at.y-5:
 		draw_line(at-Vector2(0,5),Vector2(at.x,plate.end.y),Color(PAPER,.68),1.5,true)
-	_box(p,Vector2(pct_width,32),INK,15,2 if valid else 0,LEMON if locked else CORAL)
+	_box(p,Vector2(pct_width,32),INK,15,3 if highlighted else (2 if valid else 0),AQUA if highlighted else (LEMON if locked else CORAL))
 	_text(percent,p-Vector2(30 if finish else 0,1),fs,_percent_color(f),0,INK,true)
 	if finish:
 		var chip := p+Vector2(pct_width*.5-33,0)
@@ -762,30 +782,42 @@ func _overhead(f:Game.Fighter, at:Vector2, occupied:Array[Rect2], valid:bool, lo
 			draw_colored_polygon(PackedVector2Array([side+Vector2(0,-5),side+Vector2(0,5),side-Vector2(6*sign_x,0)]),LEMON)
 
 func _slot(game: Game, f: Game.Fighter, status: String) -> void:
-	var spot := Vector2(1266,734)
-	var has_bomb := f.held==Game.BOMB and f.dead<=0
-	var action := "use" if has_bomb else "pick"
-	var hint := "红心、闪电、重锤即用"
-	if has_bomb:
-		var mode:="高抛 · 二次弹跳" if root.throw_distance()>=Game.HIGH_THROW else "低抛 · 贴地滚动"
-		hint=mode
-	_box(spot,Vector2(282,86),INK,24)
-	_box(spot+Vector2(-90,0),Vector2(56,54),LEMON if has_bomb else AQUA,15)
-	_fitted(root.controls.primary(action),spot+Vector2(-90,0),48,28,INK,0,true)
-	var remaining:=maxf(.0,Game.BOMB_FUSE-f.bomb_age)
-	var label:String="投掷  %.1f 秒"%maxf(.1,remaining) if has_bomb else LocalControls.TITLES[action]
-	_text(label,spot+Vector2(32,-16),23,CORAL if has_bomb and remaining<1.5 else PAPER)
-	if has_bomb:
+	var special := Vector2(C.x,ACTION_Y)
+	if f.held==Game.BOMB and f.dead<=0:
+		var spot:=Vector2(1266,ACTION_Y)
+		var hint:="高抛 · 二次弹跳" if root.throw_distance()>=Game.HIGH_THROW else "低抛 · 贴地滚动"
+		_box(spot,Vector2(282,86),INK,24)
+		_box(spot+Vector2(-90,0),Vector2(56,54),LEMON,15)
+		_fitted(root.controls.primary("use"),spot+Vector2(-90,0),48,28,INK,0,true)
+		var remaining:=maxf(.0,Game.BOMB_FUSE-f.bomb_age)
+		_text("投掷  %.1f 秒"%maxf(.1,remaining),spot+Vector2(32,-16),23,CORAL if remaining<1.5 else PAPER)
 		var width:=238.*remaining/Game.BOMB_FUSE
 		draw_line(spot+Vector2(-119,35),spot+Vector2(-119+width,35),CORAL if remaining<1.5 else LEMON,4.,true)
-	_fitted(hint,spot+Vector2(32,15),185,17,Color("b6e4ff"))
-	var special := spot-Vector2(0,99)
+		_fitted(hint,spot+Vector2(32,15),185,17,Color("b6e4ff"))
+	var cloaked := f.stealth>0. and f.dead<=0.
 	var ready := f.skill_cd<=0
-	_box(special,Vector2(282,90),INK,24)
+	var aiming:bool=root._preview_skin==f.skin or (f.skin==3 and f.cast_pending)
+	var rim:=Color("d3a1ff") if cloaked else (AQUA if aiming else Color("43648c"))
+	_box(special+Vector2(0,4),Vector2(282,86),SLOT_SHADOW,23)
+	_box(special,Vector2(282,86),Color("361d62") if cloaked else INK,23,2,rim)
 	_box(special+Vector2(-90,0),Vector2(56,54),Face.tint(f.skin).lightened(0.23) if ready else Color("365573"),15)
 	_fitted(root.controls.primary("skill"),special+Vector2(-90,0),48,28,INK if ready else PAPER,0,true)
+	if cloaked:
+		_text("隐身  %.1f 秒"%maxf(.1,f.stealth),special+Vector2(30,-15),23,PAPER,0,INK,true)
+		var prompt:="松开 %s · 穿墙冲刺" if root._preview_skin==1 else "按住 %s · 查看范围"
+		_fitted(prompt%root.controls.primary("skill"),special+Vector2(30,13),184,18,Color("e5caff"))
+		var extent:=238.*clampf(f.stealth/Game.STEALTH_TIME,0.,1.)
+		draw_line(special+Vector2(-119,33),special+Vector2(-119+extent,33),Color("d6a1ff"),4.,true)
+		_slot_status(game,f,status)
+		return
 	_text(Game.SKILL_NAMES[f.skin],special+Vector2(30,-12),23,LEMON if ready else PAPER)
-	if f.cast_pending:
+	if f.skin==3 and f.cast_pending:
+		var freeze := Game.ice_duration(f.ice_charge)
+		var hint_ice := "松开减速 50%" if freeze<=0. else "松开冻结 %.1f 秒"%freeze
+		_fitted(hint_ice,special+Vector2(30,16),186,18,AQUA)
+	elif root._preview_skin==f.skin:
+		_fitted("松开 %s 释放"%root.controls.primary("skill"),special+Vector2(30,16),186,18,AQUA)
+	elif f.cast_pending:
 		var progress := clampf((f.cast_length-f.cast)/Game.CAST_DELAY[f.skin],0.,1.)
 		_box(special+Vector2(30,16),Vector2(130,8),Color("365573"),4)
 		if progress>0:
@@ -794,7 +826,16 @@ func _slot(game: Game, f: Game.Fighter, status: String) -> void:
 		var detail := "就绪" if ready else "%.1f 秒"%maxf(.1,f.skill_cd)
 		if f.skin==0:
 			detail += "  ·  %d%% 斩杀"%Game.LAUGH_FINISH
+		elif ready and f.skin==1:
+			detail = "隐身 %d 秒 · 再按穿墙"%Game.STEALTH_TIME
+		elif ready and f.skin==3:
+			detail = "点按减速 · 长按冻结"
+		elif ready and f.skin==2 and (Game.hard_controlled(f) or f.hitstop>0.):
+			detail = "可霸体反击"
 		_fitted(detail,special+Vector2(30,16),186,17,Color("b6e4ff"))
+	_slot_status(game,f,status)
+
+func _slot_status(game:Game,f:Game.Fighter,status:String) -> void:
 	if f.dead>0:
 		return
 	if f.combo_left>0 and f.combo>=2:
@@ -803,22 +844,15 @@ func _slot(game: Game, f: Game.Fighter, status: String) -> void:
 		_text("中毒  +7%",Vector2(166,303),24,Color("c6ff34"),6,INK,true)
 	if status!="" or f.stun>0 or f.cast>0.065 or f.cast_pending or f.diving or f.dive_recovery>0:
 		return
-	if f.carrying>=0 or game.nearby_ice(f):
+	var ice:=game.nearby_ice(f)
+	if f.carrying>=0 or (ice and ice.stealth<=0.):
 		var throw_key:String = root.controls.primary("throw")
 		var text_ice:=throw_key+"   举起冰块"
 		if f.carrying>=0:
 			text_ice=throw_key+"   投出冰块   %.1f s"%maxf(.1,game.players[f.carrying].frozen)
 			_ice_path(f)
-		_box(Vector2(720,667),Vector2(250,46),INK,20,2,AQUA)
-		_fitted(text_ice,Vector2(720,667),226,22,AQUA)
-		return
-	var drop := game.nearby_drop(f)
-	if drop:
-		var y:=643 if f.charging else 678
-		_box(Vector2(720,y),Vector2(236,46),INK,20)
-		_box(Vector2(643,y),Vector2(52,30),LEMON,9)
-		_fitted(root.controls.primary("pick"),Vector2(643,y),46,20,INK)
-		_text("拾取 "+root.ITEM_NAMES[drop.kind],Vector2(746,y),20,PAPER)
+		_box(Vector2(720,650),Vector2(250,46),INK,20,2,AQUA)
+		_fitted(text_ice,Vector2(720,650),226,22,AQUA)
 
 func _ice_path(f:Game.Fighter) -> void:
 	# Preview the free flight up to cover. Discrete gravity matches the 60 Hz step.
@@ -840,16 +874,209 @@ func _ice_path(f:Game.Fighter) -> void:
 
 func _action_meter(x: int, key: String, label: String, cooldown: float, duration: float,
 		color: Color, active: bool = false) -> void:
-	var center := Vector2(x,164)
+	var center := Vector2(x,ACTION_Y+5)
 	var fill := 1.0 - clampf(cooldown / duration,0.,1.)
 	var key_size := 38 if key.length()>1 else 27
-	_box(center,Vector2(94,58),INK,17,2 if active else 0,color)
-	_box(center+Vector2(-21,-6),Vector2(key_size,25),color if active or fill>=1. else Color("355374"),8)
-	_fitted(key,center+Vector2(-21,-7),key_size-4,15,INK if active or fill>=1. else PAPER)
-	_text(label,center+Vector2(20,-6),16,color if active else PAPER)
-	_box(center+Vector2(0,15),Vector2(72,6),Color("355374"),3)
+	_box(center+Vector2(0,4),Vector2(146,74),SLOT_SHADOW,20)
+	_box(center,Vector2(146,74),INK,20,2,color if active else Color("43648c"))
+	_box(center+Vector2(-34,-6),Vector2(key_size+6,31),color if active or fill>=1. else Color("355374"),9)
+	_fitted(key,center+Vector2(-34,-7),key_size+2,17,INK if active or fill>=1. else PAPER,0,true)
+	_text(label,center+Vector2(25,-6),20,color if active else PAPER)
+	_box(center+Vector2(0,21),Vector2(112,5),Color("355374"),3)
 	if fill > 0.:
-		_box(center+Vector2(36*(fill-1),15),Vector2(72*fill,6),color,3)
+		_box(center+Vector2(56*(fill-1),21),Vector2(112*fill,5),color,3)
+
+func _portrait_glint(p:Vector2,r:float,age:float) -> void:
+	# Slide the reflection across the same circle as the portrait. The local
+	# x axis points down and right, and the reflection never leaves the disc.
+	var phase:=fmod(age,2.1)
+	if phase>=1.: return
+	if not _glint:
+		var ramp:=Gradient.new()
+		ramp.offsets=PackedFloat32Array([.40,.43,.45,.463,.489,.504,.526,.595])
+		ramp.colors=PackedColorArray([Color(1,1,1,0),Color(1,1,1,.39),Color(1,1,1,.04),
+			Color(1,1,1,.04),Color(1,1,1,.54),Color(1,1,.97,.78),Color(1,.98,.79,.33),Color(1,.95,.74,0)])
+		_glint=GradientTexture1D.new()
+		_glint.gradient=ramp
+	var shift:=lerpf(-1.65,1.65,phase)
+	var uv:=PackedVector2Array()
+	for v in _circle:
+		uv.append(Vector2(.5+(v.x-shift)/6.,.5))
+	draw_set_transform(p,PI/4.,Vector2.ONE*r)
+	RenderingServer.canvas_item_add_triangle_array(get_canvas_item(),_indices,_circle,PackedColorArray([Color.WHITE]),uv,PackedInt32Array(),PackedFloat32Array(),_glint.get_rid())
+	draw_set_transform(Vector2.ZERO,0)
+
+func _star_sprite(p:Vector2,r:float,angle:float) -> void:
+	if not _gold_star:
+		var img:=Image.new()
+		img.load_svg_from_string("""<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 64 64">
+			<defs><linearGradient id="gold" x2="0" y2="1">
+				<stop stop-color="#fffce3"/><stop offset=".45" stop-color="#ffe953"/><stop offset="1" stop-color="#ff9d12"/>
+			</linearGradient></defs>
+			<path d="M32 5 L41 22 60 25 46 39 49 58 32 49 15 58 18 39 4 25 23 22Z"
+				stroke="#a65212" stroke-width="4" stroke-linejoin="round" fill="url(#gold)"/>
+			<path d="M17 28 L26 26 32 15" fill="none" stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+		</svg>""")
+		_gold_star=ImageTexture.create_from_image(img)
+	draw_set_transform(p,angle,Vector2.ONE*r)
+	draw_texture_rect(_gold_star,Rect2(-1,-1,2,2),false)
+	draw_set_transform(Vector2.ZERO,0)
+
+func _match_point_stars(p:Vector2,age:float) -> void:
+	var at:=p+Vector2(-35,-1)
+	var pulse:=sin(age*TAU/2.1)
+	_star_sprite(at+Vector2(5,-17),7.2+.9*pulse,.28)
+	_star_sprite(at+Vector2(-10,13),6.4-.8*pulse,-.28)
+	_star_sprite(at+Vector2(8,14),5.6+.65*pulse,.15)
+	_star_sprite(at,14.5+pulse,-.18+.08*pulse)
+	_star(at+Vector2(-12,-12),4.+1.3*sin(age*7.),PAPER,-PI*.5,4)
+	_star(at+Vector2(14,-21),3.3+sin(age*8.),PAPER,-PI*.5,4)
+
+func _roster_name(s:String,p:Vector2,own:bool) -> void:
+	# Preserve the entire nickname and seat suffix, even for eight Hanzi.
+	const WIDTH:=103.
+	var size_px:=17
+	var width:=-2.*_text_offset(s,size_px).x
+	if width>WIDTH:
+		size_px=maxi(14,floori(size_px*WIDTH/width))
+		width=-2.*_text_offset(s,size_px).x
+	draw_set_transform(p,0,Vector2(minf(1.,WIDTH/maxf(1.,width)),1.))
+	_text(s,Vector2.ZERO,size_px,LEMON if own else PAPER)
+	draw_set_transform(Vector2.ZERO,0)
+
+func _battle_roster(game:Game,me:int) -> void:
+	# Preserve seat order through a KO, duplicate hero picks and respawns.
+	var left:=ceili(game.player_count*.5)
+	const STEP:=112.
+	for side:int in [-1,1]:
+		var n:=left if side<0 else game.player_count-left
+		if n<=0: continue
+		var length:=STEP*n
+		var at:=Vector2(C.x+side*(99.+length*.5),61)
+		_box(at,Vector2(length,108),Color(INK,.88),19)
+		for i in n:
+			var f:=game.players[left-1-i if side<0 else left+i]
+			if not f.active: continue
+			var p:=Vector2(C.x+side*(155.+i*STEP),37)
+			if i>0:
+				var divider:=p.x-side*STEP*.5
+				draw_line(Vector2(divider,22),Vector2(divider,100),Color(PAPER,.15),1.)
+			var own:=f.id==me
+			var out:=f.dead>0.
+			var point:=Game.match_point(f)
+			var rim:=LEMON if own or point else (CORAL if out else Color("ccedff"))
+			if point:
+				draw_circle(p,30.,Color(LEMON,.24+.07*sin(root.t*4.)),true,-1,true)
+			_face(p,24.,f.skin,rim,3. if own or point else 2.)
+			if point:
+				_portrait_glint(p,24.,_point_age[f.id])
+			if out:
+				draw_circle(p,24.,Color(INK,.74),true,-1,true)
+				var elapsed:=1.-clampf(f.dead/Game.KO_TIME,0.,1.)
+				draw_arc(p,25.,-PI*.5,-PI*.5+TAU*elapsed,44,AQUA,3.,true)
+				_text("%.1f"%maxf(.1,f.dead),p,21,PAPER,3,INK,true)
+			if point:
+				_match_point_stars(p,_point_age[f.id])
+			if own:
+				var tag:=p+Vector2(23,-17)
+				draw_circle(tag,12.,INK,true,-1,true)
+				draw_circle(tag,10.,LEMON,true,-1,true)
+				_text("我",tag,13,INK,0,INK,true)
+			_roster_name(root.player_name(f.id),p+Vector2(0,37),own)
+			var badge:=p+Vector2(0,61)
+			_box(badge,Vector2(100 if point else 78,24),SLOT_SHADOW,12,2 if own else 0,rim)
+			if point:
+				var label:=badge-Vector2(29,0)
+				_box(label,Vector2(42,24),LEMON,11)
+				_text("赛点",label,15,INK,0,INK,true)
+				badge.x+=20.
+			if out:
+				_text("复活中",badge,15,Color("ffaaa6"),0,INK,true)
+			else:
+				_fitted("%d%%"%f.hp,badge,53. if point else 68.,19,_percent_color(f),0,true)
+	var timer:=Vector2(C.x,50)
+	var remaining:=ceili(game.clock)
+	_box(timer+Vector2(0,4),Vector2(188,72),SLOT_SHADOW,28)
+	_box(timer,Vector2(188,72),INK,28,2,Color("527498"))
+	_text("%02d:%02d"%[floori(remaining/60.),remaining%60],timer-Vector2(0,1),38,LEMON if remaining<=15 else PAPER,0,INK,true)
+
+func _ranking_hint(game:Game) -> void:
+	var p:=MAP_CENTER+Vector2(0,MAP_RADIUS+39.)
+	var active:bool=root.ranking_open
+	_box(p,Vector2(158,42),INK,21,2 if active else 0,AQUA)
+	_box(p-Vector2(43,0),Vector2(46,25),AQUA if active else PAPER,7)
+	_text("Tab",p-Vector2(43,0),16,INK,0,INK,true)
+	_text("松开收起" if active else "实时排行",p+Vector2(27,0),18,PAPER)
+	if root.room.mode!=Room.SINGLE:
+		var total:=0
+		for g in game.players:
+			total+=int(g.active and g.human)
+		_text("联机  %d / %d"%[total,game.player_count],p+Vector2(0,39),18,PAPER,5)
+
+func _live_table(game:Game,me:int) -> void:
+	var ordered:=game.ranking()
+	# Fit between the top portraits and the danger / item badges at six seats.
+	const ROW_STEP:=51.
+	var height:=108.+ordered.size()*ROW_STEP
+	var x:=297.
+	var y:=330.-height*.5
+	var center:=Vector2(x,y+height*.5)
+	_box(center+Vector2(0,6),Vector2(542,height),SHADE,25)
+	_box(center,Vector2(542,height),Color("0e2244f2"),25,2,Color("59799c"))
+	# Three podium bars for the header.
+	for i in 3:
+		var h:float=[13.,24.,19.][i]
+		_box(Vector2(57+10*i,y+44-h*.5),Vector2(7,h),LEMON,3)
+	_text("实时排行",Vector2(153,y+32),26,PAPER,0,INK,true)
+	_text("先得 %d 分获胜"%Game.LIMIT,Vector2(477,y+32),17,AQUA)
+	var header:=y+77.
+	draw_line(Vector2(46,y+58),Vector2(548,y+58),Color("365579"),1.5)
+	var muted:=Color("b3cce8")
+	_text("名次",Vector2(70,header),16,muted)
+	_text("玩家",Vector2(191,header),16,muted)
+	_text("得分",Vector2(329,header),16,LEMON)
+	_text("总伤害",Vector2(414,header),16,muted)
+	_text("受击",Vector2(508,header),16,muted)
+	const MEDALS:=[LEMON,Color("e2edff"),Color("ffa573")]
+	for i in ordered.size():
+		var f:=ordered[i]
+		var own:=f.id==me
+		var row:=y+120.+ROW_STEP*i
+		_box(Vector2(x,row),Vector2(514,46),Color("25476a") if own else Color("1a3455"),13,2 if own else 0,AQUA)
+		var rank_color:Color=MEDALS[i] if i<3 else muted
+		_text(str(i+1),Vector2(70,row),23,rank_color,0,INK,true)
+		_face(Vector2(117,row),18.,f.skin,LEMON if own else Color("95b4d4"),2.)
+		var name_text:String=root.player_name(f.id)
+		_fitted(name_text,Vector2(205 if own else 218,row),117 if own else 143,19,PAPER)
+		if own:
+			_box(Vector2(277,row),Vector2(23,23),AQUA,8)
+			_text("我",Vector2(277,row),15,INK,0,INK,true)
+		if Game.match_point(f):
+			_box(Vector2(329,row),Vector2(65,28),LEMON,10)
+			_text("%d 赛点"%f.score,Vector2(329,row),16,INK,0,INK,true)
+		else:
+			_text(str(f.score),Vector2(329,row),23,LEMON,0,INK,true)
+		_fitted("%d%%"%f.damage,Vector2(414,row),86,20,PAPER,0,true)
+		if f.dead>0.:
+			_text("复活 %.1f"%maxf(.1,f.dead),Vector2(508,row),16,CORAL)
+		else:
+			_fitted("%d%%"%f.hp,Vector2(508,row),79,19,_percent_color(f),0,true)
+
+func _personal_score(f:Game.Fighter,danger:bool) -> void:
+	var at:=Vector2(198,734)
+	_box(at+Vector2(0,4),Vector2(350,104),SLOT_SHADOW,36)
+	_box(at,Vector2(350,104),INK,36,3 if danger else 0,CORAL)
+	_percent_ring(f,at-Vector2(119,0))
+	var punch:=smoothstep(.18,.42,_pulse[f.id])
+	_fitted("%d%%"%f.hp,at+Vector2(-15,-2.-punch*3),104,43+roundi(8*punch),_percent_color(f),0,true)
+	draw_line(at+Vector2(46,-26),at+Vector2(46,26),Color("3f5b80"),2.,true)
+	_fitted(root.player_name(f.id),at+Vector2(108,-16),108.,19,PAPER)
+	for i in Game.LIMIT:
+		_star(at+Vector2(66+i*21,15),10.8,LEMON if i<f.score else Color("506e94"))
+	if danger:
+		_box(Vector2(96,566),Vector2(142,39),INK,18,2,CORAL)
+		_face(Vector2(47,566),12,0,LEMON,1)
+		_text("斩杀危险",Vector2(109,565),19,Color("ff958a"),0,INK,true)
 
 func _announcement() -> void:
 	var who:int=root.announcement_actor
@@ -858,13 +1085,13 @@ func _announcement() -> void:
 	var entry:=smoothstep(0.0,0.13,elapsed)
 	var exit:=smoothstep(0.0,0.13,root.announcement_time)
 	var reveal:=minf(entry,exit)
-	var y:=143.0
-	var center:=Vector2(720+(1-entry)*74,y-(1-reveal)*166)
+	var x:=RANK_BANNER_X if root.ranking_open else C.x+(1-entry)*74
+	var center:=Vector2(x,155.-(1-reveal)*190.)
 	var win:=score==Game.LIMIT
 	var tint:=LEMON if win or score==1 else Color("ff9060")
 	var size_px := 33 if win else 29
 	var width := -2.0*_text_offset(root.announcement,size_px,true).x
-	var extra := clampf((width-228)*.5,0,118)
+	var extra := clampf((width-228)*.5,0,68 if root.ranking_open else 118)
 	var p:=PackedVector2Array([center+Vector2(-188-extra,-31),center+Vector2(198+extra,-31),center+Vector2(169+extra,31),center+Vector2(-216-extra,31)])
 	draw_colored_polygon(p,INK)
 	draw_line(center+Vector2(-214-extra,31),center+Vector2(169+extra,31),tint,5,true)
@@ -875,6 +1102,84 @@ func _announcement() -> void:
 		var flare:=1-smoothstep(0.17,0.51,elapsed)
 		if flare>0.01:
 			_star(center+Vector2(side*(204+extra+29*(1-flare)),-13*side),14*flare,PAPER,0,4)
+
+func ice_reticle(f:Game.Fighter,tip:=Vector3.INF) -> Vector2:
+	# The white mouse sight can be looking at a completely different
+	# target. Measure depth along the actual beam, including solid cover.
+	var camera:Camera3D=root.camera
+	if tip==Vector3.INF:
+		tip=IceProjection.aim_point(root.game,f)
+	var offset:Vector2
+	if camera.is_position_behind(tip):
+		var local:=camera.to_local(tip)
+		offset=Vector2(local.x,-local.y).normalized()*1600.
+	else:
+		offset=camera.unproject_position(tip)-C
+	var edge:=maxf(absf(offset.x)/(C.x-48.),absf(offset.y)/(C.y-62.))
+	return C+offset/maxf(1.,edge)
+
+func _crosshair(f:Game.Fighter) -> void:
+	var charging := f.skin==3 and f.cast_pending
+	var sight:Vector2=root.sight_pixel()
+	var tint := AQUA if charging else PAPER
+	var marker:=ice_reticle(f) if charging else sight
+	# Wrap the meter around a ground impact so its dial and timer never
+	# cover the eyes. For airborne or elevated targets keep a small reticle.
+	var radius:=19.
+	if charging and root.ice_projection.visible:
+		var ground:Vector3=root.ice_projection.global_position
+		var cam:Camera3D=root.camera
+		if not cam.is_position_behind(ground):
+			var foot:=cam.unproject_position(ground)
+			var rim:=cam.unproject_position(ground+cam.basis.x*(IceProjection.RADIUS*.85))
+			var size_px:=clampf(foot.distance_to(rim),radius,92.)
+			radius=lerpf(radius,size_px,1.-smoothstep(.17,.48,marker.distance_to(foot)/size_px))
+	if marker.distance_squared_to(sight)>100.:
+		# Show the intended mouse direction as well as the current beam.
+		if marker.distance_to(sight)>39.:
+			for d:Vector2 in [Vector2.UP,Vector2.DOWN,Vector2.LEFT,Vector2.RIGHT]:
+				draw_line(sight+d*4.,sight+d*11.,INK,4.,true)
+				draw_line(sight+d*4.,sight+d*10.,PAPER,2.,true)
+			if marker.distance_to(sight)>radius+40.:
+				var dir:=marker.direction_to(sight)
+				var a:=marker+dir*(radius+10.)
+				var b:=sight-dir*16.
+				draw_dashed_line(a,b,Color(INK,.7),3.,6.,true,true)
+				draw_dashed_line(a,b,Color(AQUA,.85),1.5,6.,true,true)
+		draw_circle(sight,3.3,INK,true,-1,true)
+		draw_circle(sight,2.,PAPER,true,-1,true)
+	var ticks:=maxf(0.,radius-19.)
+	for direction:Vector2 in [Vector2.UP,Vector2.DOWN,Vector2.LEFT,Vector2.RIGHT]:
+		draw_line(marker+direction*(5.+ticks),marker+direction*(15.+ticks),INK,4.5,true)
+		draw_line(marker+direction*(6.+ticks),marker+direction*(14.+ticks),tint,2.3,true)
+	draw_circle(marker,3.1,INK,true,-1,true)
+	draw_circle(marker,1.8,tint,true,-1,true)
+	if not charging:
+		return
+	var progress := clampf(f.ice_charge/Game.ICE_CHARGE_FULL,0.,1.)
+	var threshold := TAU*Game.ICE_CHARGE_MIN/Game.ICE_CHARGE_FULL-PI*.5
+	var tone := LEMON if progress>=.999 else AQUA
+	draw_arc(marker,radius,0,TAU,80,Color(INK,.62),3.6,true)
+	draw_arc(marker,radius,-PI*.5,progress*TAU-PI*.5,80,tone,2.4,true)
+	draw_line(marker+Vector2.from_angle(threshold)*(radius-3),marker+Vector2.from_angle(threshold)*(radius+3),PAPER,2.2,true)
+	var freeze := Game.ice_duration(f.ice_charge)
+	var hint := "减速" if freeze<=0. else "%.1f s"%freeze
+	var side:=-1. if marker.x>C.x*2.-radius-65. else 1.
+	_text(hint,marker+Vector2(side*(radius+28.),-18.),17,tone,4,INK,true)
+
+func _draw_stealth(seconds:float) -> void:
+	# Keep the view around the reticle clear and draw the HUD above the tint.
+	if not _stealth_edge:
+		var img:=Image.create(192,108,false,Image.FORMAT_RGBA8)
+		for y in 108:
+			for x in 192:
+				var u:=absf(2.*x/191.-1.)
+				var v:=absf(2.*y/107.-1.)
+				var mask:=1.-(1.-pow(u,10.))*(1.-pow(v,8.))
+				img.set_pixel(x,y,Color(.47,.08,.91,.61*mask))
+		_stealth_edge=ImageTexture.create_from_image(img)
+	var pulse:=.89+.11*cos(TAU*seconds*(2. if seconds<=1. else 1.))
+	draw_texture_rect(_stealth_edge,Rect2(Vector2.ZERO,C*2.),false,Color(1.,1.,1.,pulse))
 
 func _play_hud() -> void:
 	var game: Game = root.game
@@ -888,10 +1193,12 @@ func _play_hud() -> void:
 	if root.sweep_cut.age>=0.:
 		_sweep_replay()
 		return
+	if f.stealth>0. and f.dead<=0.:
+		_draw_stealth(f.stealth)
 	var labels_shown:Array[Rect2] = []
 	var danger := false
 	for g in game.players:
-		if not g.active or g.dead > 0 or g.id == id:
+		if not g.active or g.dead > 0 or g.id == id or g.stealth>0.:
 			continue
 		# An enemy behind the camera can still reach the local fighter.
 		danger = danger or finish_threat(g,f)
@@ -923,7 +1230,8 @@ func _play_hud() -> void:
 		var jolt:=smoothstep(0.22,0.44,_pulse[g.id])
 		s+=Vector2(4.0*sin(119*_pulse[g.id]),-7.0)*jolt
 		var valid: bool = guide.visible and g.id in guide.targets
-		_overhead(g,s,labels_shown,valid,valid and guide.locked_id==g.id,finish_threat(f,g))
+		var highlighted:bool=(root._preview_targets & (1<<g.id))!=0
+		_overhead(g,s,labels_shown,valid,valid and guide.locked_id==g.id,finish_threat(f,g),highlighted)
 		if g.shield>0:
 			var middle := cam.unproject_position(pos+Vector3.UP)
 			var size_px := minf(135.0,middle.distance_to(s)*1.09)
@@ -945,36 +1253,26 @@ func _play_hud() -> void:
 	# Charge is gameplay feedback even with attack guides off or while frozen.
 	if f.charging and f.dead<=0 and not f.diving and f.dive_windup<=0 and f.dive_recovery<=0:
 		var full := f.power>=0.999
-		_box(Vector2(720,705),Vector2(282,55),INK,17,2 if full else 0,LEMON)
+		_box(Vector2(720,646),Vector2(282,55),INK,17,2 if full else 0,LEMON)
 		var release := "蓄满  ·  向前冲拳" if f.dash>0 or f.dash_followup>0 else "蓄满  ·  向前重拳"
-		_text(release if full else "向前蓄力  %d%%"%floori(100*f.power),Vector2(720,697),19,LEMON if full else PAPER)
-		_box(Vector2(720,720),Vector2(246,8),Color("365573"),4)
+		_text(release if full else "向前蓄力  %d%%"%floori(100*f.power),Vector2(720,638),19,LEMON if full else PAPER)
+		_box(Vector2(720,661),Vector2(246,8),Color("365573"),4)
 		if f.power>0.0:
-			_box(Vector2(597+123*f.power,720),Vector2(246*f.power,8),LEMON if full else CORAL,4)
+			_box(Vector2(597+123*f.power,661),Vector2(246*f.power,8),LEMON if full else CORAL,4)
 	_radar(game,id)
 	var status := _control_status(f)
 	_slot(game,f,status)
-	# The percentage rises with damage and resets only on a fresh stock.
-	_box(Vector2(174,74),Vector2(292,102),INK,36,3 if danger else 0,CORAL)
-	if danger:
-		_box(Vector2(398,58),Vector2(142,39),INK,18,2,CORAL)
-		_face(Vector2(349,58),12,0,LEMON,1)
-		_text("斩杀危险",Vector2(411,57),19,Color("ff958a"),0,INK,true)
-	_percent_ring(f,Vector2(83,74))
-	var punch := smoothstep(0.18,0.42,_pulse[f.id])
-	_fitted("%d%%"%f.hp,Vector2(220,56-punch*3),170,45+roundi(9*punch),_percent_color(f),0,true)
-	for i in Game.LIMIT:
-		_star(Vector2(152+i*34,99),14,LEMON if i<f.score else Color("4b6484"))
-	_action_meter(75,root.controls.primary("dash"),"冲刺",f.cooldown,Game.DASH_WAIT,AQUA,f.dash>0)
-	_action_meter(174,root.controls.primary("guard"),"格挡" if f.parry>0 else "防御",f.guard_cd,Game.GUARD_CD,
-		LEMON if f.parry>0 else Color("78efb3"),f.guard>0)
-	_action_meter(273,root.controls.primary("throw"),"投冰" if f.carrying>=0 else "抓投",f.throw_cd,Game.THROW_CD,LEMON)
+	_personal_score(f,danger)
+	_action_meter(493,root.controls.primary("dash"),"冲刺",f.cooldown,Game.DASH_WAIT,AQUA,f.dash>0)
+	_action_meter(947,root.controls.primary("throw"),"投冰" if f.carrying>=0 else "抓投",f.throw_cd,Game.THROW_CD,LEMON)
 	if status!="":
 		# Reuse the attack readout instead of obscuring the opponent's nameplate.
 		var tint := _control_tint(f)
-		var message := "撞墙眩晕" if f.wall_stun>0 and f.frozen<=0 and f.pull_left<=0 else status
-		_box(Vector2(174,218),Vector2(292,37),INK,16,2,tint)
-		_text(message,Vector2(174,217),21,tint,0,INK,true)
+		var message := "眩晕   %.1f 秒"%maxf(.1,f.wall_stun) if status=="眩晕" else status
+		if status.begins_with("减速"):
+			message = "减速 50%%   %.1f 秒"%maxf(.1,f.slowed)
+		_box(Vector2(198,651),Vector2(348,37),INK,16,2,tint)
+		_text(message,Vector2(198,650),21,tint,0,INK,true)
 	elif guide.visible and guide.display_reach>0.0:
 		var hit_ready:bool = not guide.targets.is_empty()
 		var accent:Color = CORAL if hit_ready else (AQUA if guide.kind==0 else LEMON)
@@ -988,61 +1286,47 @@ func _play_hud() -> void:
 			action="冲拳"
 		if not f.grounded and action!="抓投":
 			action=["空拳","空重拳","空锤"][guide.kind]
-		_box(Vector2(174,218),Vector2(292,37),INK,16)
-		_text(action,Vector2(67,218),18,accent)
-		_text("%.2f m"%guide.display_reach,Vector2(145,218),18,PAPER)
+		_box(Vector2(198,651),Vector2(348,37),INK,16)
+		_text(action,Vector2(79,651),18,accent)
+		_text("%.2f m"%guide.display_reach,Vector2(166,651),18,PAPER)
 		var mode := "%d°"%opening if grabbing or Game.follows_target(f) else "直击"
-		_text(mode,Vector2(221,218),18,Color("bddbef"))
-		_text("%d 人"%guide.targets.size(),Vector2(284,218),17,accent)
+		_text(mode,Vector2(251,651),18,Color("bddbef"))
+		_text("%d 人"%guide.targets.size(),Vector2(325,651),17,accent)
 	if f.dead<=0 and f.bolt>0:
-		_box(Vector2(100,260),Vector2(142,34),INK,17)
-		_map_item(Vector2(48,260),Game.BOLT)
-		_text("下一击麻痹",Vector2(113,259),18,LEMON)
+		_box(Vector2(108,608),Vector2(166,34),INK,17)
+		_map_item(Vector2(50,608),Game.BOLT)
+		_text("下一击麻痹",Vector2(121,607),18,LEMON)
 	if f.dead<=0 and f.hammer>0:
 		# Keep this badge anchored while a lightning charge is gained or used.
-		var badge := Vector2(249,260)
-		_box(badge,Vector2(142,34),INK,17)
+		var badge := Vector2(288,608)
+		_box(badge,Vector2(166,34),INK,17)
 		_map_item(badge-Vector2(52,0),Game.HAMMER)
 		_text("重锤 %.1f s"%maxf(.1,f.hammer),badge+Vector2(10,0),18,LEMON)
 	if root.debug_mode:
-		var debug_pos:=Vector2(126,300 if f.bolt>0. or f.hammer>0. else 260)
+		var debug_pos:=Vector2(126,43)
 		_box(debug_pos,Vector2(196,34),INK,16)
 		_text("F3 调试  ·  %d FPS"%Engine.get_frames_per_second(),debug_pos,18,AQUA)
 	if root.finale<=0.:
-		_box(Vector2(720,48),Vector2(204,76), INK,32)
-		var remaining := ceili(game.clock)
-		_text("%02d:%02d" % [floori(remaining/60.0),remaining%60],Vector2(720,47),39,LEMON if remaining<=15 else PAPER,0,INK,true)
+		_battle_roster(game,id)
+	var banner_x:=RANK_BANNER_X if root.ranking_open else C.x
 	if root.announcement_time<=0 and root.report_time<=0 and root.notice_time<=0 and (game.countdown>0 or game.clock>Game.DURATION-2.0):
-		_text("百分比越高，越容易被击飞  ·  先得 %d 分获胜"%Game.LIMIT,Vector2(720,106),19,PAPER,6)
-	var best := game.players[game.leader()]
-	var leader := MAP_CENTER+Vector2(0,MAP_RADIUS+40)
-	_box(leader,Vector2(159,45),INK,22)
-	_face(leader-Vector2(53,0),15,best.skin,PAPER,2)
-	var point:=best.score==Game.LIMIT-1
-	_text("赛点" if point else "领先",leader-Vector2(9,0),16,LEMON if point else PAPER)
-	_star(leader+Vector2(28,-1),11,LEMON)
-	_text(str(best.score),leader+Vector2(55,0),21,PAPER,0,INK,true)
-	if root.room.mode != Room.SINGLE:
-		var total := 0
-		for g in game.players:
-			total += int(g.active and g.human)
-		_fitted(root.player_name(best.id),leader+Vector2(0,39),186,18,PAPER,5)
-		_text("联机  %d / %d" % [total,root.player_count],leader+Vector2(0,66),18,PAPER,5)
+		_text("百分比越高，越容易被击飞  ·  先得 %d 分获胜"%Game.LIMIT,Vector2(banner_x,138),19,PAPER,6)
+	_ranking_hint(game)
 	if root.finale>0.:
 		_show_sweep(root.finale,root.finale_owner)
 	elif root.announcement_time>0:
 		_announcement()
 	elif root.report_time>0:
 		var tone:=LEMON if root.report_hits>0 else Color("bbcddd")
-		var y:=139+13*maxf(0,root.report_time-0.86)*5.0
-		_box(Vector2(720,y),Vector2(364 if root.report_hits>0 and id==1 else 322,46),INK,23,2,tone)
-		_text(root.skill_report,Vector2(720,y),23,tone,0,INK,true)
+		var y:=148+13*maxf(0,root.report_time-0.86)*5.0
+		_box(Vector2(banner_x,y),Vector2(364 if root.report_hits>0 and id==1 else 322,46),INK,23,2,tone)
+		_text(root.skill_report,Vector2(banner_x,y),23,tone,0,INK,true)
 	elif root.notice_time > 0:
-		_text(root.notice,Vector2(720,151),28,LEMON,7,INK,true)
+		_text(root.notice,Vector2(banner_x,151),28,LEMON,7,INK,true)
 	if game.countdown > 0:
 		_text(str(ceili(game.countdown)),C,106,LEMON,17,INK,true)
 	elif game.clock > Game.DURATION-0.54:
-		_text("开打！",C,73,LEMON,16,INK,true)
+		_text("开打！",C-Vector2(0,95),73,LEMON,16,INK,true)
 	elif f.dead > 0 and game.winner<0:
 		_text("%.1f 秒后回场" % maxf(.1,f.dead), Vector2(720,602),32,PAPER,8,INK,true)
 	var shown:Array[Vector2]=[]
@@ -1064,19 +1348,21 @@ func _play_hud() -> void:
 				anchor.y=prev.y-34
 		shown.append(anchor)
 		_text(b.text,anchor,21+roundi(10*exp(-age*11)),col,5,Color(INK,col.a),true)
-	if game.clock<Game.DURATION-4.5:
+	if f.dead<=0. and game.winner<0 and game.countdown<=0. and root.popup=="":
+		_crosshair(f)
+	if game.clock<Game.DURATION-4.5 or f.charging or f.carrying>=0 or f.cast_pending or f.dead>0 or game.nearby_ice(f):
 		return
-	_box(Vector2(556,760),Vector2(1042,46),Color(0.04,0.11,0.23,0.87),23)
+	_box(Vector2(720,646),Vector2(668,42),Color(0.04,0.11,0.23,0.87),20)
 	var controls:LocalControls = root.controls
-	var keys := [_movement_keys(),controls.primary("jump"),controls.primary("punch"),controls.primary("dive"),controls.primary("focus"),controls.primary("pick"),"Esc"]
-	var hints := ["移动","二段跳","快拳 · 蓄力松开","空中下砸","转向","拾取","菜单"]
-	var xx := [114,259,390,604,751,872,990]
-	var hint_x := [196,324,491,672,800,928,1043]
+	var keys := [_movement_keys(),controls.primary("jump"),controls.primary("punch"),controls.primary("dive"),controls.primary("focus"),"Esc"]
+	var hints := ["移动","二段跳","蓄力拳","下砸","转向","菜单"]
+	var xx := [448,561,676,785,875,970]
+	var hint_x := [518,619,733,831,921,1019]
 	for i in keys.size():
-		var w := [123,54,54,54,48,48,49][i] as int
-		_box(Vector2(xx[i],760),Vector2(w,28),PAPER,8)
-		_fitted(keys[i],Vector2(xx[i],760),w-4,16,INK)
-		_text(hints[i],Vector2(hint_x[i],760),17,PAPER)
+		var w := [93,44,44,40,40,42][i] as int
+		_box(Vector2(xx[i],646),Vector2(w,25),PAPER,7)
+		_fitted(keys[i],Vector2(xx[i],646),w-4,15,INK)
+		_text(hints[i],Vector2(hint_x[i],646),16,PAPER)
 
 func _movement_keys() -> String:
 	var keys := PackedStringArray()
@@ -1170,6 +1456,17 @@ func _show_sweep(left:float,owner:int) -> void:
 		index+=1
 
 
+func _round_actions(y: float) -> void:
+	if root.room.start_pending:
+		_text("正在开局…",Vector2(720,y),24,PAPER,6,INK,true)
+		return
+	var size_px := Vector2(244,60)
+	_button("reselect",Vector2(585,y),size_px,"重选角色",AQUA,25)
+	if root.waiting_next and not root.room.can_start():
+		_text("等待房主开始",Vector2(855,y),22,BLUE)
+	else:
+		_button("play",Vector2(855,y),size_px,"继续下一局",LEMON,25)
+
 func _victory() -> void:
 	var shot=root.victory
 	var t:float=shot.elapsed
@@ -1193,7 +1490,7 @@ func _victory() -> void:
 		var color:Color=[LEMON,PAPER,AQUA,CORAL][i%4]
 		draw_line(at-tilt*8.,at+tilt*8.,Color(color,k*.85),3.+3.*absf(cos(t*4.+i)),true)
 	if reveal<=.001: return
-	var y:=650.+190.*(1.-reveal)
+	var y:=590.+250.*(1.-reveal)
 	var title:String=root.player_name(hero.id)+"  获胜！"
 	var half:=clampf(-_text_offset(title,63,true).x+75.,277.,505.)
 	var p:=PackedVector2Array([Vector2(720.-half+35.,y-54.),Vector2(720.+half,y-54.),Vector2(720.+half-35.,y+54.),Vector2(720.-half,y+54.)])
@@ -1210,7 +1507,9 @@ func _victory() -> void:
 			var size:=u*(19.+6.*sin(PI*u))
 			_star(Vector2(720+(i-(hero.score-1)*.5)*49,y-61.),size,LEMON,-PI*.5+(1.-u),5,4)
 	var detail:String="决胜击飞   "+root.player_name(shot.rival) if shot.rival>=0 else "时间到"
-	_fitted("%s     ·     %d 分     ·     %d%% 伤害"%[detail,hero.score,hero.damage],Vector2(720,y+86.),765.,24,PAPER,7,true)
+	_fitted("%s     ·     %d 分     ·     %d%% 伤害"%[detail,hero.score,hero.damage],Vector2(720,y+79.),765.,24,PAPER,7,true)
+	if reveal >= 1.:
+		_round_actions(732)
 
 func _modal(title: String, h: float, w: float = 650, title_y: float = 65) -> void:
 	hits.clear()
@@ -1259,12 +1558,14 @@ func _sensitivity(y: float) -> void:
 func _bindings_menu() -> void:
 	var controls:LocalControls = root.controls
 	_modal("键位设置",674,1160,44)
+	var actions := LocalControls.TITLES.keys()
+	var rows := ceili(actions.size()/2.0)
 	for side in 2:
 		var shift := 579*side
 		_box(Vector2(431+shift,386),Vector2(542,456),Color("e6f2ff"),24)
-		for row in 10:
-			var action:String = LocalControls.TITLES.keys()[side*10+row]
-			var y := 184+row*45
+		for row in mini(rows,actions.size()-side*rows):
+			var action:String = actions[side*rows+row]
+			var y := 158+roundi((row+.5)*456./rows)
 			_text(LocalControls.TITLES[action],Vector2(249+shift,y),20,INK)
 			for slot in 3:
 				var code:int = controls.slots[action][slot]
@@ -1322,26 +1623,25 @@ func _help() -> void:
 	var moves := [
 		["鼠标 / "+controls.primary("focus"),"鼠标控制朝向，%s 和 %s 调远近，%s 转向对手"%[controls.primary("zoom_in"),controls.primary("zoom_out"),controls.primary("focus")]],
 		[_movement_keys(),"按视角移动，%s 可二段跳。小地图蓝圈是弹跳垫"%controls.primary("jump")],
-		[controls.labels("punch"),"轻点快拳追踪对手，长按蓄力后向正前方踏步出拳"],
-		[controls.labels("dash"),"冲刺保留蓄力，途中松开出拳键，朝正前方打出冲拳"],
-		[controls.labels("guard"),"按住防御，在被击中前一刻按下可精准格挡"],
-		[controls.labels("throw"),"近身抓投破防。面向冰块按一次举起，再按一次投出"],
+		[controls.labels("punch"),"快拳优先追踪准星附近的对手，长按蓄力，松开直击"],
+		[controls.labels("dash"),"冲刺保留蓄力，途中松开出拳键，朝准星打出冲拳"],
+		[controls.labels("throw"),"近身抓投。面向冰块按一次举起，再按一次投出"],
 		[controls.labels("dive"),"空中下砸，起跳越高，落地冲击越强"],
-		[controls.labels("skill"),"英雄专属技能，起手有霸体，仍会受到伤害"],
+		[controls.labels("skill"),"按住查看范围，松开释放。小恶魔首次按下隐身，再按住预览冲刺"],
 	]
 	for i in moves.size():
-		var y := 221 + i*34
+		var y := 222 + i*39
 		_fitted(moves[i][0],Vector2(442,y),182,20,BLUE)
 		_fitted(moves[i][1],Vector2(814,y),530,20,INK)
 	_box(Vector2(720,495),Vector2(726,38),INK,15)
 	_fitted("大笑的震波命中前，对手已达 %d%% 就会出局。免疫和起手霸体可防斩杀。"%Game.LAUGH_FINISH,Vector2(720,494),700,18,LEMON)
-	_fitted("接触自动拾取  ·  %s 拾取附近道具  ·  %s 投掷炸弹  ·  其他道具拾取即用"%[controls.primary("pick"),controls.primary("use")],Vector2(720,548),736,21,INK,0,true)
+	_fitted("碰到道具自动拾取  ·  %s 投掷炸弹  ·  其他道具拾取即用"%controls.primary("use"),Vector2(720,548),736,21,INK,0,true)
 	for i in 4:
 		var p := Vector2(531+(i%2)*378,602+floori(i/2.0)*53)
 		_box(p,Vector2(360,44),Color("edf4fa"),17)
 		_fitted(["炸弹   拾取后 5 秒爆炸，能炸伤自己","闪电   下一击麻痹 %.1f 秒"%Game.PARALYSIS_TIME,"红心   累积伤害 −45%","重锤   %d 秒内扩大攻击范围并增伤"%Game.HAMMER_TIME][i],p,338,19,INK)
 	var shortcuts := "主页点全屏可加强快捷键保护     ·     %s 下砸     ·     Esc 释放鼠标"%controls.primary("dive") if _web else "F11 全屏     ·     M 音效     ·     Esc 进入菜单可调整灵敏度和键位"
-	_fitted("F3 调试范围     ·     "+shortcuts,Vector2(720,709),744,18,Color("536789"))
+	_fitted("按住 Tab 看排行   ·   F3 调试范围   ·   "+shortcuts,Vector2(720,709),744,18,Color("536789"))
 
 func _room_note(message: String, y: float, color: Color, width: float = 570.0) -> void:
 	var line := message.replace("\n"," ").replace("\r"," ")
@@ -1507,12 +1807,8 @@ func _hero_spotlight(skin:int,solo:bool,can_start:bool) -> void:
 	_text(Game.SKILL_NAMES[skin],Vector2(179,506),26,PAPER,0,INK,true)
 	_text("冷却 %.1f 秒"%Game.SKILL_CD[skin],Vector2(338,506),18,ICE)
 	var hint:String = Game.SKILL_HINTS[skin]
-	if skin==1:
-		hint = "向前冲刺，吸扯前方圆锥内的对手"
-	elif skin==2:
-		hint = "火箭重拳击飞对手，撞墙眩晕 0.70 秒"
-	elif skin==3:
-		hint = "射程 13 米，冻住对手后可推、举、投"
+	if skin==3:
+		hint = "点按前方 180° 减速 50%，持续 1 秒"
 	elif skin==4:
 		hint = "地面释放半球毒雾，空中释放球形毒雾"
 	elif skin==5:
@@ -1520,6 +1816,14 @@ func _hero_spotlight(skin:int,solo:bool,can_start:bool) -> void:
 	if skin==0:
 		_fitted("对手在命中前已达 %d%%，直接斩杀"%Game.LAUGH_FINISH,Vector2(232,542),353,20,LEMON)
 		_text("免疫和起手霸体可防斩杀",Vector2(232,568),17,ICE)
+	elif skin in [1,2,3]:
+		_fitted(hint,Vector2(232,542),353,19,LEMON)
+		var second:String = [
+			"再按可穿墙冲刺，吸附沿途对手",
+			"空对地命中或撞墙，眩晕 %.2f 秒"%Game.WALL_STUN_BONUS,
+			"长按滞空瞄准，%d 米冰柱冻结 0.5～%d 秒"%[Game.ICE_BEAM_RANGE,Game.ICE_TIME],
+		][skin-1]
+		_fitted(second,Vector2(232,568),353,17,ICE)
 	else:
 		_fitted(hint,Vector2(232,554),353,20,PAPER)
 	draw_line(Vector2(64,585),Vector2(400,585),Color("395581"),2,true)
@@ -1582,11 +1886,12 @@ func _seat(f:Game.Fighter) -> void:
 			draw_circle(b,8.5,Color("ff4356"),true,-1,true)
 		_text("未开放",pos+Vector2(0,49),17,Color("ff9eae"))
 		return
-	var tint := Face.tint(f.skin)
+	var skin := _portrait_skin(f.id)
+	var tint := Face.tint(skin)
 	_box(pos+Vector2(0,-16),Vector2(142,105),tint.lerp(NIGHT,.60 if f.human else .78),17)
 	# A clipped shine across the top corner echoes the arcade cabinet.
 	draw_colored_polygon(PackedVector2Array([pos+Vector2(-70,-40),pos+Vector2(-37,-68),pos+Vector2(7,-68),pos+Vector2(-70,4)]),Color(PAPER,.08))
-	_face(pos+Vector2(0,-13),39,f.skin,SLOT_SHADOW,3)
+	_face(pos+Vector2(0,-13),39,skin,SLOT_SHADOW,3)
 	_box(number,Vector2(31,28),rim,8)
 	_text(str(f.id+1),number-Vector2(0,1),17,NIGHT,0,INK,true)
 	var tag := pos+Vector2(42,-52)
@@ -1597,7 +1902,7 @@ func _seat(f:Game.Fighter) -> void:
 
 func _lobby(can_start:bool) -> void:
 	var game:Game = root.game
-	var skin := game.players[root.me].skin
+	var skin := _portrait_skin(root.me)
 	var solo:bool = root.page=="select"
 	_arcade_stage()
 	_hero_spotlight(skin,solo,can_start)
@@ -1636,8 +1941,7 @@ func _overlay() -> void:
 		var game: Game = root.game
 		var champ := game.winner
 		_modal("你赢了！" if champ == root.me else root.player_name(champ)+" 获胜！",686,760)
-		var sorted := game.players.filter(func(player:Game.Fighter) -> bool: return player.active)
-		sorted.sort_custom(func(a: Game.Fighter,b: Game.Fighter) -> bool: return a.score>b.score if a.score!=b.score else a.damage>b.damage)
+		var sorted:=game.ranking()
 		for i in sorted.size():
 			var f: Game.Fighter = sorted[i]
 			var y := 212+(Game.COUNT-sorted.size())*33+i*66
@@ -1648,11 +1952,8 @@ func _overlay() -> void:
 			_text(str(f.damage)+"% 伤害",Vector2(855,y),18,Color("435c76"))
 			_star(Vector2(960,y),15,Color("ffac21"),-1.5,5,2)
 			_text(str(f.score),Vector2(1009,y),24)
-		_button("home",Vector2(577,651),Vector2(226,68),"返回主页",PAPER,24)
-		if root.room.can_start():
-			_button("play",Vector2(851,651),Vector2(244,68),"再来一局",LEMON,26)
-		else:
-			_text("正在开局…" if root.room.start_pending else "等房主开下一局",Vector2(851,651),21,BLUE)
+		_button("home",Vector2(113,47),Vector2(158,52),"返回主页",PAPER,21)
+		_round_actions(651)
 		_text("同分时，造成伤害更多的玩家胜出",Vector2(720,719),17,Color("537193"))
 	match root.popup:
 		"nickname":
@@ -1700,7 +2001,9 @@ func _draw() -> void:
 		_title()
 	elif root.page == "game":
 		_play_hud()
+		if root.ranking_open and root.popup=="" and root.game.winner<0:
+			_live_table(root.game,root.me)
 	_overlay()
-	if (root.victory.winner<0 and root.sweep_cut.age<0.) or root.page!="game":
+	if root.page!="game" or (root.popup!="" and root.victory.winner<0 and root.sweep_cut.age<0.):
 		_identity()
 

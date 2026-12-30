@@ -7,9 +7,8 @@ const PORT := 28426
 const SINGLE := 0
 const HOST := 1
 const GUEST := 2
-# v12 puts online simulation on the server and separates start permission
-# from the simulation role. LAN still uses a player-hosted simulation.
-const STATE_VERSION := 12
+# v14 carries stealth and fixed-point pitch up to vertical aim.
+const STATE_VERSION := 14
 const HEADER_BYTES := 18
 const SWEEP_CUE := 255
 const SWEEP_BYTES := 38
@@ -19,9 +18,12 @@ const DROP_BYTES := 16
 const BOMB_BYTES := 30
 const CLOUD_BYTES := 20
 const MAX_PULL_SECONDS := 0.20
-const ACTIONS := (Game.JUMP | Game.DASH | Game.DOWN | Game.UP | Game.USE | Game.PICK |
-	Game.SKILL | Game.GUARD_DOWN | Game.GUARD_UP | Game.THROW_BTN | Game.DIVE | Game.CANCEL)
-const FACING_CUES := [Game.SWING, Game.SPECIAL, Game.GUARD_START, Game.BLOCK, Game.PARRY,
+const ACTIONS := (Game.JUMP | Game.DASH | Game.DOWN | Game.UP | Game.USE |
+	Game.SKILL | Game.SKILL_UP | Game.THROW_BTN | Game.DIVE | Game.CANCEL)
+# v14 peers already mask out these six unused bits in the 16-bit button
+# field. Zero retains the original direction-only release on either transport.
+const ICE_FRAME_BITS := 0xf120
+const FACING_CUES := [Game.SWING, Game.SPECIAL, Game.FROST_FAN,
 	Game.THROW, Game.SLAM, Game.REFLECT, Game.LUNGE, Game.WINDUP, Game.PIERCE,
 	Game.ICE_GRAB, Game.ICE_THROW, Game.ICE_FORM]
 var mode := SINGLE
@@ -182,8 +184,11 @@ func _host_seat(skin: int) -> void:
 	skins[slot] = skin
 	names[slot] = clean_name(nickname)
 
+func _can_select() -> bool:
+	return not game.active or game.winner >= 0
+
 func select_fighter(skin: int, label: String) -> void:
-	if game.active or mode == SINGLE or connecting or skin < 0 or skin >= Game.COUNT:
+	if not _can_select() or start_pending or mode == SINGLE or connecting or skin < 0 or skin >= Game.COUNT:
 		return
 	preferred = skin
 	nickname = clean_name(label)
@@ -251,10 +256,10 @@ func _receive_frame(data: PackedByteArray) -> void:
 	if mode == HOST and sender >= 1 and sender <= Game.COUNT:
 		if op == Online.HELLO and data.size() >= 3 and data.size() <= 27 and data[2] < Game.COUNT:
 			_admit(sender, data[2],data.slice(3).get_string_from_utf8())
-		elif op == Online.INPUT and data.size() == 32:
+		elif op == Online.INPUT and data.size() == Online.INPUT_BYTES:
 			_apply_input(data.decode_u32(2), data.decode_u32(6),
-				Vector2(data.decode_float(12), data.decode_float(16)), data.decode_u16(10) & ACTIONS,
-				Vector2(data.decode_float(20), data.decode_float(24)), data.decode_float(28), sender)
+				Vector2(data.decode_float(12), data.decode_float(16)), data.decode_u16(10),
+				Vector2(data.decode_float(20), data.decode_float(24)), data.decode_float(28), sender, data.decode_float(32))
 		return
 	if mode != GUEST or sender != 1:
 		return
@@ -289,7 +294,7 @@ func _receive_frame(data: PackedByteArray) -> void:
 		Online.STATE:
 			_state(number, data.slice(6))
 		Online.CUE:
-			if data.size() == 31:
+			if data.size() == Online.CUE_BYTES:
 				_receive_effect(data, number)
 			elif data.size() >= 6+SWEEP_BYTES and data[6] == SWEEP_CUE:
 				_receive_sweep(number, data.slice(6))
@@ -301,11 +306,14 @@ func _receive_effect(data: PackedByteArray, number: int) -> void:
 	var value := data.decode_s16(9)
 	var at := _vector(data, 11)
 	var heading := Vector2(data.decode_float(23), data.decode_float(27))
-	if cue > Game.MILESTONE or who >= Game.COUNT or victim >= Game.COUNT:
+	var pitch := data.decode_float(31)
+	if not is_finite(pitch) or absf(pitch)>Game.MAX_ELEVATION+.0001:
+		return
+	if cue > Game.MILESTONE or cue in [13,14] or who >= Game.COUNT or victim >= Game.COUNT:
 		return
 	if not at.is_finite() or at.length_squared() > 65536 or not heading.is_finite() or heading.length_squared() > 1.1:
 		return
-	if cue in [Game.BLOCK, Game.PARRY, Game.REFLECT, Game.THROW, Game.SPECIAL, Game.WINDUP, Game.SKILL_RESULT] and (value < 0 or value >= Game.COUNT):
+	if cue in [Game.FROST_FAN, Game.REFLECT, Game.THROW, Game.SPECIAL, Game.WINDUP, Game.SKILL_RESULT] and (value < 0 or value >= Game.COUNT):
 		return
 	if cue in [Game.TAKE, Game.USE_ITEM] and (value < 0 or value > Game.HAMMER):
 		return
@@ -315,7 +323,7 @@ func _receive_effect(data: PackedByteArray, number: int) -> void:
 		return
 	if cue == Game.MILESTONE and (value <= 0 or value > Game.LIMIT):
 		return
-	_ordered_event(number, cue, at, who, value, heading, victim)
+	_ordered_event(number, cue, at, who, value, heading, victim, pitch)
 
 func _send_roster() -> void:
 	_human_mask = 0
@@ -341,7 +349,9 @@ func apply_roster() -> void:
 	for f in game.players:
 		f.active = f.id < game.player_count
 		f.human = f.active and bool(_human_mask & (1 << f.id))
-		if f.skin != skins[f.id]:
+		# Keep the replay and standings in the heroes that earned them.
+		# The next round applies the latest roster after game.reset().
+		if game.winner < 0 and f.skin != skins[f.id]:
 			game.set_skin(f.id, skins[f.id])
 	roster_changed.emit()
 
@@ -380,7 +390,7 @@ func _admit(id: int, skin: int, label: String) -> void:
 	if skin < 0 or skin >= Game.COUNT:
 		return
 	if seats.has(id):
-		if game.active:
+		if not _can_select():
 			return
 		var slot := int(seats[id])
 		var next_name := clean_name(label)
@@ -492,14 +502,22 @@ func _begin(number: int) -> void:
 	started.emit()
 	apply_roster()
 
-func send_controls(dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, throw_range: float = 7.0) -> void:
+static func _ice_tag(clock:float) -> int:
+	# A tag repeats after 63 ticks, well outside the history window.
+	var tag:=posmod(roundi(clock*60.),63)+1
+	return ((tag&15)<<12) | ((tag&16)<<4) | (tag&32)
+
+func send_controls(dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, throw_range: float = 7.0, ice_clock:float = -1.) -> void:
 	if mode != GUEST or not joined or not game.active:
 		return
 	var movement := Vector2(dir.x, dir.z)
-	var heading := Vector2(look.x, look.z)
+	var heading := Vector2(look.x, look.z).normalized()
+	var pitch := Game.elevation(look)
 	# Every direction references the last reliable action it followed. ENet orders
 	# each channel separately, so a move can otherwise overtake a press/release.
 	buttons &= ACTIONS
+	if buttons & Game.SKILL_UP and ice_clock>=0.:
+		buttons |= _ice_tag(ice_clock)
 	if buttons:
 		_action_sequence += 1
 	if online:
@@ -510,29 +528,54 @@ func send_controls(dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, thr
 				or movement.distance_squared_to(_last_sent_move) >= .25)
 		if buttons or changed or Engine.get_physics_frames() % 2 == 0:
 			_last_sent_move = movement
-			_relay.send(Online.input(round_id, _action_sequence, movement, buttons, heading, throw_range))
+			_relay.send(Online.input(round_id, _action_sequence, movement, buttons, heading, throw_range, pitch))
 	elif buttons:
-		_action.rpc_id(1, round_id, _action_sequence, movement, buttons, heading, throw_range)
+		_action.rpc_id(1, round_id, _action_sequence, movement, buttons, heading, throw_range, pitch)
 	elif Engine.get_physics_frames() % 2 == 0:
-		_move.rpc_id(1, round_id, _action_sequence, movement, heading, throw_range)
+		_move.rpc_id(1, round_id, _action_sequence, movement, heading, throw_range, pitch)
 
 @rpc("any_peer", "call_remote", "reliable", 1)
-func _action(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, throw_range: float) -> void:
-	_apply_input(number, sequence, dir, buttons & ACTIONS, look, throw_range)
+func _action(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, throw_range: float, pitch:float) -> void:
+	_apply_input(number, sequence, dir, buttons, look, throw_range, 0, pitch)
 
 @rpc("any_peer", "call_remote", "unreliable_ordered", 2)
-func _move(number: int, sequence: int, dir: Vector2, look: Vector2, throw_range: float) -> void:
-	_apply_input(number, sequence, dir, 0, look, throw_range)
+func _move(number: int, sequence: int, dir: Vector2, look: Vector2, throw_range: float, pitch:float) -> void:
+	_apply_input(number, sequence, dir, 0, look, throw_range, 0, pitch)
 
-func _apply_input(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, throw_range: float, id: int = 0) -> void:
+func _restore_ice_sight(f:Game.Fighter,tag:int,ray:Vector3) -> void:
+	# Only the server's own samples on this charge are eligible. A stale
+	# tag or inconsistent direction leaves the current cast unchanged.
+	var axis:=Vector3.ZERO
+	if tag:
+		for shot in f.ice_frames:
+			var age:=roundi((shot.clock-game.clock)*60.)
+			if age<0 or age>=Game.ICE_WINDOW or _ice_tag(shot.clock)!=tag:
+				continue
+			if shot.axis.distance_squared_to(ray)<.00000001:
+				f.ice_snapshot=shot
+				axis=shot.axis
+				break
+	else:
+		# An older client supplies just the visible direction.
+		for sight in f.ice_sights:
+			if sight.distance_squared_to(ray)<.00000001:
+				axis=sight
+				break
+	if axis!=Vector3.ZERO:
+		f.facing=Game.flat(axis).normalized()
+		f.attack_pitch=Game.elevation(axis)
+
+func _apply_input(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, throw_range: float, id: int = 0, pitch:=0.) -> void:
 	if not id:
 		id = multiplayer.get_remote_sender_id()
 	if mode != HOST or not seats.has(id) or number != round_id or not game.active:
 		return
-	if not dir.is_finite() or not look.is_finite() or not is_finite(throw_range):
+	if not dir.is_finite() or not look.is_finite() or not is_finite(throw_range) or not is_finite(pitch) or absf(pitch)>Game.MAX_ELEVATION+.0001:
 		return
 	if absf(dir.x) > 1.01 or absf(dir.y) > 1.01 or look.length_squared() > 1.02:
 		return
+	var ice_tag:=buttons & ICE_FRAME_BITS
+	buttons &= ACTIONS
 	var accepted := int(_accepted_actions.get(id, 0))
 	if buttons:
 		if sequence <= accepted:
@@ -541,8 +584,16 @@ func _apply_input(number: int, sequence: int, dir: Vector2, buttons: int, look: 
 	elif sequence != accepted:
 		return
 	last_seen[id] = Time.get_ticks_msec()
-	game.control(seats[id], Vector3(dir.x, 0, dir.y), buttons,
-		Vector3(look.x, 0, look.y).normalized(), clampf(throw_range, 3.0, 13.0))
+	# The two horizontal components are a unit heading even at the poles.
+	# Preserve the previous yaw for an exactly vertical, headingless ray.
+	var heading:=Vector3(look.x, 0, look.y).normalized()
+	if heading.is_zero_approx() and pitch!=0.:
+		heading=game.players[seats[id]].aim
+	var ray:=Game.tilted(heading,clampf(pitch,-Game.MAX_ELEVATION,Game.MAX_ELEVATION))
+	var caster:=game.players[seats[id]]
+	if buttons & Game.SKILL_UP and caster.skin==3 and caster.cast_pending and caster.ice_held:
+		_restore_ice_sight(caster,ice_tag,ray)
+	game.control(seats[id], Vector3(dir.x, 0, dir.y), buttons, ray, clampf(throw_range, 3.0, 13.0))
 
 func _has_clients() -> bool:
 	# Only the LAN host occupies a local seat.
@@ -556,16 +607,18 @@ func send_effect(cue: int, at: Vector3, who: int, value: int, victim: int=-1) ->
 			_send_sweep(0)
 	if mode == HOST and _has_clients():
 		var heading := Vector2.ZERO
+		var pitch := 0.
 		if (cue in FACING_CUES or cue == Game.RUSH) and who >= 0 and who < game.players.size():
 			var f := game.players[who]
+			pitch = f.attack_pitch
 			var direction := f.dash_dir if cue == Game.RUSH else f.facing
 			heading = Vector2(direction.x, direction.z)
 		if online:
-			_relay.send(Online.event(round_id, cue, at, who, value, heading, victim))
-		elif cue in [Game.WINDUP, Game.SPECIAL, Game.PIERCE, Game.SKILL_RESULT, Game.KNOCKOUT, Game.MILESTONE]:
-			_ordered_event.rpc(round_id, cue, at, who, value, heading, victim)
+			_relay.send(Online.event(round_id, cue, at, who, value, heading, victim,pitch))
+		elif cue in [Game.WINDUP, Game.SPECIAL, Game.FROST_FAN, Game.PIERCE, Game.SKILL_RESULT, Game.KNOCKOUT, Game.MILESTONE]:
+			_ordered_event.rpc(round_id, cue, at, who, value, heading, victim,pitch)
 		else:
-			_cue.rpc(round_id, cue, at, who, value, heading, victim)
+			_cue.rpc(round_id, cue, at, who, value, heading, victim,pitch)
 
 # Reliable, before SKILL_RESULT. A complete sweep has up to five contacts.
 func _send_sweep(to: int) -> void:
@@ -668,7 +721,7 @@ func _receive_sweep(number: int, data: PackedByteArray) -> void:
 # Use the same reliable channel as round changes. The HUD counts contacts
 # before skill results and receives each KO before its score announcement.
 @rpc("authority", "call_remote", "reliable")
-func _ordered_event(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vector2, victim: int) -> void:
+func _ordered_event(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vector2, victim: int, pitch:=0.) -> void:
 	if not joined or number != round_id or who < 0 or who >= game.players.size():
 		return
 	if cue == Game.SKILL_RESULT:
@@ -676,10 +729,10 @@ func _ordered_event(number: int, cue: int, at: Vector3, who: int, value: int, he
 	if cue in [Game.SKILL_RESULT, Game.KNOCKOUT, Game.MILESTONE]:
 		effect.emit(cue, at, who, value, victim)
 	else:
-		_cue(number, cue, at, who, value, heading, victim)
+		_cue(number, cue, at, who, value, heading, victim,pitch)
 
 @rpc("authority", "call_remote", "unreliable", 3)
-func _cue(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vector2, victim: int) -> void:
+func _cue(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vector2, victim: int, pitch:=0.) -> void:
 	if not joined or number != round_id or not game.active:
 		return
 	# The next snapshot may arrive after the visual effect is spawned.
@@ -687,6 +740,7 @@ func _cue(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vec
 		var direction := Vector3(heading.x, 0, heading.y)
 		if cue in FACING_CUES:
 			game.players[who].facing = direction
+			game.players[who].attack_pitch = pitch
 		elif cue == Game.RUSH:
 			game.players[who].dash_dir = direction
 	effect.emit(cue, at, who, value, victim)
@@ -696,6 +750,15 @@ func broadcast() -> void:
 		_send_state(0)
 
 func _send_state(to: int) -> void:
+	# Sample after movement, collisions and body separation. Only keep
+	# snapshots actually sent to the controller of this cast.
+	for id in seats:
+		if (to and to!=id) or (not online and id==1): continue
+		var f:=game.players[seats[id]]
+		if f.skin!=3 or not f.cast_pending or not f.ice_held: continue
+		if not f.ice_frames.is_empty() and f.ice_frames.back().clock==game.clock: continue
+		f.ice_frames.append(game.ice_snapshot(f))
+		if f.ice_frames.size()>Game.ICE_WINDOW: f.ice_frames.pop_front()
 	if online:
 		var packet := Online.frame(to, Online.STATE, round_id, 6)
 		packet.append_array(pack())
@@ -743,7 +806,7 @@ static func _put_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> void
 		(f.carrying + 1) << 9 | (f.ice_thrower + 1) << 12 | int(f.strike_kick) << 15)
 	data.encode_u16(i+46, links)
 	var flags := (int(f.grounded) | int(f.human) << 1 | int(f.hand > 0) << 2 |
-		int(f.diving) << 3 | int(f.charging) << 4 | int(f.guard_held) << 5 | int(f.dash_followup>0.0) << 6 |
+		int(f.diving) << 3 | int(f.charging) << 4 | int(f.ice_held) << 5 | int(f.dash_followup>0.0) << 6 |
 		int(f.punch_pending) << 7 | f.strike_kind << 8 | f.cast_hits << 10 |
 		int(f.cast_pending) << 13 | f.combo << 14)
 	data.encode_u16(i+48, flags)
@@ -765,9 +828,14 @@ static func _put_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> void
 	data.encode_half(i+74, f.cast)
 	data.encode_half(i+76, f.stun)
 	data.encode_half(i+78, f.combo_left)
-	data.encode_half(i+80, f.guard)
-	data.encode_half(i+82, f.guard_cd)
-	data.encode_half(i+84, f.parry)
+	# These timers belong to different heroes. Keep the 1200-byte ceiling
+	# for a full roster, including the longest victory replay.
+	if f.skin==1:
+		data.encode_u16(i+80,roundi(f.stealth*60.))
+	else:
+		data.encode_half(i+80, f.ice_charge)
+	data.encode_half(i+82, f.slowed)
+	data.encode_s16(i+84,roundi(clampf(f.attack_pitch/Game.MAX_ELEVATION,-1.,1.)*32767.))
 	data.encode_half(i+86, f.throw_cd)
 	data.encode_half(i+88, f.hitstop)
 	data.encode_half(i+90, f.lunge)
@@ -813,7 +881,7 @@ static func _read_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> voi
 	f.hand = 1 if flags & 4 else -1
 	f.diving = bool(flags & 8)
 	f.charging = bool(flags & 16)
-	f.guard_held = bool(flags & 32)
+	f.ice_held = bool(flags & 32)
 	f.dash_followup = 0.085 if flags & 64 else 0.0
 	f.punch_pending = bool(flags & 128)
 	f.strike_kind = (flags >> 8) & 3
@@ -839,9 +907,11 @@ static func _read_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> voi
 	f.wall_stun = (data[i+68]>>2)/60.
 	f.strike_kick = bool(links & 32768)
 	f.combo_left = data.decode_half(i+78)
-	f.guard = data.decode_half(i+80)
-	f.guard_cd = data.decode_half(i+82)
-	f.parry = data.decode_half(i+84)
+	f.skin = data[i+116]
+	f.stealth = data.decode_u16(i+80)/60. if f.skin==1 else 0.
+	f.ice_charge = roundi(data.decode_half(i+80)*60.)/60. if f.skin==3 else 0.
+	f.slowed = data.decode_half(i+82)
+	f.attack_pitch = data.decode_s16(i+84)*Game.MAX_ELEVATION/32767.
 	f.throw_cd = data.decode_half(i+86)
 	f.hitstop = data.decode_half(i+88)
 	f.lunge = data.decode_half(i+90)
@@ -853,7 +923,6 @@ static func _read_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> voi
 	f.travel = data.decode_float(i+104)
 	f.ko_start = _half_vector(data, i+108)
 	f.poisoned = data.decode_half(i+114)
-	f.skin = data[i+116]
 	f.dive_windup = data[i+117] * Game.DIVE_WINDUP / 255.0
 	f.dive_recovery = data.decode_half(i+118)
 	f.hp = data.decode_u16(i+120)
@@ -925,7 +994,7 @@ static func _sane(value: float) -> bool:
 	return is_finite(value) and absf(value) <= 1024.0
 
 static func _valid_snapshot(data: PackedByteArray) -> bool:
-	if data.size()<HEADER_BYTES or data[12]<2 or data[12]>Game.COUNT or data[8]>data[12]:
+	if data.size()<HEADER_BYTES or data[11]!=STATE_VERSION or data[12]<2 or data[12]>Game.COUNT or data[8]>data[12]:
 		return false
 	if data[13]>data[12] or (data[13]!=0 and (data[8]==0 or data[8]==data[13])):
 		return false
@@ -950,6 +1019,12 @@ static func _valid_snapshot(data: PackedByteArray) -> bool:
 		if data[i+116] >= Game.COUNT or not _sane(data.decode_half(i+118)):
 			return false
 		var active:=player<data[12]
+		if data.decode_s16(i+84)==-32768:
+			return false
+		if data[i+116]==1:
+			var stealth_ticks:=data.decode_u16(i+80)
+			if stealth_ticks>roundi(Game.STEALTH_TIME*60.) or (stealth_ticks>0 and (not active or data.decode_half(i+52)>0. or data.decode_half(i+70)>0.)):
+				return false
 		var reaction:=data[i+44]>>1
 		if bool(data[i+44]&1)!=active or reaction>Game.COUNT:
 			return false
@@ -971,7 +1046,7 @@ static func _valid_snapshot(data: PackedByteArray) -> bool:
 		if (data[i+68]>>2)>roundi(Game.WALL_STUN_BONUS*60.) or data[i+69]>120 or data.decode_u16(i+128)>roundi(Game.BOMB_FUSE*60.):
 			return false
 		for offset in range(50,96,2):
-			if offset!=68 and not _sane(data.decode_half(i+offset)):
+			if offset!=68 and offset!=84 and not _sane(data.decode_half(i+offset)):
 				return false
 		i += PLAYER_BYTES
 	for drop in Game.DROP_COUNT:
@@ -1031,15 +1106,14 @@ func _state(number: int, data: PackedByteArray) -> void:
 	for f in game.players:
 		_read_fighter(data, i, f)
 		i += PLAYER_BYTES
-	# The strike offset already points to the authoritative opponent.
-	# Match after all positions have arrived so the guest highlights that seat.
+	# A glove ends on the aim ray, not necessarily at the opponent's centre.
+	# All positions and stealth timers must be current before selecting depth.
 	for f in game.players:
-		f.strike_lock = -1
 		if f.punch_pending and f.strike_angle>0. and not f.strike_bomb:
-			for other in game.players:
-				if other!=f and other.active and (other.p-f.p).distance_squared_to(f.strike_offset)<.0001:
-					f.strike_lock = other.id
-					break
+			var target:=Game.strike_target(f,f.strike_kind,Game.attack_axis(f),game.players,f.strike_lock)
+			f.strike_lock=target.id if target else -1
+		else:
+			f.strike_lock=-1
 	for d in game.drops:
 		d.p = _vector(data, i)
 		d.delay = data.decode_half(i+12)

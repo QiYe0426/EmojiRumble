@@ -23,8 +23,6 @@ const CUES := {
 	"punch": [0.101, 0.19, 0.10],
 	"hit": [0.136, 0.46, 0.085],
 	"heavy": [0.214, 0.53, 0.065],
-	"block": [0.132, 0.34, 0.070],
-	"parry": [0.249, 0.35, 0.035],
 	"throw": [0.181, 0.28, 0.074],
 	"slam": [0.310, 0.52, 0.050],
 	"reflect": [0.205, 0.34, 0.055],
@@ -107,7 +105,7 @@ func play_cue(key: String, strength: float = 1.0) -> void:
 	var limit := VOICES - 5
 	if key in ["win","lose","go"]:
 		limit = VOICES
-	elif strength >= 0.5 and key in ["hit","heavy","block","parry","slam","reflect","throw"]:
+	elif strength >= 0.5 and key in ["hit","heavy","slam","reflect","throw"]:
 		limit = VOICES - 2
 	for i in limit:
 		var voice := _voices[i]
@@ -140,7 +138,7 @@ static func _synthesize(key: String, duration: float) -> AudioStreamWAV:
 	var high := 0.0
 	var dc := 0.0
 	var smooth := 0.0
-	var attack := 0.0008 if key in ["hit","heavy","block","parry","reflect","slam"] else 0.0025
+	var attack := 0.0008 if key in ["hit","heavy","reflect","slam"] else 0.0025
 	for i in count:
 		var t := float(i) / RATE
 		var x := t / duration
@@ -225,14 +223,6 @@ static func _synthesize(key: String, duration: float) -> AudioStreamWAV:
 				s += (wind + 0.61*rumble) * 355.0*slap*exp(-149.0*slap)
 				if heavy:
 					s += (0.66*rumble + 0.36*sin(_glide(slap,143,84,77))) * exp(-20.0*t)
-			"block":
-				var p := _glide(t,484,196,104)
-				s = (sin(p) + 0.56*sin(2.72*p) + 0.76*wind) * exp(-41.0*t)
-				s += (1.9*air + 0.56*rumble) * exp(-146.0*t)
-			"parry":
-				var p := TAU*t
-				s = (0.8*sin(728*p) + 0.41*sin(1218*p) + 0.14*sin(1842*p)) * exp(-18.5*t)
-				s += (1.16*wind + 0.70*air + sin(_glide(t,388,151,123))) * exp(-69.0*t)
 			"throw":
 				var arc := sin(PI*x)
 				s = (1.20*wind + 0.35*air + 0.26*sin(_glide(t,177,729,9.0))) * arc * exp(-8.0*t)

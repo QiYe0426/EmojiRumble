@@ -156,7 +156,7 @@ func _cue(kind: int, _at: Vector3, who: int, value: int, victim: int) -> void:
 	if who != GUEST_SKIN:
 		return
 	var f := game.players[GUEST_SKIN]
-	if kind in [Game.SWING, Game.GUARD_START, Game.PARRY, Game.BLOCK, Game.THROW, Game.REFLECT, Game.SLAM, Game.LUNGE]:
+	if kind in [Game.SWING, Game.THROW, Game.REFLECT, Game.SLAM, Game.LUNGE]:
 		var expected := Vector3.LEFT if room.round_id == 1 else Vector3.RIGHT
 		if not f.facing.is_equal_approx(expected):
 			_fail("effect %d used stale facing" % kind)
@@ -204,7 +204,7 @@ func _host_frame() -> void:
 		if phase != "client exit" or OS.get_process_exit_code(child) != 0:
 			_fail("client exited early or failed; see user://room_client_test.log")
 		else:
-			print("ENet OK: shared skins, names, input order, strafe, aim, items, reflection, combos, skills, six clouds, parry, block, throw, slam timings, punch windup, held heavy punch, pierce, pull, skill result, ice push/grab/throw/break, milestones, timeout win, dash, lunge, restart, rejoin with KO, both disconnects")
+			print("ENet OK: shared skins, names, input order, strafe, aim, items, reflection, combos, skills, six clouds, throw, slam timings, punch windup, held heavy punch, pierce, pull, skill result, ice push/grab/throw/break, milestones, timeout win, dash, lunge, restart, rejoin with KO, both disconnects")
 			phase = "done"
 			quit(0)
 		return
@@ -242,8 +242,6 @@ func _host_frame() -> void:
 				host.lunge = 0.0
 				host.diving = false
 				host.dive_windup = 0.0
-				host.guard = 0.0
-				host.parry = 0.0
 				host.punch_pending = false
 				host.fist = 0.0
 				game.players[0].carried_by = -1
@@ -261,7 +259,7 @@ func _host_frame() -> void:
 			if f.throw_range == 3.0:
 				game.tick(DT)
 				if f.held != Game.BOMB or f.hp != 25 or game.drops[1].delay <= 0:
-					_fail("PICK must apply the heart and keep the bomb ready")
+					_fail("contact must apply the heart and keep the bomb ready")
 					return
 				phase = "use"
 		"use":
@@ -348,35 +346,10 @@ func _host_frame() -> void:
 					_fail("duplicate cloud on cooldown")
 					return
 				_next_round()
-				var guard := game.players[GUEST_SKIN]
-				guard.p = Vector3.ZERO
-				guard.p.y = Game.level(guard.p)
-				_attack_guard(guard)
-				phase = "guard"
-		"guard":
-			if f.guard_held and f.parry > 0:
-				if not _finish_punch(game.players[HOST_SKIN]):
-					return
-				phase = "parry"
-		"parry":
-			if f.throw_range == 9.5:
-				# A second opponent attacks while the parried opponent is still stunned.
-				for n in 18:
-					game.tick(DT)
-				var second := game.players[DEVIL]
-				second.dead = 0.0
-				second.next_think = 5.0
-				_attack_guard(f, second.id)
-				if not _finish_punch(second):
-					return
-				if f.guard <= 0 or f.parry > 0:
-					_fail("second punch did not reach the normal block window")
-					return
-				second.dead = 30.0
-				phase = "block"
-		"block":
-			if not f.guard_held and f.guard <= 0:
-				game.players[HOST_SKIN].p = f.p + Vector3.RIGHT * 1.8
+				var guest := game.players[GUEST_SKIN]
+				guest.p = Vector3.ZERO
+				guest.p.y = Game.level(guest.p)
+				game.players[HOST_SKIN].p = guest.p + Vector3.RIGHT * 1.8
 				phase = "grapple"
 		"grapple":
 			if f.throw_buffer > 0:
@@ -451,14 +424,26 @@ func _host_frame() -> void:
 				phase = "prepare pierce"
 		"prepare pierce":
 			if f.throw_range == 9.75:
-				game.control(DEVIL, Vector3.ZERO, Game.SKILL, Vector3.RIGHT)
+				game.control(DEVIL, Vector3.ZERO, Game.SKILL|Game.SKILL_UP, Vector3.RIGHT)
+				game.tick(DT)
+				if game.players[DEVIL].stealth!=Game.STEALTH_TIME:
+					_fail("first R did not hide the devil")
+					return
+				game.control(DEVIL, Vector3.ZERO, Game.SKILL|Game.SKILL_UP, Vector3.RIGHT)
 				game.tick(DT)
 				phase = "pierce windup"
 		"pierce windup":
 			if f.throw_range == 10.25:
-				# Aiming elsewhere during the cast must not turn the skill.
+				# A new look packet after key-up must not redirect the committed dash.
 				game.control(DEVIL, Vector3.ZERO, 0, Vector3.LEFT)
 				for n in 24:
+					if n==4:
+						if game.players[DEVIL].facing!=Vector3.RIGHT:
+							_fail("devil lost the released direction during startup")
+							return
+						game.control(DEVIL, Vector3.ZERO, 0, Vector3.RIGHT)
+					if n==6:
+						game.control(DEVIL, Vector3.ZERO, 0, Vector3.LEFT)
 					game.tick(DT)
 					if n < 5 and (not game.players[DEVIL].cast_pending or game.players[DEVIL].travel > 0):
 						_fail("devil attack started before the sixth frame")
@@ -491,10 +476,12 @@ func _host_frame() -> void:
 		"freeze":
 			if f.throw_range == 8.0:
 				game.control(HOST_SKIN, Vector3.ZERO, Game.SKILL, Vector3.FORWARD)
-				for n in 1+roundi(Game.CAST_DELAY[3]*60):
+				for n in roundi(Game.ICE_CHARGE_FULL*60):
 					game.tick(DT)
-				if game.players[ICE_TARGET].frozen < 2.95:
-					_fail("ice skill did not freeze a target for three seconds")
+				game.control(HOST_SKIN, Vector3.ZERO, Game.SKILL_UP, Vector3.FORWARD)
+				game.tick(DT)
+				if game.players[ICE_TARGET].frozen < 3.95:
+					_fail("ice skill did not freeze a target for four seconds")
 					return
 				phase = "push ice"
 		"push ice":
@@ -671,14 +658,6 @@ func _next_round() -> void:
 			bot.dead = 30.0
 
 
-func _attack_guard(defender: Game.Fighter, attacker_id := HOST_SKIN) -> void:
-	var attacker := game.players[attacker_id]
-	attacker.p = defender.p + Vector3.RIGHT * 1.8
-	attacker.v = Vector3.ZERO
-	game.control(attacker_id, Vector3.ZERO, Game.DOWN | Game.UP, Vector3.LEFT)
-	game.tick(DT)
-
-
 func _prepare_round() -> void:
 	_next_round()
 	var host := game.players[HOST_SKIN]
@@ -692,9 +671,6 @@ func _prepare_round() -> void:
 	host.paralysis = .375
 	host.combo = 3
 	host.combo_left = 0.875
-	host.guard = 0.5
-	host.guard_cd = 1.25
-	host.parry = 0.0625
 	host.throw_cd = 0.75
 	host.diving = true
 	host.dive_windup = Game.DIVE_WINDUP
@@ -795,8 +771,8 @@ func _client_frame() -> void:
 				if host.bolt!=1. or host.paralysis!=.375:
 					_fail("charge and paralysis must coexist in a snapshot")
 					return
-				if host.guard != 0.5 or host.guard_cd != 1.25 or host.parry != 0.0625 or host.throw_cd != 0.75:
-					_fail("bad defense timers")
+				if host.throw_cd != 0.75:
+					_fail("bad throw cooldown")
 					return
 				if not host.diving or host.lunge != 0.125 or host.hitstop != 0.03125 or not is_equal_approx(host.dive_windup, Game.DIVE_WINDUP):
 					_fail("bad dive, lunge or hitstop state")
@@ -839,11 +815,8 @@ func _client_frame() -> void:
 				room.send_controls(Vector3.ZERO, Game.SKILL, SKILL_AIM)
 				phase = "poison windup"
 			elif room.round_id == 3:
-				if not host.punch_pending:
-					_fail("guest could not see the incoming attack before parrying")
-					return
-				room.send_controls(Vector3.ZERO, Game.GUARD_DOWN, Vector3.RIGHT)
-				phase = "guard"
+				room.send_controls(Vector3.ZERO, Game.THROW_BTN, Vector3.RIGHT)
+				phase = "grapple"
 			elif room.round_id == 4:
 				room.send_controls(Vector3.ZERO, Game.JUMP, Vector3.RIGHT)
 				phase = "jump for slam"
@@ -878,16 +851,16 @@ func _client_frame() -> void:
 				if not f.facing.is_equal_approx(Vector3.FORWARD) or f.throw_range != 13.0:
 					_fail("movement and camera aim were not independent")
 					return
-				room.send_controls(Vector3.ZERO, Game.PICK, Vector3.FORWARD, 1.0)
+				room.send_controls(Vector3.ZERO, Game.UP, Vector3.FORWARD, 1.0)
 				phase = "pickup"
 			else:
 				room.send_controls(Vector3.LEFT, 0, Vector3.FORWARD, 15.0)
 		"pickup":
 			if f.held == Game.BOMB and f.hp == 25 and f.throw_range == 3.0 and cues.get(Game.PAD) == 41 and cues.get(Game.USE_ITEM) == Game.HEART:
-				# PICK was reliable action 1. Force both forms of cross-channel reordering.
-				room._move.rpc_id(1, room.round_id, 0, Vector2.RIGHT, Vector2.RIGHT, 12.0)
-				room._move.rpc_id(1, room.round_id, 2, Vector2.LEFT, Vector2.LEFT, 6.0)
-				room._action.rpc_id(1, room.round_id, 1, Vector2.RIGHT, Game.DASH, Vector2.RIGHT, 9.0)
+				# UP was reliable action 1. Force both forms of cross-channel reordering.
+				room._move.rpc_id(1, room.round_id, 0, Vector2.RIGHT, Vector2.RIGHT, 12.0,.3)
+				room._move.rpc_id(1, room.round_id, 2, Vector2.LEFT, Vector2.LEFT, 6.0,-.2)
+				room._action.rpc_id(1, room.round_id, 1, Vector2.RIGHT, Game.DASH, Vector2.RIGHT, 9.0,.4)
 				received = room.updates
 				phase = "out of order"
 		"out of order":
@@ -927,7 +900,7 @@ func _client_frame() -> void:
 				room.send_controls(Vector3.ZERO, 0, Vector3.LEFT, 9.25)
 			elif f.fist > 0 and cues.has(Game.SWING) and cues.has(Game.REFLECT):
 				var bomb := game.bombs[0]
-				if bomb.owner != f.id or bomb.reflected_at<0.0 or absf(bomb.start.x-bomb.end.x-Game.BOMB_BAT_DISTANCE[0])>0.1 or cues[Game.REFLECT] != HOST_SKIN:
+				if bomb.owner != f.id or bomb.reflected_at<0.0 or bomb.velocity.x>=0 or bomb.velocity.y<=0 or cues[Game.REFLECT] != HOST_SKIN:
 					_fail("reflected bomb retained its prior owner or trajectory")
 					return
 				if not f.strike_bomb or f.strike_lock!=-1 or f.combo!=0 or game.players[HOST_SKIN].hp!=0 or f.hitstop<=0:
@@ -970,24 +943,6 @@ func _client_frame() -> void:
 					return
 				room.send_controls(Vector3.FORWARD, Game.SKILL, SKILL_AIM)
 				phase = "restart"
-		"guard":
-			if f.guard_held and f.parry > 0 and cues.has(Game.GUARD_START) and cues.has(Game.PARRY):
-				if game.players[HOST_SKIN].stun <= 0 or f.hp > 0:
-					_fail("parry failed to protect the guest")
-					return
-				room.send_controls(Vector3.ZERO, Game.UP, Vector3.RIGHT, 9.5)
-				phase = "blocking"
-		"blocking":
-			if f.guard > 0 and f.parry <= 0 and cues.has(Game.BLOCK):
-				if f.hp > 0 or f.guard_cd <= 0:
-					_fail("normal block failed")
-					return
-				room.send_controls(Vector3.ZERO, Game.GUARD_UP, Vector3.RIGHT)
-				phase = "lower shield"
-		"lower shield":
-			if not f.guard_held and f.guard <= 0:
-				room.send_controls(Vector3.ZERO, Game.THROW_BTN, Vector3.RIGHT)
-				phase = "grapple"
 		"grapple":
 			if f.throw_cd > 0 and cues.has(Game.THROW):
 				if game.players[HOST_SKIN].v.y <= 0 or f.hitstop <= 0:
@@ -1104,8 +1059,8 @@ func _client_frame() -> void:
 				phase = "restart"
 		"freeze":
 			if cues.has(Game.ICE_FORM) and game.players[ICE_TARGET].frozen > 0:
-				if game.players[ICE_TARGET].frozen < 2.95:
-					_fail("client did not receive the three-second freeze")
+				if game.players[ICE_TARGET].frozen < 3.95:
+					_fail("client did not receive the four-second freeze")
 					return
 				phase = "push ice"
 		"push ice":

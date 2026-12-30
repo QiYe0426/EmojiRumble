@@ -135,6 +135,21 @@ static func occupied(p:Vector3, extra:float=0.0) -> bool:
 			return true
 	return false
 
+# A rift may cross solids, but must always end in free space. Only raise
+# through overlapping layers, so a clear underpass stays at its own height.
+static func rift_exit(p:Vector3) -> Vector3:
+	if not on_island(p):
+		return p
+	p.y=maxf(p.y,Ground.height_at(p.x,p.z))
+	while true:
+		var height:=p.y
+		for b:AABB in Forts.BLOCKS:
+			if p.y<b.end.y and p.y+BODY_HEIGHT>b.position.y and _under(b,p):
+				p.y=b.end.y
+		if p.y==height:
+			break
+	return p
+
 static func clearance(p:Vector3, dir:Vector3, length:float, pad:float) -> float:
 	var end := p + dir*length
 	for box:AABB in Forts.BLOCKS:
@@ -142,10 +157,35 @@ static func clearance(p:Vector3, dir:Vector3, length:float, pad:float) -> float:
 		var hit:Variant = broad.intersects_segment(p,end)
 		if hit != null:
 			length = minf(length,maxf(0.0,p.distance_to(hit)-0.035))
+			if length<=0.:
+				return 0.
+	# Ground.height_at stays below 4 m including the clearance margin.
+	# Keep the original sample spacing and skip only impossible contacts.
+	var dy:=dir.y*length
+	var low:=minf(p.y,p.y+dy)
+	if length<=0. or low>4.:
+		return length
 	var steps := ceili(length/0.27)
-	for i in range(1,steps+1):
+	var first:=1
+	var last:=steps
+	if p.y>4.:
+		first=maxi(1,floori((4.-p.y)*steps/dy))
+	elif p.y+dy>4.:
+		last=ceili((4.-p.y)*steps/dy)
+	if low>.081:
+		# Beyond the north ridge, south dune and east springboard the
+		# heightfield is flat. The western slope extends past the island.
+		var limit:=length
+		if absf(dir.z)>.00001:
+			limit=minf(limit,(signf(dir.z)*25.-p.z)/dir.z)
+		if dir.x>.00001:
+			limit=minf(limit,(22.-p.x)/dir.x)
+		last=mini(last,ceili(maxf(0.,limit)*steps/length))
+	for i in range(first,last+1):
 		var d := length * i / steps
 		var here := p+dir*d
+		if here.y>.08 and absf(here.z)<6.85 and here.x>=-17.2 and here.x<=7.6:
+			continue
 		if Ground.height_at(here.x,here.z) >= here.y - 0.08:
 			return maxf(0.0,d-0.23)
 	return length

@@ -22,7 +22,7 @@ const RIFT := 14
 const CURRENT := 15
 const VORTEX := 16
 enum {HITSTAR = 17, WEDGE, VOLT, SCYTHE, ECHO, FLARE, HEX, BLOOM}
-enum {BURST = 25, HALATION, PRESSURE, SPLINTER, SCAR, CINDER}
+enum {BURST = 25, HALATION, PRESSURE, SPLINTER, SCAR, CINDER, ICE_PRISM}
 
 # Custom data x selects the shape, yz set stroke width and arc angle.
 const INK := """
@@ -58,6 +58,18 @@ void fragment() {
 	} else if (shape.x < 3.5) {
 		d = min(1.0 - abs(p.x),min(0.61*(1.0+p.x),2.7*(1.0-p.x))-abs(p.y));
 		ink = mix(ink,vec3(1.0),smoothstep(0.35,0.9,d));
+	} else if (shape.x > 30.5) {
+		// Cool, travelling reflections on an ice column. The longitudinal
+		// period is in metres, even when a short wall clips the shot.
+		float y = abs(p.y);
+		float u = UV.x*shape.z - shape.y*3.6;
+		float fold = abs(fract(u + .56*y + .08*p.y) - .5);
+		float light = 1.-smoothstep(.015,.08,fold);
+		float inner = 1.-smoothstep(.16,.42,y);
+		float rim = 1.-smoothstep(.025,.085,abs(y-.77));
+		ink = mix(vec3(.045,.34,.97),ink,.28+.50*inner+.22*rim+.30*step(.33,fold));
+		ink = mix(ink,vec3(.82,.98,1.),.66*light+.26*rim);
+		opacity *= (1.-smoothstep(.80,1.,y))*(.54+.43*inner+.21*light);
 	} else if (shape.x > 29.5) {
 		// A hot chip has two lit facets, a shaded underside and a fine rim.
 		float width = min((1.-p.x)*.88,(1.+p.x)*1.68);
@@ -261,6 +273,8 @@ class Cue:
 	var extent := 0.0
 	var value: int
 	var strength := 0
+	var ice_level := 1.
+	var full_age := -1.
 	var secondary := false
 	var tint: Color
 	var phase: float
@@ -391,14 +405,36 @@ func demon_target(id: int, p: Vector3, sink: Vector3 = Vector3.INF, progress: fl
 			return
 
 
+func follow_cast(f:Rules.Fighter,at:Vector3) -> void:
+	for cue in _cues:
+		if cue.kind==Rules.WINDUP and cue.who==f.id and cue.skin==f.skin:
+			if not f.cast_pending:
+				# Input cancellation has no release effect. On guests the cue
+				# can precede the first charging snapshot by a few frames.
+				if cue.age>.1 or (cue.skin==3 and cue.ice_level>0.):
+					cue.life=0.
+				continue
+			cue.p=at+Vector3.UP
+			cue.dir=Rules.skill_axis(f)
+			if f.skin==3:
+				# The simulation stops its clock at full charge. Keep the
+				# visual hold alive and run the one-shot pulse independently.
+				cue.age=0.
+				cue.ice_level=clampf(f.ice_charge/Rules.ICE_CHARGE_FULL,0.,1.)
+				if cue.full_age<0. and f.ice_charge>=Rules.ICE_CHARGE_FULL-.00001:
+					cue.full_age=0.
+
 func burst(kind: int, at: Vector3, who: int, value: int, facing: Vector3, victim: int = -1, strength: int = 0) -> void:
-	if kind == Rules.SPECIAL or kind == Rules.SKILL_RESULT:
+	var ice_level:=1.
+	if kind in [Rules.SPECIAL,Rules.FROST_FAN,Rules.SKILL_RESULT]:
 		for prev in _cues:
 			if prev.who==who and prev.kind==Rules.WINDUP:
+				if prev.skin==3 and prev.life>0.:
+					ice_level=prev.ice_level
 				prev.life = 0.
 	if kind == Rules.SWING or kind == Rules.SKILL_RESULT:
 		return
-	if local_id >= 0 and who != local_id and kind in [Rules.STEP, Rules.RUSH, Rules.GUARD_START, Rules.TAKE, Rules.REVIVE, Rules.LUNGE]:
+	if local_id >= 0 and who != local_id and kind in [Rules.STEP, Rules.RUSH, Rules.TAKE, Rules.REVIVE, Rules.LUNGE]:
 		return
 	var skin := skins[who] if who >= 0 and who < skins.size() else -1
 	if kind == Rules.WINDUP or kind == Rules.SPECIAL:
@@ -426,7 +462,7 @@ func burst(kind: int, at: Vector3, who: int, value: int, facing: Vector3, victim
 	c.who = who
 	c.skin = skin
 	c.p = at
-	c.dir = Vector3(facing.x,0.0,facing.z).normalized()
+	c.dir = facing.normalized() if kind in [Rules.SPECIAL,Rules.WINDUP,Rules.FROST_FAN] else Rules.flat(facing).normalized()
 	if c.dir.is_zero_approx():
 		c.dir = Vector3.FORWARD
 	c.value = value
@@ -434,13 +470,17 @@ func burst(kind: int, at: Vector3, who: int, value: int, facing: Vector3, victim
 	c.phase = who * 2.4 + at.x * 0.95 + at.z * 0.74
 	if kind == Rules.SPECIAL:
 		c.life = Skills.DURATION[skin]
+		if skin==3: c.ice_level=ice_level
 		if skin == 1:
 			_demons[who] = c
 			c.path.append(at)
 			c.stamps.append(0.)
 		c.extent = Rules.special_length(at,c.dir,skin)
 	elif kind == Rules.WINDUP:
-		c.life = Rules.CAST_DELAY[skin]
+		c.life = Rules.ICE_CHARGE_FULL if skin==3 else Rules.CAST_DELAY[skin]
+		if skin==3: c.ice_level=0.
+	elif kind == Rules.FROST_FAN:
+		c.life = .47
 	elif kind == Rules.PIERCE:
 		c.life = Rules.DEVIL_RUN+.09
 		c.target = at
@@ -499,11 +539,23 @@ func _process(delta: float) -> void:
 			var at := c.path[-1] if not c.path.is_empty() else c.p
 			var dist := camera.global_position.distance_to(at)
 			_weight = smoothstep(1.8,3.8,dist)
+			if c.skin==3 and c.kind in [Rules.WINDUP, Rules.SPECIAL]:
+				# The shoulder camera sits closer than the standard impact
+				# fade. The beam itself also fades when the camera is inside.
+				_weight=smoothstep(.55,2.35,dist)
+				if c.kind==Rules.WINDUP and c.who==local_id:
+					_weight*=.85
 			if local_id >= 0 and c.who != local_id and c.victim != local_id:
+				# The far end can pass right by the defender even when the
+				# caster is on the other shore. Cull against the actual beam.
+				if c.kind==Rules.SPECIAL and c.skin==3:
+					var along:=clampf((camera.global_position-at).dot(c.dir),0.,Rules.ICE_BEAM_RANGE)
+					dist=camera.global_position.distance_to(at+c.dir*along)
 				var danger := c.kind in [Rules.BOOM,Rules.SPECIAL,Rules.WINDUP,Rules.SLAM]
 				_weight *= .78*(1.-smoothstep(10.,17.,dist)) if danger else .46*(1.-smoothstep(8.,12.,dist))
 		if _weight > .04:
 			_draw_cue(c, c.age / c.life)
+		if c.full_age>=0.: c.full_age+=delta
 		c.age += delta
 	_batch.visible_instance_count = _used
 	if _cues.is_empty():
@@ -785,9 +837,11 @@ func _draw_cue(c: Cue, t: float) -> void:
 			if c.skin == 1:
 				Skills.trail(self,c)
 			else:
-				Skills.draw(self,c.skin,p,c.dir,c.extent,t)
+				Skills.draw(self,c.skin,p,c.dir,c.extent,t,c.ice_level)
 		Rules.WINDUP:
-			Skills.windup(self,c.skin,p,c.dir,t)
+			Skills.windup(self,c.skin,p,c.dir,c.ice_level if c.skin==3 else t,c.full_age)
+		Rules.FROST_FAN:
+			Skills.frost_fan(self,p,c.dir,t)
 		Rules.PIERCE:
 			Skills.pull(self,c,t)
 			if c.value > 0 and c.age < .165:
@@ -815,25 +869,6 @@ func _draw_cue(c: Cue, t: float) -> void:
 				var point := p+jet*blast*.71+_up*go*.27
 				_stamp(FLARE,point,jet*(.92-.56*t),_eye.cross(jet)*.41,Color("#fb3a05"),k,k*12.+i)
 			_contact(p+_eye*0.45,t,1.18,Color("#ff6121"),c.phase,true)
-		Rules.GUARD_START, Rules.BLOCK, Rules.PARRY:
-			var perfect := c.kind == Rules.PARRY
-			var guard := c.kind == Rules.GUARD_START
-			var hue := GOLD if perfect else Color("#43dfff")
-			var center := p + c.dir*0.73 if guard else p
-			var radius := 0.70 + go * (0.79 if perfect else 0.44)
-			_stamp(ARC,center,side*radius,Vector3.UP*radius,hue,k,0.085*k)
-			_stamp(HEX,center,side*radius*.89,Vector3.UP*radius*.89,hue,.80*k,.036)
-			if guard:
-				_ring(p-Vector3.UP*0.70,radius,FROST,0.052,k)
-			else:
-				_stamp(PRESSURE,center,_right*radius,_up*radius,hue,k,c.phase+t,.092)
-				_contact(center,t,1.18 if perfect else 0.79,hue,c.phase,perfect)
-			if perfect:
-				_scatter(center,_up,.99,hue,t,c.phase,true,false)
-				_stamp(HALATION,center,_right*2.3,_up*.85,GOLD,k)
-				for handed: int in [-1,1]:
-					var ray := (_right*handed + _up).normalized()
-					_stamp(TWINKLE,center,ray*1.84,_eye.cross(ray)*0.44,WHITE,k*k)
 		Rules.THROW:
 			# Lift through a pair of crescents along the enemy's flight.
 			for handed: int in [-1,1]:
