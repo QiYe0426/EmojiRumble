@@ -10,7 +10,7 @@
 
 冰冰现在能边蓄力边在空中飘移。看准蓝色光柱，松开 R 立即冻结目标。按住 Tab 看实时排名，每局结束后可重选角色。详见[玩法与按键](发行版/怎么玩.txt)和[角色数据](角色数据.md)。
 
-**好友联机需要版本一致。** v1.7.0 使用协议 14，支持同版本 Windows 局域网。GitHub Pages 只托管游戏网页，公网房间还需要协议 14 的[房间服务器](server/README.md)。旧版 [v1.6.0](https://github.com/QiYe0426/EmojiRumble/releases/tag/v1.6.0) 和[原公网入口](https://62.234.188.16/emoji-rumble/)使用协议 12，两个协议不能混用。
+**公网好友房间已更新到 v1.7.0（协议 14）。** Windows 版、GitHub Pages 和[游戏服务器网页](https://62.234.188.16/emoji-rumble/)可以用同一个房间号联机。Windows 版也支持同版本局域网。仍使用 [v1.6.0](https://github.com/QiYe0426/EmojiRumble/releases/tag/v1.6.0) 的玩家需要更新游戏，旧网页请刷新后再加入。
 
 ### Windows 打不开时
 
