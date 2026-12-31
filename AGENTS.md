@@ -1,0 +1,30 @@
+# AGENTS.md
+
+## 架构与维护约定
+
+- **服务端依赖收敛**：保持 `server/authority.gd` 的传递依赖全部留在 `scripts/sim/` 与 `scripts/net/` 内；双端共用的规则与计时逻辑统一沉淀在 `scripts/sim/`。
+- **字体子集同步**：`assets/fonts/IslandSC.ttf` 是按需裁剪的字形子集；新增或修改界面中文文案时，按 `assets/fonts/License.txt` 同步核对并更新字体。
+- **脚本与资源迁移**：通过命令行移动或重命名 `.gd` 与资源文件时，成对迁移配套 `.gd.uid` / `.import`，并运行 `--import` 刷新索引。
+- **文档与协议联动**：调整角色数值、技能帧数或按键时，同步更新 `docs/角色数据.md`、`docs/角色数据.html` 与 `docs/怎么玩.txt`；变更联机协议字段或版本时，同步更新客户端、`server/authority.gd`、版本号与 `server/README.md`。
+- **构建产物归口**：受追踪的分发说明书、离线数据表与第三方许可统一维护在 `docs/`，`dist/` 保持为纯临时导出目录；导出 Windows 版后运行 `node tools/bundle_windows.mjs` 生成完整分发包。
+
+## 改动验证
+
+在根目录使用 `godot`（Windows 下用带 `_console` 后缀的可执行文件可看到终端日志）按改动范围执行对应检查：
+
+```powershell
+# 脚本与资源导入校验
+godot --headless --path . --import
+
+# 主场景无头启动冒烟
+godot --headless --audio-driver Dummy --path . --quit-after 3
+
+# 权威房服启动与健康检查（在另一终端或同进程后台请求）
+$env:EMOJI_PORT = '28428'
+godot --headless --audio-driver Dummy --path . --script res://server/authority.gd
+Invoke-RestMethod 'http://127.0.0.1:28429/health'
+```
+
+## Git 提交风格
+
+- Commit message 使用简洁的中文单行描述，直述本次改动意图与范围（例：`按模块整理仓库目录，分离文档与构建产物并解耦服务端回放依赖`）。
