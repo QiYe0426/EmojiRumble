@@ -2,7 +2,7 @@ extends MeshInstance3D
 ## The fan shows acquisition reach. The much smaller contact sphere at the
 ## end of the dotted track is the area ultimately tested for damage.
 const Rules = preload("res://scripts/sim/match.gd")
-const Land = preload("res://scripts/sim/island.gd")
+const Land = preload("res://scripts/sim/island_geo.gd")
 const HEIGHT_SIZE := 193
 const VolumeGuide = preload("res://scripts/guides/volume_guide.gd")
 var _wire := VolumeGuide.new()

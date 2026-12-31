@@ -3,7 +3,7 @@ extends Node3D
 ## Lets replay cameras compose the shot before view-aligned effects are drawn.
 signal pose_sampled(dt: float)
 
-const Land = preload("res://scripts/sim/island.gd")
+const Land = preload("res://scripts/world/island_view.gd")
 const Game = preload("res://scripts/sim/match.gd")
 const Face = preload("res://scripts/fighter/fighter_view.gd")
 const BombView = preload("res://scripts/objects/bomb_view.gd")
@@ -30,7 +30,7 @@ const IceFrame = preload("res://scripts/vfx/ice_frame.gd")
 const Poison = preload("res://scripts/objects/poison_view.gd")
 const Ice = preload("res://scripts/objects/ice_view.gd")
 const ExitTrail = preload("res://scripts/vfx/exit_trail.gd")
-const Forts = preload("res://scripts/sim/forts.gd")
+const Forts = preload("res://scripts/world/forts_view.gd")
 const Cover = preload("res://scripts/sim/cover.gd")
 const NAMES := ["大笑", "小恶魔", "暴脾气", "冰冰", "晕乎乎", "心动"]
 const ITEM_NAMES := ["炸弹", "闪电", "红心", "重锤"]

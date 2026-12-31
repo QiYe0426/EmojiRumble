@@ -2,7 +2,7 @@ extends Node3D
 ## All positions are relative to the fighter's feet. Only the combat simulation
 ## moves the root. The rig's local +Z is the fighter's exact attack direction.
 
-const Terrain = preload("res://scripts/sim/island.gd")
+const Terrain = preload("res://scripts/sim/island_geo.gd")
 const Rules = preload("res://scripts/sim/match.gd")
 const StrikePose = preload("res://scripts/fighter/strike_pose.gd")
 const SkillPose = preload("res://scripts/fighter/skill_pose.gd")

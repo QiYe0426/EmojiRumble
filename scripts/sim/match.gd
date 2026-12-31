@@ -1,7 +1,7 @@
 extends RefCounted
 ## Fixed-step authority for local play and network rooms. The renderer only
 ## consumes positions, timers and events. No collision nodes per body part.
-const Terrain = preload("res://scripts/sim/island.gd")
+const Terrain = preload("res://scripts/sim/island_geo.gd")
 const Cover = preload("res://scripts/sim/cover.gd")
 const Bomb = preload("res://scripts/sim/bomb_motion.gd")
 const COUNT := 6

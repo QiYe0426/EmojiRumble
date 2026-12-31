@@ -3,7 +3,7 @@ extends Node3D
 ## following strip for broad area attacks. No per-particle nodes or timers.
 const Rules = preload("res://scripts/sim/match.gd")
 const Faces = preload("res://scripts/fighter/fighter_view.gd")
-const Terrain = preload("res://scripts/sim/island.gd")
+const Terrain = preload("res://scripts/sim/island_geo.gd")
 const Skills = preload("res://scripts/vfx/skill_fx.gd")
 const CAP := 1024
 const LIFE := [

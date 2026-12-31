@@ -3,7 +3,7 @@ extends MeshInstance3D
 ## visual clock is reconstructed from timers replicated to both peers.
 const Rules = preload("res://scripts/sim/match.gd")
 const Cover = preload("res://scripts/sim/cover.gd")
-const Land = preload("res://scripts/sim/island.gd")
+const Land = preload("res://scripts/sim/island_geo.gd")
 const VolumeGuide = preload("res://scripts/guides/volume_guide.gd")
 var _wire := VolumeGuide.new()
 const FRIEND := Color("#28eaff")

@@ -1,7 +1,7 @@
 extends RefCounted
 ## One source of solid geometry for movement, camera, and line of sight.
-const Forts = preload("res://scripts/sim/forts.gd")
-const Ground = preload("res://scripts/sim/island.gd")
+const Forts = preload("res://scripts/sim/fort_geo.gd")
+const Ground = preload("res://scripts/sim/island_geo.gd")
 const BODY_RADIUS := 0.54
 const BODY_HEIGHT := 1.74
 const TOP_SLOP := 0.08
