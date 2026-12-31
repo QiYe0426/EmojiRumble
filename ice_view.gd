@@ -7,6 +7,7 @@ shader_type spatial;
 render_mode unshaded, depth_draw_never, cull_back;
 uniform sampler2D frost : filter_linear_mipmap,repeat_disable;
 uniform vec3 state;
+uniform vec2 fracture;
 uniform float foreground_fade = 0.;
 varying vec3 xyz;
 varying vec3 face;
@@ -20,7 +21,7 @@ void fragment() {
 	vec2 plane = n.x>n.z ? xyz.zy : xyz.xy;
 	if (n.y>0.8) { plane = xyz.xz; }
 	vec2 uv = plane*vec2(0.57,-0.565)+0.5;
-	vec2 marks = texture(frost,uv).rg;
+	vec3 marks = texture(frost,uv).rgb;
 	float crack = marks.g*smoothstep(0.01,0.60,state.y+0.10-uv.y*0.55);
 	float etching = max(marks.r,crack);
 	float edge = smoothstep(0.57,0.91,max(abs(plane.x),abs(plane.y)));
@@ -30,10 +31,15 @@ void fragment() {
 		+ (1.0-smoothstep(0.008,0.031,abs(band+0.45)))*0.57;
 	float rimlight = bevel*(0.16+0.36*max(face.y,0.0)+0.12*rim);
 	vec3 dye = mix(vec3(0.025,0.38,0.98), vec3(0.22,0.82,1.0),0.5+0.44*xyz.y);
+	// A dark lip under bright splinters keeps the first hit readable
+	// against sky as well as terrain, independently of the thaw lines.
+	float split = marks.b * fracture.x;
+	float lip = texture(frost,uv+vec2(.009,-.008)).b * fracture.x;
+	dye = mix(dye,vec3(.005,.07,.32),lip);
 	float line = 1.0-smoothstep(0.004,0.027,abs(max(abs(plane.x),abs(plane.y))-0.84));
-	float light = max(etching,max(gleam,max(line,rimlight)));
+	float light = max(max(etching,split),max(gleam,max(line,rimlight)))+fracture.y*.43;
 	ALBEDO = mix(dye, vec3(0.92,1.0,1.0),clamp(light+0.16*state.z,0.0,1.0));
-	ALPHA = clamp(0.245 + edge*0.24 + light*0.68 + bevel*0.15 + 0.11*rim + state.z*0.15,0.0,0.97);
+	ALPHA = clamp(0.245 + edge*0.24 + light*0.68 + bevel*0.15 + 0.11*rim + state.z*0.15 + lip*.44,0.0,0.97);
 	ALPHA *= 1.0-foreground_fade;
 }
 """
@@ -50,6 +56,7 @@ var _burst := SHATTER
 var _remaining := 0.0
 var _spin := 0.0
 var _scatter := 1.0
+var _crack_age := -1.
 
 
 static func _tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> void:
@@ -98,10 +105,14 @@ static func _geometry() -> void:
 
 
 static func _frost() -> Texture2D:
-	# The red and green masks store permanent etchings and thaw cracks.
+	# Red carries etchings, green thaw lines and blue the impact fracture.
 	var svg := """<svg width="256" height="256" xmlns="http://www.w3.org/2000/svg">
 	<rect width="256" height="256" fill="black"/>
 	<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+	<path stroke="blue" stroke-width="6" d="M128 0L113 48L132 67L102 111L116 127L80 158L88 180L24 232
+	M255 77L183 97L177 114L116 127L148 160L148 188L193 216L174 255"/>
+	<path stroke="blue" stroke-width="3" d="M0 97L32 115L76 101L102 111 M183 97L177 61L215 28
+	M148 160L186 164L198 154L255 194 M80 158L59 146L24 155 M132 67L160 54L155 29 M116 127L106 146L115 176L105 208"/>
 	<path stroke="red" stroke-width="5" d="M49 151V232 M14 171L84 212 M14 212L84 171
 	M35 161L49 173L63 161 M35 222L49 210L63 222 M15 188L31 181L28 165 M15 196L31 202L28 217
 	M83 188L67 181L70 165 M83 196L67 202L70 217"/>
@@ -150,10 +161,11 @@ func clear_all() -> void:
 	_remaining = 0.0
 	_age = 0.0
 	_spin = 0.0
+	_crack_age = -1.
 	visible = false
 
 
-func update_ice(p: Vector3, remaining: float, carried: bool, flying: bool, dt: float) -> void:
+func update_ice(p: Vector3, remaining: float, carried: bool, flying: bool, dt: float, cracked:=false) -> void:
 	if remaining > 0.0:
 		if _remaining <= 0.0:
 			_age = 0.0
@@ -168,18 +180,22 @@ func update_ice(p: Vector3, remaining: float, carried: bool, flying: bool, dt: f
 		if flying:
 			_spin += dt*5.1
 		var thaw := 1.0-smoothstep(0.02,0.91,remaining)
+		_crack_age = maxf(0.,_crack_age+dt) if cracked else -1.
+		var impulse := 1.-smoothstep(.0,.18,_crack_age) if cracked else 0.
+		_paint.set_shader_parameter("fracture",Vector2(float(cracked),impulse))
 		var grow := smoothstep(0.0,0.145,_age)
 		var bump := 0.054*sin(PI*clampf((_age-0.09)/0.16,0.0,1.0))
 		var h := 0.11+0.89*grow+bump
 		var w := 0.71+0.29*grow+bump*0.52
 		_box.scale = Vector3(w,h,w)
-		_box.position = Vector3(thaw*0.027*sin(93.0*_age),h,0.0)
+		_box.position = Vector3((thaw*.027+impulse*.064)*sin(93.0*_age),h,0.0)
 		_box.rotation = Vector3(0.0,_spin,0.042*sin(_age*8.0) if carried else 0.0)
 		_paint.set_shader_parameter("state",Vector3(_age,thaw,1.0-grow+0.30*thaw))
 		_scatter = 1.25 if flying else 1.0
 		return
 	if _remaining > 0.0:
 		_remaining = 0.0
+		_crack_age = -1.
 		_box.visible = false
 		_shards.visible = true
 		_burst = 0.0

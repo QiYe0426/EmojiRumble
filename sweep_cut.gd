@@ -99,7 +99,7 @@ func resume(w) -> void:
 				w._pivot_y+=offset.y
 		if hit.frozen and f.frozen>0.:
 			w.avatars[hit.id].adopt_frozen_pose(actors[hit.id])
-			w.ices[hit.id].update_ice(f.p,f.frozen,f.carried_by>=0,f.ice_flight>0,ices[hit.id]._age)
+			w.ices[hit.id].update_ice(f.p,f.frozen,f.carried_by>=0,f.ice_flight>0,ices[hit.id]._age,f.ice_cracked)
 
 static func advance(left:float,dt:float,n:int) -> float:
 	# Leave the trailing HUD in real seconds. Encode the variable length
@@ -366,7 +366,7 @@ func _actor_poses(w,dt:float) -> void:
 		var frozen:bool=(hit.frozen and contact) or hit.stuck_in_ice
 		var flash:=.0 if not contact else .45*(1.-smoothstep(.04,.39,age-contact_time(i)))
 		a.position=hit.at
-		if not hit.frozen and not hit.armored and contact and skin!=4:
+		if not hit.frozen and not hit.armored and contact and skin!=4 and (skin==1 or not hit.stuck_in_ice):
 			# Sample the opening fraction of the measured launch, including
 			# gravity, wall clearance and the rift's nonlinear pull curve.
 			var motion:=maxf(.0,t-.004)
@@ -381,7 +381,8 @@ func _actor_poses(w,dt:float) -> void:
 		if frozen:
 			var ice:=ices[hit.id]
 			var ice_age:=.35+age*.12 if hit.stuck_in_ice else (age-contact_time(i))*.49
-			ice.update_ice(a.position,Game.ICE_TIME,false,false,maxf(.0,ice_age-ice._age))
+			var cracked:=hit.ice_cracked and (contact or skin==4 or (skin==1 and not hit.core))
+			ice.update_ice(a.position,Game.ICE_TIME,false,false,maxf(.0,ice_age-ice._age),cracked)
 		var lifted:=a.position.y>Game.Cover.floor_at(a.position,a.position.y+.05)+.11
 		var player:Game.Fighter=w.game.players[hit.id]
 		a.animate_pose(dt*.12,hit.facing,0.,lifted,0.,player.hand,0.,flash,player.power,2.35,false,false,

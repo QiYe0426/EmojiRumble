@@ -173,6 +173,36 @@ async function run() {
  splash.classList.add('done');
  setTimeout(()=>splash.remove(),300);
 }
-run().catch(fail);
+async function launch() {
+ // Hold the lock beyond startGame(), which resolves as soon as Godot starts.
+ // A failed load, a game exit or closing this page frees it for the next tab.
+ if(!navigator.locks?.request)return run();
+ let acquired=false;
+ try{
+  await navigator.locks.request('emoji-rumble-game',{ifAvailable:true},lock=>{
+   if(!lock){
+    document.getElementById('rail').hidden=true;
+    label.textContent='游戏已在另一个标签页中运行';
+    hint.textContent='请切回原来的游戏，或关闭它后在这里重试。';
+    const retry=document.getElementById('retry');
+    retry.textContent='重试';
+    retry.hidden=false;
+    return;
+   }
+   acquired=true;
+   return new Promise((release,reject)=>{
+    config.onExit=release;
+    window.addEventListener('pagehide',release,{once:true});
+    run().catch(reject);
+   });
+  });
+ }catch(error){
+  if(!acquired && error.name==='SecurityError')return run();
+  throw error;
+ }
+}
+// A page restored from the back/forward cache gave up its lock on pagehide.
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
+launch().catch(fail);
 </script>
 </body></html>

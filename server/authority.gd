@@ -64,7 +64,6 @@ class Transport extends Online:
 class Arena:
 	var room := Room.new()
 	var relay := Transport.new()
-	var owner := 1
 	var frame := 0
 
 	func _init(capacity: int) -> void:
@@ -76,27 +75,32 @@ class Arena:
 		room.game.reset(0)
 		room.game.active = false
 		room.game.effect.connect(room.send_effect)
+		room.rematch.connect(_launch)
 
 	func permissions(client: Client) -> void:
-		client.deliver(PackedByteArray([1, Online.OWNER, int(owner == client.id)]))
+		client.deliver(PackedByteArray([1, Online.OWNER, int(room.owner_peer == client.id)]))
 
 	func leave(id: int) -> void:
 		relay.clients.erase(id)
+		if id == room.owner_peer and not relay.clients.is_empty():
+			room.owner_peer = relay.clients.keys()[0]
+			permissions(relay.clients[room.owner_peer])
+			if not room.seats.has(id):
+				room._send_roster()
 		room._peer_left(id)
-		if id == owner and not relay.clients.is_empty():
-			owner = relay.clients.keys()[0]
-			permissions(relay.clients[owner])
 
 	func start(id: int, number: int) -> void:
-		if id != owner or room.round_id != number or not room.seats.has(id):
+		if id!=room.owner_peer or room.round_id!=number or not room.all_ready():
+			# A player may have joined or un-readied while BEGIN was in flight.
+			relay.send(Online.frame(id,Online.START_DENIED,number,6))
 			return
-		var game := room.game
-		if game.active and (game.winner < 0 or game.sweep_left > Game.SWEEP_BANNER):
-			return
+		_launch()
+
+	func _launch() -> void:
 		# Lobby and result screens do not send the in-game input heartbeat.
 		for client: Client in relay.clients.values():
 			client.activity = Time.get_ticks_msec()
-		game.reset(room.seats[id])
+		room.game.reset(room.seats.get(room.owner_peer,0))
 		room.begin()
 		room.broadcast()
 		frame = 0
@@ -105,6 +109,10 @@ class Arena:
 		var game := room.game
 		if not game.active:
 			return
+		if game.winner>=0 and game.sweep_left<=0.:
+			room.advance_vote(dt)
+			if not game.active or game.winner<0:
+				return
 		frame += 1
 		var finished := game.winner >= 0
 		# Reuse the normal 500 ms stuck-input release and its sweep exception.
@@ -240,10 +248,25 @@ func _receive(client: Client, data: PackedByteArray) -> void:
 		arena.room._receive_frame(data)
 		if first:
 			arena.permissions(client)
+	elif client.joined and op == Online.CHOICE and data.size()==8:
+		client.changes+=1
+		if client.changes>24:
+			client.reject("rate")
+			return
+		arena.room._receive_frame(data)
 	elif client.joined and op == Online.INPUT and data.size() == Online.INPUT_BYTES:
 		arena.room._receive_frame(data)
 	elif client.joined and op == Online.BEGIN and data.size() == 6:
 		arena.start(client.id, data.decode_u32(2))
+	elif client.joined and op == Online.KICK and data.size()==Online.KICK_BYTES:
+		var target:=arena.room.kick_target(client.id,data.decode_u32(2),data[6],data.decode_u32(7))
+		if target!=0:
+			# Free the seat now. Let _remove drain the reason without
+			# touching a new connection that reuses this transport ID.
+			var guest:Client=arena.relay.clients[target]
+			guest.reject("kicked")
+			guest.number=""
+			arena.leave(target)
 	else:
 		client.reject("invalid")
 

@@ -10,10 +10,18 @@ server/node_modules/
 *.p12
 export_credentials.cfg
 
-# 保留玩法说明、构建所需的许可和截图，导出文件和演示视频放在 GitHub Releases。
+# 仅保留构建、分发所需的许可与说明。三个展示图位于 covers/。
 /发行版/*
 !/发行版/.gdignore
-!/发行版/*.txt
+!/发行版/Godot-LICENSE.txt
+!/发行版/Noto-Sans-SC-LICENSE.txt
+!/发行版/怎么玩.txt
 !/发行版/角色数据.html
-!/发行版/*.png
+
+# 本地测试、编辑器入口、旧中继和运维记录
+/tests/
+/打开编辑器.cmd
+/server/relay*.cjs
+/server/package*.json
+/server/emoji-rumble.service
 /server/OPERATIONS.local.md

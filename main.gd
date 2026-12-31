@@ -12,6 +12,7 @@ const SweepCut = preload("res://sweep_cut.gd")
 const SWEEP_DURATION := Game.SWEEP_DURATION
 const Pickup = preload("res://pickup_view.gd")
 const Room = preload("res://room.gd")
+var launch_notice_until:=0
 const GuestMotion = preload("res://guest_motion.gd")
 const NameFont = preload("res://name_font.gd")
 const PanelUI = preload("res://interface.gd")
@@ -50,6 +51,16 @@ var _launch_view := 0.0
 var guide := Guide.new()
 var telegraph := Telegraph.new()
 var ice_projection:=IceProjection.new()
+const AbilityTarget=preload("res://ability_target.gd")
+const VortexView=preload("res://vortex_view.gd")
+var vortex_view:=VortexView.new()
+var choosing_storm:=false
+var storm_angle:=0.
+var storm_cursor:=AbilityTarget.CENTER
+var step_spot:=Vector3.INF
+var _seen_blink:=PackedByteArray()
+var _picked_skill:=0
+var _picked_point:=Vector3.ZERO
 var _ice_foci:Array[IceFocus]=[]
 var ui := PanelUI.new()
 var camera := Camera3D.new()
@@ -89,12 +100,14 @@ var _reaction_kind:=PackedInt32Array()
 var _reaction_remaining:=PackedFloat32Array()
 var _launch_handoff:Dictionary={}
 var _winner_seen:=false
-var waiting_next := false
 var hazards: Array[MeshInstance3D] = []
 var knockouts := {}
 var focus_ring: MeshInstance3D
 var page := "home"
 var popup := ""
+var kick_slot := -1
+var _kick_token := 0
+var _kick_round := -1
 var me := 0
 var t := 0.0
 var notice := ""
@@ -213,6 +226,8 @@ func _ready() -> void:
 	room.assigned.connect(_assigned)
 	room.lost.connect(_disconnected)
 	room.started.connect(_start)
+	room.rematch.connect(_start.bind(true))
+	room.reselect.connect(_reselect)
 	room.sweep_ready.connect(_begin_sweep)
 	room.effect.connect(_effect)
 	room.roster_changed.connect(_apply_fighters)
@@ -229,6 +244,7 @@ func _ready() -> void:
 	add_child(guide)
 	add_child(telegraph)
 	add_child(ice_projection)
+	add_child(vortex_view)
 	ice_projection.clear()
 	_recoil.resize(Game.COUNT)
 	_contact_point.resize(Game.COUNT)
@@ -359,6 +375,15 @@ func _ground(node: Node3D, p: Vector3, lift: float) -> void:
 	node.quaternion = Quaternion.IDENTITY if base>Game.level(p)+0.08 else Quaternion(Vector3.UP, _normal(p))
 
 func _clear_combat() -> void:
+	kick_slot=-1
+	_kick_token=0
+	_kick_round=-1
+	choosing_storm=false
+	_picked_skill=0
+	step_spot=Vector3.INF
+	_seen_blink.resize(Game.COUNT)
+	_seen_blink.fill(0)
+	vortex_view.reset()
 	ranking_open=false
 	for focus in _ice_foci: focus.reset()
 	_cancel_preview()
@@ -374,7 +399,6 @@ func _clear_combat() -> void:
 	_launch_handoff.clear()
 	finale=0.
 	_winner_seen=false
-	waiting_next = false
 	for i in Game.COUNT:
 		ices[i].clear_all()
 		exits[i].visible=false
@@ -490,14 +514,12 @@ func _showcase(dt: float) -> void:
 	_ground(shadows[me], p, 0.068)
 	shadows[me].scale = Vector3.ONE * (s - jump * 0.2)
 
-func _lobby(after_round: bool = false) -> void:
+func _lobby() -> void:
 	page = "lobby"
 	popup = ""
 	player_count = game.player_count
-	# A LAN host must keep the final snapshot for peers still watching.
-	if not after_round:
-		game.reset(me)
-		game.active = false
+	game.reset(me)
+	game.active = false
 	room.apply_roster()
 	_hide_preview()
 	local_ip = "" if room.online else Room.addresses()
@@ -508,6 +530,13 @@ func _lobby(after_round: bool = false) -> void:
 		RenderingServer.frame_post_draw.connect(_show_island, CONNECT_ONE_SHOT|CONNECT_DEFERRED)
 
 func _apply_fighters() -> void:
+	if page=="lobby" and popup=="":
+		# A copy-invite confirmation should not hide the new ready count.
+		status=""
+	elif popup=="kick" and (room.round_id!=_kick_round or room.kick_token(kick_slot)!=_kick_token):
+		_close_kick()
+		status="玩家已离开，已取消踢出"
+		ui.update_field()
 	player_count = game.player_count
 	for f in game.players:
 		avatars[f.id].setup(f.skin)
@@ -563,7 +592,7 @@ func _disconnected(why: String) -> void:
 	status = why
 	ui.update_field()
 
-func _start() -> void:
+func _start(auto_rematch:=false) -> void:
 	_show_island()
 	_clear_combat()
 	page = "game"
@@ -613,7 +642,7 @@ func _start() -> void:
 	_recenter()
 	# The remote start event isn't a browser gesture. Let the guest click
 	# once to take mouse control when the host starts or restarts a round.
-	if _web and room.mode == Room.GUEST:
+	if _web and (room.mode == Room.GUEST or auto_rematch):
 		activate("pause")
 	else:
 		_mouse(true)
@@ -651,14 +680,13 @@ func _in_results() -> bool:
 	return page == "over" or (page == "game" and victory.winner >= 0)
 
 func _reselect() -> void:
-	if not _in_results() or room.start_pending:
-		return
 	_clear_combat()
 	ui.clear_transient()
 	if room.mode == Room.SINGLE:
 		_select_screen()
 	else:
-		_lobby(true)
+		_lobby()
+	_mouse(false)
 
 func _mouse(capture: bool) -> void:
 	_reset_look()
@@ -823,7 +851,7 @@ func _sight_point() -> Vector3:
 	const BODY_RADIUS_SQ:=.89*.89
 	var best:=BODY_RADIUS_SQ
 	for g in game.players:
-		if g==f or not g.active or g.dead>0. or g.stealth>0.:
+		if g==f or not g.active or g.dead>0. or g.stealth>0. or not game.visible_to(f,g.p):
 			continue
 		var delta:=g.p-f.p
 		var along:=delta.dot(ray)
@@ -981,6 +1009,10 @@ func _mouse_look(motion:Vector2) -> void:
 func _input(event: InputEvent) -> void:
 	if not _loaded:
 		return
+	if choosing_storm:
+		_storm_input(event)
+		get_viewport().set_input_as_handled()
+		return
 	# Tab is a read-only overlay. It leaves pointer capture and held attacks alone.
 	if event is InputEventKey and LocalControls.code_for(event)==KEY_TAB and page=="game" and popup=="":
 		if not event.echo:
@@ -1041,8 +1073,8 @@ func _input(event: InputEvent) -> void:
 					activate("hero_up")
 				elif code in [KEY_S,KEY_DOWN]:
 					activate("hero_down")
-				elif code in [KEY_ENTER,KEY_SPACE,KEY_KP_ENTER] and room.can_start():
-					activate("start")
+				elif code in [KEY_ENTER,KEY_SPACE,KEY_KP_ENTER]:
+					activate("start" if page=="select" or room.leads_room() else "ready")
 					return
 			elif code in [KEY_ENTER,KEY_KP_ENTER] and _in_results():
 				activate("play")
@@ -1074,9 +1106,17 @@ func _input(event: InputEvent) -> void:
 
 func _notification(what: int) -> void:
 	if what==NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		choosing_storm=false
+		_picked_skill=0
 		ranking_open=false
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT and _loaded and page == "game" and victory.winner < 0 and popup == "" and not _automated:
 		activate("pause")
+
+func _close_kick() -> void:
+	popup=""
+	kick_slot=-1
+	_kick_token=0
+	_kick_round=-1
 
 func activate(action: String) -> void:
 	status = ""
@@ -1093,16 +1133,29 @@ func activate(action: String) -> void:
 			popup = "solo"
 		"select":
 			_select_screen()
+		"confirm_kick":
+			if page!="lobby" or popup!="kick": return
+			# The occupant may leave, even while the mouse is held down.
+			var slot:=kick_slot
+			var token:=_kick_token
+			var same_round:=_kick_round==room.round_id
+			_close_kick()
+			if not same_round or not room.kick(slot,token):
+				status="座位已变动，请重新选择玩家"
+		"ready":
+			if page=="lobby":
+				room.set_ready(not room.is_ready(me))
 		"reselect":
-			_reselect()
+			if _in_results():
+				room.vote(true)
 		"play","start":
-			if _in_results() and not room.can_start() and not room.start_pending:
-				# Keep the guest's hero. Only the room owner advances the round.
-				waiting_next = true
-				if page == "game":
-					_finish()
+			if _in_results():
+				if room.mode==Room.SINGLE:
+					_start()
+				else:
+					room.vote(false)
 			elif room.online:
-				if page == "lobby" or _in_results():
+				if page == "lobby":
 					room.request_start()
 			elif room.can_start():
 				_start()
@@ -1158,6 +1211,8 @@ func activate(action: String) -> void:
 				_save_bindings()
 		"back":
 			match popup:
+				"kick":
+					_close_kick()
 				"capture","reset_bindings","swap_binding":
 					popup = "bindings"
 				"bindings":
@@ -1180,7 +1235,15 @@ func activate(action: String) -> void:
 		"quit":
 			get_tree().quit()
 		_:
-			if action.begins_with("bind:") and popup=="bindings":
+			if action.begins_with("kick:") and page=="lobby" and popup=="":
+				var slot:=action.get_slice(":",1).to_int()
+				var token:=action.get_slice(":",2).to_int()
+				if token<=0 or room.kick_token(slot)!=token: return
+				kick_slot=slot
+				_kick_token=token
+				_kick_round=room.round_id
+				popup="kick"
+			elif action.begins_with("bind:") and popup=="bindings":
 				binding_action = action.get_slice(":",1)
 				binding_slot = action.get_slice(":",2).to_int()
 				binding_candidate = 0
@@ -1211,9 +1274,64 @@ func _cancel_preview() -> void:
 		actor.set_skill_highlight(false)
 
 func _can_preview(f:Game.Fighter) -> bool:
-	return f.active and f.dead<=0. and game.countdown<=.1 and game.winner<0 and f.carrying<0 and f.skill_cd<=.15 and (f.skin!=1 or f.stealth>0.)
+	return f.active and f.dead<=0. and game.countdown<=.1 and game.winner<0 and f.carrying<0 and f.skill_cd<=.15 and (f.skin!=1 or f.stealth>0. or Game.vortex_dash(f))
+
+func _storm_input(event:InputEvent) -> void:
+	if event is InputEventMouseMotion or event is InputEventMouseButton:
+		storm_cursor=event.position
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index==MOUSE_BUTTON_LEFT:
+			var at:=AbilityTarget.map_point(storm_cursor,storm_angle)
+			if not at.is_finite(): return
+			_picked_skill=Room.POINT_TORNADO
+			_picked_point=at
+		elif event.button_index!=MOUSE_BUTTON_RIGHT:
+			return
+	elif not (event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_ESCAPE):
+		return
+	choosing_storm=false
+	_mouse(true)
+
+func _targeted_skill(f:Game.Fighter) -> bool:
+	if choosing_storm:
+		if not Game.vortex_ready(f) or f.dead>0. or game.winner>=0:
+			choosing_storm=false
+			if game.winner<0: _mouse(true)
+		return true
+	if not (_keys&Game.SKILL) or game.countdown>0. or game.winner>=0: return false
+	if Game.vortex_ready(f):
+		if Game.can_place_vortex(f):
+			choosing_storm=true
+			storm_cursor=AbilityTarget.CENTER
+			storm_angle=-yaw
+			_mouse(false)
+			_keys=Game.CANCEL
+		else:
+			_keys&=~(Game.SKILL|Game.SKILL_UP)
+		return true
+	if f.skin==3 and f.ice_steps>0 and not f.cast_pending:
+		_keys&=~(Game.SKILL|Game.SKILL_UP)
+		if Game.can_ice_step(f) and step_spot.is_finite():
+			_picked_point=step_spot
+			_picked_skill=Room.POINT_UPPER if step_spot.y>Game.level(step_spot)+.01 else Room.POINT_STEP
+		elif not step_spot.is_finite():
+			notice="请瞄准岛上可落脚的位置"
+			notice_time=.8
+		return true
+	return false
+
+func _commit_point() -> void:
+	if _picked_skill==0: return
+	if room.mode==Room.GUEST:
+		room.send_controls(Game.flat(_picked_point)/Land.RADIUS,_picked_skill)
+	elif _picked_skill==Room.POINT_TORNADO:
+		game.place_vortex(me,_picked_point)
+	else:
+		game.ice_step(me,_picked_point,_picked_skill==Room.POINT_UPPER)
+	_picked_skill=0
 
 func _skill_input(f:Game.Fighter) -> void:
+	if _targeted_skill(f): return
 	# Ice already has authoritative hold/release edges. All other skills
 	# send one cast command, including when both edges arrive in one tick.
 	if _preview_skin>=0 and (f.skin!=_preview_skin or not _can_preview(f)):
@@ -1224,7 +1342,7 @@ func _skill_input(f:Game.Fighter) -> void:
 	var up:=(_keys & Game.SKILL_UP)!=0
 	_keys &= ~(Game.SKILL | Game.SKILL_UP)
 	if down:
-		if f.skin==1 and f.stealth<=0.:
+		if f.skin==1 and f.stealth<=0. and not Game.vortex_dash(f):
 			_keys |= Game.SKILL
 			return
 		if _can_preview(f):
@@ -1248,7 +1366,7 @@ func _update_preview(f:Game.Fighter,axis:Vector3) -> void:
 	var mask:=0
 	if axis!=Vector3.ZERO:
 		for g in game.players:
-			if g!=f and Game.preview_hits(f,g,axis):
+			if g!=f and game.visible_to(f,g.p) and Game.preview_hits(f,g,axis):
 				mask|=1<<g.id
 	for actor in game.players:
 		if (mask|_preview_targets) & (1<<actor.id):
@@ -1256,10 +1374,14 @@ func _update_preview(f:Game.Fighter,axis:Vector3) -> void:
 	_preview_targets=mask
 
 func _physics_process(dt: float) -> void:
-	if page in ["over","lobby"] and game.winner >= 0 and room.mode == Room.HOST:
-		if Engine.get_physics_frames() % 12 == 0:
-			room.broadcast()
-		return
+	if page in ["game","over"] and game.winner>=0:
+		room.advance_vote(dt)
+		if not game.active or game.winner<0:
+			return
+		if page=="over" and room.mode==Room.HOST:
+			if Engine.get_physics_frames() % 12 == 0:
+				room.broadcast()
+			return
 	if page != "game" or (room.mode == Room.SINGLE and popup != ""):
 		return
 	# The camera revisits the recorded contacts while gameplay is paused.
@@ -1282,6 +1404,7 @@ func _physics_process(dt: float) -> void:
 		_reset_orbit = true
 	_was_dead = not alive
 	_skill_input(game.players[me])
+	_commit_point()
 	var dir := Vector3.ZERO
 	if popup == "":
 		var steer := float(controls.down("turn_right")) - float(controls.down("turn_left"))
@@ -1348,7 +1471,7 @@ func _process(dt: float) -> void:
 		_pending_motion=Vector2.ZERO
 	_report_age+=dt
 	# Esc may be consumed by the browser when it releases pointer lock.
-	if _web and page == "game" and victory.winner < 0 and popup == "" and Time.get_ticks_msec() > _lock_deadline:
+	if _web and page == "game" and not choosing_storm and victory.winner < 0 and popup == "" and Time.get_ticks_msec() > _lock_deadline:
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			activate("pause")
 	notice_time = maxf(0, notice_time - dt)
@@ -1359,6 +1482,8 @@ func _process(dt: float) -> void:
 	elif page in ["game","over"] and not frozen:
 		if game.winner>=0 and not _winner_seen:
 			_winner_seen=true
+			choosing_storm=false
+			vortex_view.reset()
 			for focus in _ice_foci: focus.reset()
 			ice_frame.reset()
 		# A final state can overtake the reliable contact record on LAN.
@@ -1370,6 +1495,7 @@ func _process(dt: float) -> void:
 		if room.mode!=Room.GUEST:
 			game.sweep_left=finale
 		if finale>SweepCut.BANNER and game.sweep!=null:
+			vortex_view.reset()
 			if sweep_cut.play(self,finale,dt):
 				audio.play_cue("shock",.64)
 			pose_sampled.emit(dt)
@@ -1458,7 +1584,7 @@ func _update_camera(dt: float) -> void:
 	# backing into a hill, by raising the entire sight line, never clipping it.
 	var near := 0.0
 	for g in game.players:
-		if not g.active or g.id == me or g.dead>0 or g.stealth>0.:
+		if not g.active or g.id == me or g.dead>0 or g.stealth>0. or not game.visible_to(f,g.p):
 			continue
 		var dist := Game.flat(g.p-f.p).length()
 		near = maxf(near,1.0-smoothstep(2.0,5.4,dist))
@@ -1580,6 +1706,9 @@ func _update_camera(dt: float) -> void:
 			ice_frame.reset()
 	if telegraph.visible:
 		telegraph.update(game,me,debug_mode,preview)
+	step_spot=AbilityTarget.ice_point(camera,sight_pixel()) if f.ice_steps>0 and Game.can_ice_step(f) else Vector3.INF
+	if page=="game" and game.winner<0:
+		vortex_view.sample(game,me,camera,dt)
 	for item in goodies:
 		if item.visible:
 			item.face_camera(camera)
@@ -1587,7 +1716,7 @@ func _update_camera(dt: float) -> void:
 		projectiles[i].show_projectile(game.bombs[i],camera,minf(_snapshot_time,1./30.) if room.mode==Room.GUEST else .0)
 	for player in game.players:
 		var held:=held_bombs[player.id]
-		held.visible=player.active and player.dead<=0. and player.held==Game.BOMB and not _concealed(player)
+		held.visible=player.active and player.dead<=0. and player.held==Game.BOMB and not _concealed(player) and game.visible_to(f,player.p)
 		if held.visible:
 			held.show_held(avatars[player.id],player.bomb_age,camera)
 
@@ -1736,8 +1865,18 @@ func _update_world(dt: float) -> void:
 		a.rotation = Vector3.ZERO
 		a.scale = Vector3.ONE
 		var between:=subframe if f.hitstop<=0 else 0.0
+		# The sound cue and the snapshot travel on different channels.
+		# Snap on the position packet, even if a cue arrives late or is lost.
+		var blink:=_seen_blink[f.id]!=f.blink_serial
+		if blink:
+			_seen_blink[f.id]=f.blink_serial
+			_launch_handoff.erase(f.id)
+			_lifts.erase(f.id)
+			if f.id==me:
+				_reset_orbit=true
+				_guest_motion.clear()
 		if room.mode==Room.GUEST:
-			if entering or first_snapshot or dt<=0. or game.winner>=0:
+			if blink or entering or first_snapshot or dt<=0. or game.winner>=0:
 				a.position=f.p
 			else:
 				a.position=_guest_motion.sample(f,f.id==me,a.position,_snapshot_time,dt)
@@ -1791,7 +1930,7 @@ func _update_world(dt: float) -> void:
 			impact.demon_target(f.id,a.position,sink,1.0-pull)
 		var strain:=smoothstep(0.04,0.48,pull)*(1-smoothstep(0.70,1.0,pull))
 		a.set_pull(f.impact_dir,strain,f.carrying>=0,1.0-pull if pull>0 else -1.0,remaining)
-		ices[f.id].update_ice(a.position,f.frozen,f.carried_by>=0,f.ice_flight>0,dt)
+		ices[f.id].update_ice(a.position,f.frozen,f.carried_by>=0,f.ice_flight>0,dt,f.ice_cracked)
 		a.animate_pose(0.0 if f.hitstop>0 or f.frozen>0 else dt, forward, 0 if pull>0 or f.frozen>0 else minf(10.0, Game.flat(f.v).length()), not f.grounded, fist, f.hand,
 			maxf(0.0,maxf((f.dash-between)/0.145,(f.lunge-between)/0.22)), maxf(0,f.flash-between)/Game.HIT_TIME, f.power, reach,
 			false, f.diving, _recoil[f.id], dt, windup,f.impact_dir,progress,_glove_target(f,dt),f.punch_pending,
@@ -1827,7 +1966,7 @@ func _update_world(dt: float) -> void:
 	for i in goodies.size():
 		var d := game.drops[i]
 		var view := goodies[i]
-		if d.delay > 0:
+		if d.delay > 0 or not game.visible_to(game.players[me],d.p):
 			view.visible = false
 		elif not view.visible or view.kind_id != d.kind or view.position.distance_squared_to(d.p) > 0.001:
 			view.visible = true
@@ -1842,6 +1981,15 @@ func _update_world(dt: float) -> void:
 				_warning_ring(hazards[i], b.end)
 			var remaining := Game.BOMB_FUSE-b.age
 			hazards[i].visible = remaining>1. or cos(remaining*TAU*7.0)>-0.55
+	if game.blinded(game.players[me]):
+		for g in game.players:
+			if not g.active or game.visible_to(game.players[me],g.p): continue
+			avatars[g.id].hide()
+			shadows[g.id].hide()
+			hammers[g.id].hide()
+			exits[g.id].hide()
+			ices[g.id].hide()
+			_ice_foci[g.id].hide()
 
 func _stop_punch(f:Game.Fighter, a:Face) -> void:
 	# Resolve only after every face has its final world transform. A defender

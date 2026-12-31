@@ -25,6 +25,7 @@ class IceLanes:
 	var cut:Dictionary[Vector3,float] = {}
 	var faces:=PackedVector3Array()
 	var rim:=PackedVector3Array()
+	var splits_left:=144
 
 	# Terrain and structures are fixed. Stationary aim, the release flash
 	# and subsequent replay frames can reuse exactly the same clipped rays.
@@ -65,7 +66,9 @@ class IceLanes:
 		if absf(cut[a]-cut[b])<2. or a.distance_squared_to(b)<.012:
 			return Vector3.INF
 		var ray:=(a+b)*.5
-		if a.length_squared()>.9999 and b.length_squared()>.9999:
+		# Only the actual rim follows an arc. Projecting a diagonal back
+		# onto the rim can reproduce the opposite vertex indefinitely.
+		if a.length_squared()>.9999 and b.length_squared()>.9999 and a.dot(b)>.96:
 			ray=ray.normalized()
 		if not cut.has(ray):
 			if cut.size()>=73:
@@ -73,22 +76,21 @@ class IceLanes:
 			cut[ray]=Rules.ice_lane_length(origin,axis,ray)
 		return ray
 
-	func _triangle(a:Vector3,b:Vector3,c:Vector3) -> void:
-		var mid:=_mid(a,b)
-		if mid!=Vector3.INF:
-			_triangle(a,mid,c)
-			_triangle(mid,b,c)
-			return
-		mid=_mid(b,c)
-		if mid!=Vector3.INF:
-			_triangle(b,mid,a)
-			_triangle(mid,c,a)
-			return
-		mid=_mid(c,a)
-		if mid!=Vector3.INF:
-			_triangle(c,mid,b)
-			_triangle(mid,a,b)
-			return
+	func _triangle(a:Vector3,b:Vector3,c:Vector3,depth:=0) -> void:
+		# A cached midpoint doesn't cost a ray, but still costs two
+		# triangles. Bound subdivision independently of the ray budget.
+		if depth<8 and splits_left>0:
+			for edge in 3:
+				var mid:=_mid(a,b)
+				if mid!=Vector3.INF and not mid.is_equal_approx(c):
+					splits_left-=1
+					_triangle(a,mid,c,depth+1)
+					_triangle(mid,b,c,depth+1)
+					return
+				var swap:=a
+				a=b
+				b=c
+				c=swap
 		if maxf(cut[a],maxf(cut[b],cut[c]))>0.:
 			faces.append(a)
 			faces.append(b)

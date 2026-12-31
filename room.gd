@@ -7,21 +7,27 @@ const PORT := 28426
 const SINGLE := 0
 const HOST := 1
 const GUEST := 2
-# v14 carries stealth and fixed-point pitch up to vertical aim.
-const STATE_VERSION := 14
+# v15 adds lobby voting, targeted skills and hero-specific combat state.
+const STATE_VERSION := 15
 const HEADER_BYTES := 18
 const SWEEP_CUE := 255
 const SWEEP_BYTES := 38
 const CONTACT_BYTES := 78
-const PLAYER_BYTES := 130
-const DROP_BYTES := 16
+# Six players and six drops. Store the static pickup coordinates to the
+# nearest millimetre, leaving six more bytes per player within 1200 bytes.
+const PLAYER_BYTES := 136
+const DROP_BYTES := 10
 const BOMB_BYTES := 30
 const CLOUD_BYTES := 20
 const MAX_PULL_SECONDS := 0.20
 const ACTIONS := (Game.JUMP | Game.DASH | Game.DOWN | Game.UP | Game.USE |
 	Game.SKILL | Game.SKILL_UP | Game.THROW_BTN | Game.DIVE | Game.CANCEL)
-# v14 peers already mask out these six unused bits in the 16-bit button
-# field. Zero retains the original direction-only release on either transport.
+# Tags always accompany SKILL_UP. Standalone point actions use the same
+# reliable sequence, carrying x/z in the movement fields for one message.
+const POINT_TORNADO := 0x1000
+const POINT_STEP := 0x2000
+const POINT_UPPER := 0x3000
+const POINT_ACTIONS := [POINT_TORNADO,POINT_STEP,POINT_UPPER]
 const ICE_FRAME_BITS := 0xf120
 const FACING_CUES := [Game.SWING, Game.SPECIAL, Game.FROST_FAN,
 	Game.THROW, Game.SLAM, Game.REFLECT, Game.LUNGE, Game.WINDUP, Game.PIERCE,
@@ -34,6 +40,19 @@ var nickname := ""
 var skins := PackedByteArray([0,1,2,3,4,5])
 var names := PackedStringArray(["","","","","",""])
 var _human_mask := 0
+var ready_mask := 0
+var owner_peer := 1
+var owner_slot := -1
+# Occupancy numbers are independent of reusable transport IDs, nicknames
+# and heroes. A confirmation for a departed guest cannot remove a replacement.
+var _occupants:=PackedInt64Array([0,0,0,0,0,0])
+var _next_occupant:=0
+var _departing:={}
+const VOTE_SECONDS := 10.0
+enum Choice { NOT_READY, READY, KEEP, RESELECT }
+var vote_left := 0.
+var votes_cast := 0
+var votes_change := 0
 var game: Game
 var last_seen := {}
 var updates := 0
@@ -57,6 +76,8 @@ signal assigned(slot: int)
 signal roster_changed
 signal lost(reason: String)
 signal started
+signal reselect
+signal rematch
 signal sweep_ready(remaining: float)
 signal effect(cue: int, at: Vector3, who: int, value: int, victim: int)
 
@@ -86,7 +107,12 @@ func close() -> void:
 	_sweep_id = 0
 	_snapshot_sweep_id = 0
 	seats.clear()
+	_occupants.fill(0)
+	_departing.clear()
 	_human_mask = 0
+	owner_peer = 1
+	owner_slot = -1
+	_reset_choices()
 	for slot in Game.COUNT:
 		skins[slot] = slot
 		names[slot] = ""
@@ -179,13 +205,58 @@ static func clean_name(raw: String) -> String:
 func _host_seat(skin: int) -> void:
 	preferred = skin
 	var slot := skin if game.player_count == Game.COUNT else 0
-	seats[1] = slot
+	_take_seat(1,slot)
 	_human_mask = 1 << slot
+	owner_slot = slot
 	skins[slot] = skin
 	names[slot] = clean_name(nickname)
 
 func _can_select() -> bool:
-	return not game.active or game.winner >= 0
+	return not game.active
+
+func _take_seat(peer:int,slot:int) -> void:
+	seats[peer]=slot
+	_next_occupant=(_next_occupant%0xffffffff)+1
+	_occupants[slot]=_next_occupant
+
+func _guest_token(slot:int) -> int:
+	if not game or game.active or vote_left>0. or slot<0 or slot>=game.player_count or slot==owner_slot:
+		return 0
+	return _occupants[slot] if _human_mask & (1<<slot) else 0
+
+func kick_token(slot:int) -> int:
+	return _guest_token(slot) if leads_room() and not start_pending else 0
+
+func kick_target(sender:int,number:int,slot:int,token:int) -> int:
+	# Only the authority resolves a seat to an actual transport peer.
+	if mode!=HOST or sender!=owner_peer or not seats.has(sender) or number!=round_id:
+		return 0
+	if token<=0 or token!=_guest_token(slot):
+		return 0
+	var target:Variant=seats.find_key(slot)
+	return int(target) if target!=null and target!=sender else 0
+
+func kick(slot:int,token:int) -> bool:
+	if token<=0 or token!=kick_token(slot):
+		return false
+	if online:
+		_relay.send(Online.kick(round_id,slot,token))
+		return true
+	var target:=kick_target(1,round_id,slot,token)
+	if target==0:
+		return false
+	# Flush the reliable reason before ENet closes the connection. Ignore
+	# any late profile updates from this guest during the drain.
+	var peer:=multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	_departing[target]=true
+	_removed.rpc_id(target)
+	_release_seat(target)
+	peer.get_peer(target).peer_disconnect_later()
+	return true
+
+@rpc("authority", "call_remote", "reliable")
+func _removed() -> void:
+	_fail(Online.ERRORS["kicked"])
 
 func select_fighter(skin: int, label: String) -> void:
 	if not _can_select() or start_pending or mode == SINGLE or connecting or skin < 0 or skin >= Game.COUNT:
@@ -256,6 +327,8 @@ func _receive_frame(data: PackedByteArray) -> void:
 	if mode == HOST and sender >= 1 and sender <= Game.COUNT:
 		if op == Online.HELLO and data.size() >= 3 and data.size() <= 27 and data[2] < Game.COUNT:
 			_admit(sender, data[2],data.slice(3).get_string_from_utf8())
+		elif op == Online.CHOICE and data.size()==8:
+			_apply_choice(sender, data.decode_u32(2), data[6], data[7])
 		elif op == Online.INPUT and data.size() == Online.INPUT_BYTES:
 			_apply_input(data.decode_u32(2), data.decode_u32(6),
 				Vector2(data.decode_float(12), data.decode_float(16)), data.decode_u16(10),
@@ -288,6 +361,12 @@ func _receive_frame(data: PackedByteArray) -> void:
 		return
 	var number := data.decode_u32(2)
 	match op:
+		Online.POLL:
+			if data.size()==10:
+				_poll_votes(number, data[6], data[7], data.decode_u16(8))
+		Online.START_DENIED:
+			if data.size()==6 and number==round_id:
+				start_pending=false
 		Online.BEGIN:
 			if data.size() == 6 and number > round_id:
 				_begin(number)
@@ -329,7 +408,20 @@ func _send_roster() -> void:
 	_human_mask = 0
 	for slot in seats.values():
 		_human_mask |= 1 << int(slot)
-	var payload := PackedByteArray([_human_mask, game.player_count])
+	owner_slot = seats.get(owner_peer,-1)
+	ready_mask &= needs_ready()
+	votes_cast &= _human_mask
+	votes_change &= _human_mask
+	# Every idle roster includes the authoritative round for peers joining
+	# a reselect lobby. The previous round's final state can arrive late.
+	var payload := PackedByteArray([_human_mask, game.player_count, ready_mask, int(game.active),0,0,0,0])
+	payload.encode_u32(4,round_id)
+	payload.append(owner_slot+1)
+	if online:
+		# The WSS owner is a client. LAN hosts already have the serials.
+		payload.resize(9+4*Game.COUNT)
+		for slot in Game.COUNT:
+			payload.encode_u32(9+4*slot,_occupants[slot])
 	for slot in Game.COUNT:
 		var label := names[slot].to_utf8_buffer()
 		payload.append(skins[slot])
@@ -364,8 +456,13 @@ func _send_begin(to: int = 0) -> void:
 		_begin.rpc(round_id)
 
 func _peer_left(id: int) -> void:
+	_departing.erase(id)
+	_release_seat(id)
+
+func _release_seat(id:int) -> void:
 	if mode == HOST and seats.has(id):
 		var slot := int(seats[id])
+		_occupants[slot]=0
 		names[slot] = ""
 		if not game.active:
 			skins[slot] = slot
@@ -387,7 +484,7 @@ func _hello(skin: int,version:int=0,label:String="") -> void:
 	_admit(id, skin, label)
 
 func _admit(id: int, skin: int, label: String) -> void:
-	if skin < 0 or skin >= Game.COUNT:
+	if skin < 0 or skin >= Game.COUNT or _departing.has(id):
 		return
 	if seats.has(id):
 		if not _can_select():
@@ -396,6 +493,8 @@ func _admit(id: int, skin: int, label: String) -> void:
 		var next_name := clean_name(label)
 		if skins[slot] == skin and names[slot] == next_name:
 			return
+		if skins[slot] != skin:
+			ready_mask &= ~(1<<slot)
 		skins[slot] = skin
 		names[slot] = next_name
 		_send_roster()
@@ -406,7 +505,7 @@ func _admit(id: int, skin: int, label: String) -> void:
 	for offset in capacity:
 		var candidate := posmod(first + offset, capacity)
 		if not seats.values().has(candidate):
-			seats[id] = candidate
+			_take_seat(id,candidate)
 			skins[candidate] = skin
 			names[candidate] = clean_name(label)
 			var f := game.players[candidate]
@@ -422,6 +521,8 @@ func _admit(id: int, skin: int, label: String) -> void:
 				if game.sweep_left>0. and game.sweep!=null:
 					_send_sweep(id)
 				_send_state(id)
+				if vote_left>0.:
+					_send_votes()
 			return
 	if online:
 		_relay.send(PackedByteArray([id, Online.WELCOME, 255, capacity]))
@@ -430,11 +531,20 @@ func _admit(id: int, skin: int, label: String) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _roster(payload: PackedByteArray) -> void:
-	if not joined or payload.size()<2 or payload[1]!=game.player_count or payload[0] >= (1 << game.player_count):
+	if not joined or payload.size()<9 or payload[1]!=game.player_count or payload[0] >= (1 << game.player_count):
+		return
+	var number:=payload.decode_u32(4)
+	if number<round_id or payload[2] & ~payload[0] or payload[3]>1 or payload[8]>game.player_count:
 		return
 	var next_skins := PackedByteArray()
 	var next_names := PackedStringArray()
-	var i := 2
+	var next_occupants:=PackedInt64Array()
+	var i := 9
+	if online:
+		if payload.size()<i+4*Game.COUNT: return
+		for slot in Game.COUNT:
+			next_occupants.append(payload.decode_u32(i))
+			i+=4
 	for slot in Game.COUNT:
 		if i+2 > payload.size() or payload[i] >= Game.COUNT:
 			return
@@ -447,8 +557,17 @@ func _roster(payload: PackedByteArray) -> void:
 	if i != payload.size():
 		return
 	_human_mask = payload[0]
+	owner_slot = payload[8]-1
+	ready_mask = payload[2]
+	votes_cast &= _human_mask
+	votes_change &= _human_mask
 	skins = next_skins
 	names = next_names
+	if online: _occupants=next_occupants
+	if not payload[3]:
+		round_id=number
+		if game.active:
+			_return_to_lobby()
 	apply_roster()
 
 @rpc("authority", "call_remote", "reliable")
@@ -466,10 +585,128 @@ func _welcome(slot: int,version:int=0,capacity:int=Game.COUNT) -> void:
 	joined = true
 	assigned.emit(slot)
 
+func leads_room() -> bool:
+	return (mode==HOST and not online) or (mode==GUEST and joined and is_owner)
+
+func is_ready(slot:int) -> bool:
+	return bool(ready_mask & (1<<slot))
+
+func needs_ready() -> int:
+	return _human_mask & ~(1<<owner_slot) if owner_slot>=0 else _human_mask
+
+func all_ready() -> bool:
+	return not game.active and owner_slot>=0 and ready_mask==needs_ready()
+
 func can_start() -> bool:
-	if not online:
-		return mode != GUEST
-	return mode == GUEST and joined and is_owner and not start_pending and (not game.active or game.winner >= 0)
+	return mode==SINGLE or (leads_room() and not start_pending and all_ready())
+
+func _reset_choices() -> void:
+	ready_mask=0
+	votes_cast=0
+	votes_change=0
+	vote_left=0.
+	start_pending=false
+
+func set_ready(value:bool) -> void:
+	if not game.active and mode==GUEST and not is_owner and not start_pending:
+		_submit_choice(Choice.READY if value else Choice.NOT_READY)
+
+func vote(change:bool) -> void:
+	if vote_left>0.:
+		_submit_choice(Choice.RESELECT if change else Choice.KEEP)
+
+func _submit_choice(choice:int) -> void:
+	if mode==SINGLE:
+		_resolve_vote(choice==Choice.RESELECT)
+	elif mode==HOST:
+		_apply_choice(1,round_id,choice,preferred)
+	elif joined:
+		if online:
+			var data:=Online.frame(1,Online.CHOICE,round_id,8)
+			data[6]=choice
+			data[7]=preferred
+			_relay.send(data)
+		else:
+			_choose.rpc_id(1,round_id,choice,preferred)
+
+@rpc("any_peer", "call_remote", "reliable")
+func _choose(number:int,choice:int,skin:int) -> void:
+	_apply_choice(multiplayer.get_remote_sender_id(),number,choice,skin)
+
+func _apply_choice(peer:int,number:int,choice:int,skin:int) -> void:
+	if mode!=HOST or number!=round_id or not seats.has(peer):
+		return
+	var slot:int=seats[peer]
+	var bit:=1<<slot
+	if not game.active and choice in [Choice.READY,Choice.NOT_READY]:
+		if peer==owner_peer or skin!=skins[slot] or is_ready(slot)==(choice==Choice.READY):
+			return
+		ready_mask ^= bit
+		_send_roster()
+	elif vote_left>0. and choice in [Choice.KEEP,Choice.RESELECT]:
+		if votes_cast & bit and bool(votes_change & bit)==(choice==Choice.RESELECT):
+			return
+		votes_cast |= bit
+		votes_change = (votes_change | bit) if choice==Choice.RESELECT else (votes_change & ~bit)
+		_send_votes()
+
+func _send_votes() -> void:
+	var ms:=clampi(ceili(vote_left*1000.),1,10000)
+	if online:
+		var data:=Online.frame(0,Online.POLL,round_id,10)
+		data[6]=votes_cast
+		data[7]=votes_change
+		data.encode_u16(8,ms)
+		_relay.send(data)
+	else:
+		_poll_votes.rpc(round_id,votes_cast,votes_change,ms)
+
+@rpc("authority", "call_remote", "reliable")
+func _poll_votes(number:int,cast:int,change:int,ms:int) -> void:
+	if not joined or not game.active or number!=round_id or cast & ~_human_mask or change & ~cast or ms<=0 or ms>10000:
+		return
+	votes_cast=cast
+	votes_change=change
+	vote_left=ms/1000.
+
+static func count_seats(mask:int) -> int:
+	var count:=0
+	for seat in Game.COUNT:
+		count+=int(bool(mask & (1<<seat)))
+	return count
+
+func voter_count() -> int:
+	return 1 if mode==SINGLE else count_seats(_human_mask)
+
+func advance_vote(dt:float) -> void:
+	if mode==GUEST:
+		# Prediction is just for the clock. Only the host changes rounds.
+		if vote_left>0.: vote_left=maxf(.001,vote_left-dt)
+		return
+	if not game.active or game.winner<0 or game.sweep_left>0.:
+		return
+	if vote_left<=0.:
+		vote_left=VOTE_SECONDS
+		if mode==HOST: _send_votes()
+	vote_left-=dt
+	if vote_left<.00001 or (mode==HOST and _human_mask!=0 and votes_cast==_human_mask):
+		_resolve_vote(count_seats(votes_change)*2>voter_count())
+
+func _resolve_vote(change:bool) -> void:
+	if change:
+		_return_to_lobby()
+		if mode==HOST: _send_roster()
+	else:
+		_reset_choices()
+		rematch.emit()
+
+func _return_to_lobby() -> void:
+	_reset_choices()
+	game.active=false
+	game.winner=-1
+	game.sweep=null
+	game.sweep_left=0.
+	reselect.emit()
 
 func request_start() -> bool:
 	# The request names the current round. Only the server advances it;
@@ -481,6 +718,7 @@ func request_start() -> bool:
 	return true
 
 func begin() -> void:
+	_reset_choices()
 	if mode == HOST:
 		round_id += 1
 		_sweep_id = 0
@@ -493,7 +731,7 @@ func begin() -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _begin(number: int) -> void:
-	start_pending = false
+	_reset_choices()
 	round_id = number
 	_sweep_id = 0
 	_snapshot_sweep_id = 0
@@ -515,7 +753,8 @@ func send_controls(dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, thr
 	var pitch := Game.elevation(look)
 	# Every direction references the last reliable action it followed. ENet orders
 	# each channel separately, so a move can otherwise overtake a press/release.
-	buttons &= ACTIONS
+	if buttons not in POINT_ACTIONS:
+		buttons &= ACTIONS
 	if buttons & Game.SKILL_UP and ice_clock>=0.:
 		buttons |= _ice_tag(ice_clock)
 	if buttons:
@@ -575,7 +814,9 @@ func _apply_input(number: int, sequence: int, dir: Vector2, buttons: int, look: 
 	if absf(dir.x) > 1.01 or absf(dir.y) > 1.01 or look.length_squared() > 1.02:
 		return
 	var ice_tag:=buttons & ICE_FRAME_BITS
-	buttons &= ACTIONS
+	var target_action:=buttons in POINT_ACTIONS
+	if not target_action:
+		buttons &= ACTIONS
 	var accepted := int(_accepted_actions.get(id, 0))
 	if buttons:
 		if sequence <= accepted:
@@ -584,6 +825,13 @@ func _apply_input(number: int, sequence: int, dir: Vector2, buttons: int, look: 
 	elif sequence != accepted:
 		return
 	last_seen[id] = Time.get_ticks_msec()
+	if target_action:
+		var point:=Vector3(dir.x,0.,dir.y)*Game.Terrain.RADIUS
+		if buttons==POINT_TORNADO:
+			game.place_vortex(seats[id],point)
+		else:
+			game.ice_step(seats[id],point,buttons==POINT_UPPER)
+		return
 	# The two horizontal components are a unit heading even at the poles.
 	# Preserve the previous yaw for an exactly vertical, headingless ray.
 	var heading:=Vector3(look.x, 0, look.y).normalized()
@@ -648,7 +896,7 @@ func _pack_sweep() -> PackedByteArray:
 	var i := SWEEP_BYTES
 	for hit in shot.hits:
 		data[i] = hit.id
-		data[i+1] = int(hit.frozen) | int(hit.armored)<<1 | int(hit.core)<<2 | int(hit.stuck_in_ice)<<3
+		data[i+1] = int(hit.frozen) | int(hit.armored)<<1 | int(hit.core)<<2 | int(hit.stuck_in_ice)<<3 | int(hit.ice_cracked)<<4
 		data.encode_float(i+2,hit.time)
 		_put_vector(data,i+6,hit.at)
 		_put_vector(data,i+18,hit.facing)
@@ -684,7 +932,7 @@ func _receive_sweep(number: int, data: PackedByteArray) -> void:
 		return
 	var seen := 1<<shot.caster
 	for i in range(SWEEP_BYTES,data.size(),CONTACT_BYTES):
-		if data[i]>=game.player_count or seen&(1<<data[i]) or data[i+1]>15:
+		if data[i]>=game.player_count or seen&(1<<data[i]) or data[i+1]>31:
 			return
 		seen |= 1<<data[i]
 		for offset in range(i+2,i+CONTACT_BYTES,4):
@@ -696,7 +944,8 @@ func _receive_sweep(number: int, data: PackedByteArray) -> void:
 		hit.armored = bool(data[i+1]&2)
 		hit.core = bool(data[i+1]&4)
 		hit.stuck_in_ice = bool(data[i+1]&8)
-		if hit.stuck_in_ice and (hit.frozen or hit.core or shot.skin not in [1,4]):
+		hit.ice_cracked = bool(data[i+1]&16)
+		if (hit.stuck_in_ice and hit.frozen) or (hit.ice_cracked and not hit.stuck_in_ice):
 			return
 		hit.time = data.decode_float(i+2)
 		if hit.time<0. or hit.time>8.:
@@ -823,6 +1072,7 @@ static func _put_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> void
 	# preserve all 30 physics steps without changing the snapshot size.
 	data[i+68] = int(f.bolt>0.) | (int(f.strike_bomb)<<1) | (clampi(roundi(f.wall_stun*60.),0,63)<<2)
 	data[i+69] = clampi(roundi(f.paralysis*240.),1,120) if f.paralysis>0. else 0
+	data[i+69] |= int(f.ice_cracked)<<7
 	data.encode_half(i+70, f.skill_cd)
 	data.encode_half(i+72, f.frozen)
 	data.encode_half(i+74, f.cast)
@@ -831,7 +1081,9 @@ static func _put_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> void
 	# These timers belong to different heroes. Keep the 1200-byte ceiling
 	# for a full roster, including the longest victory replay.
 	if f.skin==1:
-		data.encode_u16(i+80,roundi(f.stealth*60.))
+		data.encode_u16(i+80,roundi(f.stealth*60.) | f.devil_energy<<9 | (roundi(f.vortex_left*60.)>>8)<<12)
+	elif f.skin==2:
+		data.encode_u16(i+80,roundi(f.hunt*60.))
 	else:
 		data.encode_half(i+80, f.ice_charge)
 	data.encode_half(i+82, f.slowed)
@@ -855,6 +1107,18 @@ static func _put_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> void
 	data.encode_u16(i+120,f.hp)
 	_put_half_vector(data,i+122,f.strike_offset)
 	data.encode_u16(i+128,roundi(f.bomb_age*60.))
+	data[i+130]=clampi(roundi(f.bleeding*60.),0,180)
+	if f.skin==1:
+		data.encode_s16(i+131,roundi(f.vortex_center.x*1000.))
+		data.encode_s16(i+133,roundi(f.vortex_center.z*1000.))
+		data[i+135]=roundi(f.vortex_left*60.)&255
+	elif f.skin==2:
+		for index in Game.COUNT:
+			if index!=f.id:
+				data[i+131+index-int(index>f.id)]=f.hunt_damage[index]
+	elif f.skin==3:
+		data[i+131]=f.ice_steps
+		data[i+132]=f.blink_serial
 
 static func _read_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> void:
 	f.p = _vector(data, i)
@@ -899,7 +1163,8 @@ static func _read_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> voi
 	f.hammer = data.decode_half(i+66)
 	f.bolt = float(data[i+68]&1)
 	f.strike_bomb = bool(data[i+68]&2)
-	f.paralysis = data[i+69]/240.
+	f.paralysis = (data[i+69]&127)/240.
+	f.ice_cracked=bool(data[i+69]&128)
 	f.skill_cd = data.decode_half(i+70)
 	f.frozen = data.decode_half(i+72)
 	f.cast = data.decode_half(i+74)
@@ -908,7 +1173,23 @@ static func _read_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> voi
 	f.strike_kick = bool(links & 32768)
 	f.combo_left = data.decode_half(i+78)
 	f.skin = data[i+116]
-	f.stealth = data.decode_u16(i+80)/60. if f.skin==1 else 0.
+	var hero:=data.decode_u16(i+80)
+	f.stealth = (hero&511)/60. if f.skin==1 else 0.
+	f.devil_energy=(hero>>9)&7 if f.skin==1 else 0
+	f.vortex_left=(((hero>>12)<<8)|data[i+135])/60. if f.skin==1 else 0.
+	if f.vortex_left>0.:
+		f.vortex_center=Vector3(data.decode_s16(i+131)*.001,0.,data.decode_s16(i+133)*.001)
+		f.vortex_center.y=Game.level(f.vortex_center)
+	else:
+		f.vortex_center=Vector3.ZERO
+	f.bleeding=data[i+130]/60.
+	f.reset_hunt(hero/60. if f.skin==2 else 0.)
+	if f.skin==2:
+		for index in Game.COUNT:
+			if index!=f.id:
+				f.hunt_damage[index]=data[i+131+index-int(index>f.id)]
+	f.ice_steps=data[i+131] if f.skin==3 else 0
+	f.blink_serial=data[i+132] if f.skin==3 else 0
 	f.ice_charge = roundi(data.decode_half(i+80)*60.)/60. if f.skin==3 else 0.
 	f.slowed = data.decode_half(i+82)
 	f.attack_pitch = data.decode_s16(i+84)*Game.MAX_ELEVATION/32767.
@@ -957,10 +1238,11 @@ func pack() -> PackedByteArray:
 		_put_fighter(data, i, f)
 		i += PLAYER_BYTES
 	for d in game.drops:
-		_put_vector(data, i, d.p)
-		data.encode_half(i+12, d.delay)
-		data[i+14] = d.kind
-		data[i+15] = d.swapped_by + 1
+		for axis in 3:
+			data.encode_s16(i+2*axis,roundi(d.p[axis]*1000.))
+		data.encode_half(i+6, d.delay)
+		data[i+8] = d.kind
+		data[i+9] = d.swapped_by + 1
 		i += DROP_BYTES
 	if replay:
 		_put_vector(data,i,game.winning_origin)
@@ -1021,10 +1303,23 @@ static func _valid_snapshot(data: PackedByteArray) -> bool:
 		var active:=player<data[12]
 		if data.decode_s16(i+84)==-32768:
 			return false
+		var hero:=data.decode_u16(i+80)
+		if data[i+130]>180: return false
 		if data[i+116]==1:
-			var stealth_ticks:=data.decode_u16(i+80)
+			var stealth_ticks:=hero&511
+			var storm:=((hero>>12)<<8)|data[i+135]
+			if storm>600 or ((hero>>9)&7)>Game.VORTEX_COST:
+				return false
+			if storm>0 and Vector2(data.decode_s16(i+131),data.decode_s16(i+133)).length()>Game.Terrain.RADIUS*1000.+1.:
+				return false
 			if stealth_ticks>roundi(Game.STEALTH_TIME*60.) or (stealth_ticks>0 and (not active or data.decode_half(i+52)>0. or data.decode_half(i+70)>0.)):
 				return false
+		elif data[i+116]==2:
+			if hero>roundi(Game.HUNT_TIME*60.): return false
+			for slot in 5:
+				if data[i+131+slot]>Game.HUNT_FINISH: return false
+		elif data[i+116]==3 and data[i+131]>=Game.COUNT:
+			return false
 		var reaction:=data[i+44]>>1
 		if bool(data[i+44]&1)!=active or reaction>Game.COUNT:
 			return false
@@ -1043,18 +1338,15 @@ static func _valid_snapshot(data: PackedByteArray) -> bool:
 		for offset in [12,14,16,18,20,22,32,34,42,108,110,112,114,122,124,126]:
 			if not _sane(data.decode_half(i+offset)):
 				return false
-		if (data[i+68]>>2)>roundi(Game.WALL_STUN_BONUS*60.) or data[i+69]>120 or data.decode_u16(i+128)>roundi(Game.BOMB_FUSE*60.):
+		if (data[i+68]>>2)>roundi(Game.WALL_STUN_BONUS*60.) or (data[i+69]&127)>120 or data.decode_u16(i+128)>roundi(Game.BOMB_FUSE*60.):
 			return false
 		for offset in range(50,96,2):
 			if offset!=68 and offset!=84 and not _sane(data.decode_half(i+offset)):
 				return false
 		i += PLAYER_BYTES
 	for drop in Game.DROP_COUNT:
-		if data[i+14] > Game.HAMMER or data[i+15] > Game.COUNT or not _sane(data.decode_half(i+12)):
+		if data[i+8] > Game.HAMMER or data[i+9] > Game.COUNT or not _sane(data.decode_half(i+6)):
 			return false
-		for offset in [0,4,8]:
-			if not _sane(data.decode_float(i+offset)):
-				return false
 		i += DROP_BYTES
 	for bomb in data[9]:
 		var age := data.decode_u16(i+28)
@@ -1115,10 +1407,10 @@ func _state(number: int, data: PackedByteArray) -> void:
 		else:
 			f.strike_lock=-1
 	for d in game.drops:
-		d.p = _vector(data, i)
-		d.delay = data.decode_half(i+12)
-		d.kind = data[i+14]
-		d.swapped_by = data[i+15] - 1
+		d.p = Vector3(data.decode_s16(i),data.decode_s16(i+2),data.decode_s16(i+4))*.001
+		d.delay = data.decode_half(i+6)
+		d.kind = data[i+8]
+		d.swapped_by = data[i+9] - 1
 		i += DROP_BYTES
 	if game.winning_victim>=0:
 		game.winning_origin=_vector(data,i)

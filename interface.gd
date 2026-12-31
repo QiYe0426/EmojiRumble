@@ -3,6 +3,7 @@ extends Control
 const Face = preload("res://fighter_view.gd")
 const IceProjection = preload("res://ice_projection.gd")
 const Game = preload("res://match.gd")
+const Pick = preload("res://ability_target.gd")
 const Room = preload("res://room.gd")
 const Forts = preload("res://forts.gd")
 const LocalControls = preload("res://local_controls.gd")
@@ -551,8 +552,8 @@ func _solo_menu() -> void:
 # Bake once at startup. The relief shares the play field's height function.
 # The sharper obstacle layer comes directly from the solid collision bounds.
 func _bake_map() -> ImageTexture:
-	const N := 144
-	const SIZE := N*3
+	const N := 224
+	const SIZE := N*2
 	var image := Image.create(N,N,false,Image.FORMAT_RGBA8)
 	var top := PackedFloat32Array()
 	top.resize(N)
@@ -564,7 +565,7 @@ func _bake_map() -> ImageTexture:
 				continue
 			var world := uv*Game.Terrain.RADIUS
 			var h := Game.Terrain.height_at(world.x,world.y)
-			var slope := clampf((2.0*h-left-top[x])*0.23,-0.22,0.20)
+			var slope := clampf((2.0*h-left-top[x])*0.36,-0.22,0.20)
 			var tone := Color("235e64").lerp(Color("61af87"),smoothstep(-0.9,3.5,h))
 			if h>0.65:
 				tone = tone.lightened(floorf(h*0.91)*0.045)
@@ -645,7 +646,54 @@ func _map_item(p:Vector2,kind:int) -> void:
 			draw_line(Vector2(-2,-3.4),Vector2(3.5,0.5),Color("7633c7"),3.7,true)
 	draw_set_transform(Vector2.ZERO,0)
 
+func _storm_map(game:Game,id:int) -> void:
+	var center:=Pick.CENTER
+	var r:=Pick.RADIUS
+	var angle:float=root.storm_angle
+	var cursor:Vector2=root.storm_cursor
+	var valid:=Pick.map_point(cursor,angle).is_finite()
+	var violet:=Color("ca9bff")
+	var projection:=Transform2D(angle,center).scaled_local(Vector2.ONE*r/Game.Terrain.RADIUS)
+	draw_rect(Rect2(Vector2.ZERO,C*2.),Color(.028,.019,.107,.88))
+	draw_circle(center,r+12.,Color("38255c"),true,-1,true)
+	draw_circle(center,r+6.,violet,false,2.5,true)
+	draw_set_transform(center,angle)
+	draw_texture_rect(_map,Rect2(-Vector2.ONE*r,Vector2.ONE*r*2.),false)
+	draw_set_transform(Vector2.ZERO,0.)
+	var reach:=r*Game.VORTEX_RADIUS/Game.Terrain.RADIUS
+	for g in game.players:
+		if g.active and g.vortex_left>0.:
+			draw_circle(projection*Vector2(g.vortex_center.x,g.vortex_center.z),reach,Color(.16,.04,.28,.5),true,-1,true)
+	if valid:
+		draw_circle(cursor,reach,Color(.19,.04,.37,.53),true,-1,true)
+		draw_circle(cursor,reach,Color("562b83"),false,6.,true)
+		draw_circle(cursor,reach,Color("efdeff"),false,2.,true)
+		for i in 24:
+			var a:float=i*TAU/24.+root.t*.18
+			draw_arc(cursor,reach-8.,a,a+.16,8,violet,3.,true)
+	for g in game.players:
+		if not g.active or g.dead>0. or g.id==id or g.stealth>0.: continue
+		var at:=projection*Vector2(g.p.x,g.p.z).limit_length(Game.Terrain.RADIUS)
+		_face(at,13.,g.skin,INK,3.)
+	var own:=game.players[id].p
+	var marker:=projection*Vector2(own.x,own.z).limit_length(Game.Terrain.RADIUS)
+	_face(marker,17.,game.players[id].skin,LEMON,3.)
+	_text("我",marker+Vector2(0,33),18,LEMON,4)
+	if valid:
+		draw_circle(cursor,7.,PAPER,false,2.,true)
+		for v:Vector2 in [Vector2.UP,Vector2.DOWN,Vector2.LEFT,Vector2.RIGHT]:
+			draw_line(cursor+v*10.,cursor+v*19.,PAPER,2.5,true)
+	_text("黑色龙卷风",Vector2(720,48),38,PAPER,5,Color("361d62"),true)
+	_text("持续 10 秒    ·    风暴内视野 3 米    ·    小恶魔免疫",Vector2(720,88),19,violet,3)
+	_box(Vector2(720,757),Vector2(464,54),Color("271943"),26,2,violet)
+	_text("左键放置" if valid else "请选择岛内位置",Vector2(615,756),21,LEMON if valid else CORAL)
+	_text("右键 / Esc 取消",Vector2(816,756),21,PAPER)
+
 func _radar(game: Game, id: int) -> void:
+	if game.blinded(game.players[id]):
+		_box(MAP_CENTER,Vector2(220,42),Color("271943"),18,2,Color("ca9bff"))
+		_text("风暴中  ·  视野 3 米",MAP_CENTER,20,PAPER)
+		return
 	var ahead: Vector3 = root.view_forward()
 	var angle := -atan2(ahead.x,-ahead.z)
 	var projection := Transform2D(angle,MAP_CENTER).scaled_local(Vector2.ONE*(MAP_RADIUS/Game.Terrain.RADIUS))
@@ -657,6 +705,12 @@ func _radar(game: Game, id: int) -> void:
 	draw_set_transform(MAP_CENTER,angle)
 	draw_texture_rect(_map,Rect2(-half,half*2),false)
 	draw_set_transform(Vector2.ZERO,0)
+	for g in game.players:
+		if not g.active or g.vortex_left<=0.: continue
+		var eye:=projection*Vector2(g.vortex_center.x,g.vortex_center.z)
+		var reach:=MAP_RADIUS*Game.VORTEX_RADIUS/Game.Terrain.RADIUS
+		draw_circle(eye,reach,Color(.1,.024,.22,.54),true,-1,true)
+		draw_circle(eye,reach,Color("d7a3ff"),false,2.,true)
 	for pad: Vector2 in Game.Terrain.PADS:
 		var at := projection*pad
 		draw_circle(at,7,INK,true,-1,true)
@@ -694,19 +748,13 @@ func _radar(game: Game, id: int) -> void:
 	draw_line(origin+Vector2(0,-7),origin+Vector2(0,1),PAPER,2.2,true)
 
 static func finish_threat(attacker:Game.Fighter, target:Game.Fighter) -> bool:
-	# The threshold applies before the shockwave's own damage. The skill's
-	# real range and sight check keep the hint off through walls.
-	if attacker.skin!=0 or target.hp<Game.LAUGH_FINISH or Game.armored(target) or Game.invulnerable(target):
-		return false
-	if not attacker.cast_pending and (attacker.skill_cd>0 or not Game.can_turn(attacker) or attacker.dive_recovery>0):
-		return false
-	return Game.skill_contains(attacker,target)
+	return attacker.skin==2 and attacker.hunt>0. and target.bleeding>0. and not Game.invulnerable(target)
 
 static func _control_status(f:Game.Fighter) -> String:
 	if f.dead>0 or not f.active:
 		return ""
 	if f.frozen>0:
-		return "冻结 %.1f"%maxf(.1,f.frozen)
+		return ("冰裂 %.1f" if f.ice_cracked else "冻结 %.1f")%maxf(.1,f.frozen)
 	if f.pull_left>0:
 		return "吸扯"
 	if f.wall_stun>0:
@@ -715,11 +763,14 @@ static func _control_status(f:Game.Fighter) -> String:
 		return "麻痹"
 	if f.slowed>0:
 		return "减速 %.1f"%maxf(.1,f.slowed)
+	if f.bleeding>0:
+		return "流血 ×2  %.1f"%maxf(.1,f.bleeding)
 	return ""
 
 static func _control_tint(f:Game.Fighter) -> Color:
 	if f.frozen>0 or f.slowed>0:
 		return AQUA
+	if f.bleeding>0: return CORAL
 	return Color("dda2ff") if f.pull_left>0 else LEMON
 
 func _overhead(f:Game.Fighter, at:Vector2, occupied:Array[Rect2], valid:bool, locked:bool, finish:bool, highlighted:=false) -> void:
@@ -766,7 +817,7 @@ func _overhead(f:Game.Fighter, at:Vector2, occupied:Array[Rect2], valid:bool, lo
 	if finish:
 		var chip := p+Vector2(pct_width*.5-33,0)
 		_box(chip,Vector2(58,24),Color("ff8b81"),11)
-		_text("可斩杀",chip-Vector2(0,1),15,NIGHT,0,INK,true)
+		_text("%d/100"%root.game.players[root.me].hunt_damage[f.id],chip-Vector2(0,1),15,NIGHT,0,INK,true)
 	if title!="":
 		_fitted(title,p-Vector2(0,29),136,17,PAPER,5)
 	if status!="":
@@ -795,13 +846,33 @@ func _slot(game: Game, f: Game.Fighter, status: String) -> void:
 		draw_line(spot+Vector2(-119,35),spot+Vector2(-119+width,35),CORAL if remaining<1.5 else LEMON,4.,true)
 		_fitted(hint,spot+Vector2(32,15),185,17,Color("b6e4ff"))
 	var cloaked := f.stealth>0. and f.dead<=0.
-	var ready := f.skill_cd<=0
+	var blink:=f.ice_steps>0
+	var storm:=Game.vortex_ready(f)
+	var in_wind:=Game.vortex_dash(f)
+	var ready := (f.skill_cd<=0 and (f.vortex_left<=0 or in_wind)) or storm or blink
 	var aiming:bool=root._preview_skin==f.skin or (f.skin==3 and f.cast_pending)
-	var rim:=Color("d3a1ff") if cloaked else (AQUA if aiming else Color("43648c"))
+	var rim:=Color("d3a1ff") if cloaked or storm or f.vortex_left>0. else (AQUA if aiming or blink else Color("43648c"))
 	_box(special+Vector2(0,4),Vector2(282,86),SLOT_SHADOW,23)
 	_box(special,Vector2(282,86),Color("361d62") if cloaked else INK,23,2,rim)
 	_box(special+Vector2(-90,0),Vector2(56,54),Face.tint(f.skin).lightened(0.23) if ready else Color("365573"),15)
 	_fitted(root.controls.primary("skill"),special+Vector2(-90,0),48,28,INK if ready else PAPER,0,true)
+	if f.skin==1 and f.vortex_left<=0.:
+		for i in Game.VORTEX_COST:
+			var pip:=special+Vector2(-88+i*44,-43)
+			_box(pip,Vector2(39,11),Color("eca9ff") if i<f.devil_energy else Color("53628f"),5,2,INK)
+	if storm or f.vortex_left>0. or blink:
+		var title:="黑色龙卷风"
+		var caption:="能量已满  ·  打开地图"
+		if blink:
+			title="冰闪  ×%d"%f.ice_steps
+			caption=("准星落地" if root.step_spot.is_finite() else "请瞄准岛内")+"  ·  %.1f 秒"%f.skill_cd
+		elif not storm:
+			title="风暴  %.1f 秒"%f.vortex_left
+			caption="返回风暴内冲刺" if not in_wind else ("松开穿墙冲刺" if aiming else ("穿墙冲刺  ·  就绪" if ready else "穿墙冲刺  ·  %.1f 秒"%f.skill_cd))
+		_text(title,special+Vector2(30,-12),23,LEMON if ready else PAPER)
+		_fitted(caption,special+Vector2(30,16),186,17,rim)
+		_slot_status(game,f,status)
+		return
 	if cloaked:
 		_text("隐身  %.1f 秒"%maxf(.1,f.stealth),special+Vector2(30,-15),23,PAPER,0,INK,true)
 		var prompt:="松开 %s · 穿墙冲刺" if root._preview_skin==1 else "按住 %s · 查看范围"
@@ -825,7 +896,9 @@ func _slot(game: Game, f: Game.Fighter, status: String) -> void:
 	else:
 		var detail := "就绪" if ready else "%.1f 秒"%maxf(.1,f.skill_cd)
 		if f.skin==0:
-			detail += "  ·  %d%% 斩杀"%Game.LAUGH_FINISH
+			detail += "  ·  撞墙晕眩 1 秒"
+		elif f.hunt>0.:
+			detail = "斩杀窗口 %.1f 秒"%f.hunt
 		elif ready and f.skin==1:
 			detail = "隐身 %d 秒 · 再按穿墙"%Game.STEALTH_TIME
 		elif ready and f.skin==3:
@@ -1075,7 +1148,7 @@ func _personal_score(f:Game.Fighter,danger:bool) -> void:
 		_star(at+Vector2(66+i*21,15),10.8,LEMON if i<f.score else Color("506e94"))
 	if danger:
 		_box(Vector2(96,566),Vector2(142,39),INK,18,2,CORAL)
-		_face(Vector2(47,566),12,0,LEMON,1)
+		_face(Vector2(47,566),12,2,LEMON,1)
 		_text("斩杀危险",Vector2(109,565),19,Color("ff958a"),0,INK,true)
 
 func _announcement() -> void:
@@ -1123,6 +1196,11 @@ func _crosshair(f:Game.Fighter) -> void:
 	var sight:Vector2=root.sight_pixel()
 	var tint := AQUA if charging else PAPER
 	var marker:=ice_reticle(f) if charging else sight
+	if f.ice_steps>0 and Game.can_ice_step(f):
+		var valid:bool=root.step_spot.is_finite()
+		draw_circle(sight,19.,AQUA if valid else Color(.8,.85,1.,.5),false,2.,true)
+		if valid:
+			_text("%.1f m"%f.p.distance_to(root.step_spot),sight+Vector2(0,36),16,AQUA,3)
 	# Wrap the meter around a ground impact so its dial and timer never
 	# cover the eyes. For airborne or elevated targets keep a small reticle.
 	var radius:=19.
@@ -1198,7 +1276,7 @@ func _play_hud() -> void:
 	var labels_shown:Array[Rect2] = []
 	var danger := false
 	for g in game.players:
-		if not g.active or g.dead > 0 or g.id == id or g.stealth>0.:
+		if not g.active or g.dead > 0 or g.id == id or g.stealth>0. or not game.visible_to(f,g.p):
 			continue
 		# An enemy behind the camera can still reach the local fighter.
 		danger = danger or finish_threat(g,f)
@@ -1336,7 +1414,7 @@ func _play_hud() -> void:
 		if age >= 0.56:
 			pops.remove_at(i)
 			continue
-		if not cam.is_position_in_frustum(b.where):
+		if not game.visible_to(f,b.where) or not cam.is_position_in_frustum(b.where):
 			continue
 		var col: Color = b.color
 		col.a = minf(1,(0.56-age)*6)
@@ -1457,15 +1535,32 @@ func _show_sweep(left:float,owner:int) -> void:
 
 
 func _round_actions(y: float) -> void:
-	if root.room.start_pending:
-		_text("正在开局…",Vector2(720,y),24,PAPER,6,INK,true)
-		return
-	var size_px := Vector2(244,60)
-	_button("reselect",Vector2(585,y),size_px,"重选角色",AQUA,25)
-	if root.waiting_next and not root.room.can_start():
-		_text("等待房主开始",Vector2(855,y),22,BLUE)
-	else:
-		_button("play",Vector2(855,y),size_px,"继续下一局",LEMON,25)
+	var room:Room=root.room
+	if room.vote_left<=0.: return
+	var solo:=room.mode==Room.SINGLE
+	var change:=Room.count_seats(room.votes_change)
+	var keep:=Room.count_seats(room.votes_cast)-change
+	var chosen:=bool(room.votes_cast & (1<<root.me))
+	var mine:=bool(room.votes_change & (1<<root.me))
+	var center:=Vector2(720,y)
+	var change_label:="重选角色" if solo else "重选角色   %d 票"%change
+	var keep_label:="继续下一局" if solo else "继续下一局   %d 票"%keep
+	for option in 2:
+		var selected:=chosen and mine==(option==0)
+		var at:=center+Vector2(-176 if option==0 else 176,0)
+		var tint:=AQUA if option==0 else LEMON
+		if selected:
+			_box(at+Vector2(0,2),Vector2(260,78),PAPER,32,3,tint)
+		var label:=change_label if option==0 else keep_label
+		_button("reselect" if option==0 else "play",at,Vector2(246,60),label,tint if not chosen or selected else ICE,23)
+		if selected:
+			var mark:=at+Vector2(-105,-25)
+			draw_circle(mark,15,INK,true,-1,true)
+			draw_polyline(PackedVector2Array([mark+Vector2(-7,0),mark+Vector2(-2,5),mark+Vector2(7,-5)]),tint,4,true)
+	draw_circle(center,35,INK,true,-1,true)
+	var dial:=CORAL if room.vote_left<=3. else LEMON
+	draw_arc(center,30,-PI*.5,-PI*.5+TAU*room.vote_left/Room.VOTE_SECONDS,64,dial,4,true)
+	_text("%d 秒"%ceili(room.vote_left),center-Vector2(0,1),18,PAPER,0,INK,true)
 
 func _victory() -> void:
 	var shot=root.victory
@@ -1634,7 +1729,7 @@ func _help() -> void:
 		_fitted(moves[i][0],Vector2(442,y),182,20,BLUE)
 		_fitted(moves[i][1],Vector2(814,y),530,20,INK)
 	_box(Vector2(720,495),Vector2(726,38),INK,15)
-	_fitted("大笑的震波命中前，对手已达 %d%% 就会出局。免疫和起手霸体可防斩杀。"%Game.LAUGH_FINISH,Vector2(720,494),700,18,LEMON)
+	_fitted("大笑将对手震到墙上可晕眩 1 秒。暴脾气的重拳让对手流血，受到双倍伤害。",Vector2(720,494),700,18,LEMON)
 	_fitted("碰到道具自动拾取  ·  %s 投掷炸弹  ·  其他道具拾取即用"%controls.primary("use"),Vector2(720,548),736,21,INK,0,true)
 	for i in 4:
 		var p := Vector2(531+(i%2)*378,602+floori(i/2.0)*53)
@@ -1814,14 +1909,14 @@ func _hero_spotlight(skin:int,solo:bool,can_start:bool) -> void:
 	elif skin==5:
 		hint = "牵引前方 5.8 米、88° 内的对手，降低自身百分比"
 	if skin==0:
-		_fitted("对手在命中前已达 %d%%，直接斩杀"%Game.LAUGH_FINISH,Vector2(232,542),353,20,LEMON)
-		_text("免疫和起手霸体可防斩杀",Vector2(232,568),17,ICE)
+		_fitted("震飞身边的对手",Vector2(232,542),353,20,LEMON)
+		_text("撞到墙壁后晕眩 1 秒",Vector2(232,568),17,ICE)
 	elif skin in [1,2,3]:
 		_fitted(hint,Vector2(232,542),353,19,LEMON)
 		var second:String = [
-			"再按可穿墙冲刺，吸附沿途对手",
-			"空对地命中或撞墙，眩晕 %.2f 秒"%Game.WALL_STUN_BONUS,
-			"长按滞空瞄准，%d 米冰柱冻结 0.5～%d 秒"%[Game.ICE_BEAM_RANGE,Game.ICE_TIME],
+			"隐身命中攒能量，满 5 点可放黑色龙卷风",
+			"流血 3 秒，5 秒内对同一流血者打满 100% 斩杀",
+			"长按冻结 0.5～4 秒，每冻住一人可瞬移一次",
 		][skin-1]
 		_fitted(second,Vector2(232,568),353,17,ICE)
 	else:
@@ -1830,11 +1925,14 @@ func _hero_spotlight(skin:int,solo:bool,can_start:bool) -> void:
 	_fitted("轻拳追踪 %.2f m"%Game.reach_for(skin,0),Vector2(138,617),172,19,AQUA)
 	_text("移速 %.2f m/s"%Game.RUN_SPEED[skin],Vector2(319,617),19,AQUA)
 	_button("home",Vector2(109,723),Vector2(142,68),"返回" if solo else "退出房间",PAPER,23)
-	if can_start:
+	if not solo and not root.room.leads_room():
+		var ready:bool=root.room.is_ready(root.me)
+		_button("ready",Vector2(312,723),Vector2(224,68),"取消准备" if ready else "准备",AQUA if ready else LEMON,28)
+	elif can_start:
 		_button("start" if solo else "play",Vector2(312,723),Vector2(224,68),"开始乱斗",LEMON,28)
 	else:
 		_box(Vector2(312,726),Vector2(224,68),Color("274372"),24,2,Color("4971ae"))
-		_text("正在开局…" if root.room.start_pending else "等待房主开始",Vector2(312,725),23,PAPER)
+		_text("正在开局…" if root.room.start_pending else "开始乱斗",Vector2(312,725),26,ICE)
 
 func _hex(pos:Vector2,radius:float,tint:Color) -> void:
 	var points := PackedVector2Array()
@@ -1895,9 +1993,25 @@ func _seat(f:Game.Fighter) -> void:
 	_box(number,Vector2(31,28),rim,8)
 	_text(str(f.id+1),number-Vector2(0,1),17,NIGHT,0,INK,true)
 	var tag := pos+Vector2(42,-52)
-	var role := "你" if mine else ("玩家" if f.human else "电脑")
-	_box(tag,Vector2(51,26),NIGHT,9)
-	_text(role,tag-Vector2(0,1),15,rim)
+	var token:int=root.room.kick_token(f.id) if root.page=="lobby" and f.human and not mine else 0
+	if token>0:
+		var key:="kick:%d:%d"%[f.id,token]
+		hits[key]=Rect2(tag-Vector2(31,18),Vector2(62,36))
+		var hot:=_hovered==key or _pressed==key
+		var accent:=Color("ff95a1")
+		_box(tag,Vector2(57,30),accent if hot else Color("411e3c"),11,2,accent)
+		_text("踢出",tag-Vector2(0,1),16,NIGHT if hot else accent,0,INK,true)
+	else:
+		var role := "你" if mine else ("玩家" if f.human else "电脑")
+		_box(tag,Vector2(51,26),NIGHT,9)
+		_text(role,tag-Vector2(0,1),15,rim)
+	if f.human and root.page=="lobby":
+		var leader:bool=f.id==root.room.owner_slot
+		var ready:bool=root.room.is_ready(f.id)
+		var badge:=pos+Vector2(0,25)
+		var color:=LEMON if leader else (AQUA if ready else ICE)
+		_box(badge,Vector2(82,25),NIGHT,11,2,color)
+		_text("房主" if leader else ("已准备" if ready else "未准备"),badge-Vector2(0,1),15,color)
 	_fitted(root.player_name(f.id),pos+Vector2(0,54),142,20,LEMON if mine else PAPER,0,mine)
 
 func _lobby(can_start:bool) -> void:
@@ -1925,12 +2039,29 @@ func _lobby(can_start:bool) -> void:
 		_text(["A","D","W","S"][i],at,21,NIGHT if _hovered==key else PAPER,0,INK,true)
 	var note := "点击头像切换   ·   回车开始"
 	if not solo:
-		var total := 0
-		for f in game.players:
-			total += int(f.active and f.human)
-		note = "%d / %d 人在线   ·   空位由电脑补齐"%[total,root.player_count]
+		var room:Room=root.room
+		var guests:=Room.count_seats(room.needs_ready())
+		if guests==0:
+			note="空位由电脑补齐   ·   回车开始"
+		else:
+			var hint:="等待玩家准备" if room.leads_room() else "回车准备"
+			if room.all_ready(): hint="回车开始" if room.leads_room() else "等待房主开始"
+			elif room.is_ready(root.me): hint="更换角色将取消准备"
+			note="已准备 %d / %d   ·   %s"%[Room.count_seats(room.ready_mask),guests,hint]
 	var status:String = root.status.replace("\n"," ")
 	_fitted(status if status!="" else note,Vector2(916,566),416,20,LEMON if status!="" else ICE)
+
+func _confirm_kick() -> void:
+	var slot:int=root.kick_slot
+	_modal("踢出玩家？",384,552,62)
+	var skin:=_portrait_skin(slot)
+	_box(Vector2(720,370),Vector2(420,104),Color("e6f3ff"),23)
+	_face(Vector2(573,370),36,skin,INK,3.)
+	_fitted(root.player_name(slot),Vector2(756,351),296,27,INK,0,true)
+	_text("%d 号位  ·  %s"%[slot+1,root.NAMES[skin]],Vector2(756,391),19,BLUE)
+	_text("踢出后，对方仍可重新加入房间。",Vector2(720,456),19,Color("526d8c"))
+	_button("back",Vector2(608,527),Vector2(192,62),"取消",PAPER,25)
+	_button("confirm_kick",Vector2(832,527),Vector2(192,62),"确认踢出",Color("ff8793"),25)
 
 func _overlay() -> void:
 	var host: bool = root.room.mode == Room.HOST
@@ -1954,8 +2085,13 @@ func _overlay() -> void:
 			_text(str(f.score),Vector2(1009,y),24)
 		_button("home",Vector2(113,47),Vector2(158,52),"返回主页",PAPER,21)
 		_round_actions(651)
-		_text("同分时，造成伤害更多的玩家胜出",Vector2(720,719),17,Color("537193"))
+		var hint:="倒计时结束后自动继续下一局"
+		if root.room.mode!=Room.SINGLE:
+			hint="换角需超过半数同意   ·   至少 %d 票   ·   平票继续下一局"%(floori(root.room.voter_count()*.5)+1)
+		_text(hint,Vector2(720,719),17,Color("537193"))
 	match root.popup:
+		"kick":
+			_confirm_kick()
 		"nickname":
 			_nickname_modal()
 		"solo":
@@ -2000,10 +2136,17 @@ func _draw() -> void:
 	if root.page == "home":
 		_title()
 	elif root.page == "game":
-		_play_hud()
+		if root.choosing_storm:
+			_storm_map(root.game,root.me)
+		else:
+			_play_hud()
 		if root.ranking_open and root.popup=="" and root.game.winner<0:
 			_live_table(root.game,root.me)
 	_overlay()
 	if root.page!="game" or (root.popup!="" and root.victory.winner<0 and root.sweep_cut.age<0.):
 		_identity()
+	if root.launch_notice_until>Time.get_ticks_msec():
+		var at:=Vector2(720,151)
+		_box(at,Vector2(312,48),INK,24,2,AQUA)
+		_text("游戏已在本窗口运行",at,22,PAPER)
 

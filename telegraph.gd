@@ -102,7 +102,7 @@ func update(game: Rules, me: int, show_attacks:=true,preview_axis:=Vector3.ZERO)
 	var meter := 0.0
 	var target := Vector3.INF
 	for f in game.players:
-		if f == player or not f.active or f.stealth>0.:
+		if f == player or not f.active or f.stealth>0. or not game.visible_to(player,f.p):
 			continue
 		var bit := 1 << f.id
 		if f.power >= 0.995:

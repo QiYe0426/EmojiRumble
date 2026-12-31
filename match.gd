@@ -15,8 +15,10 @@ const THROW_CD := 1.25
 const SLAM_RADIUS := 3.85
 const DIVE_WINDUP := 0.23
 const DIVE_RECOVERY := 0.34
-const WALL_STUN_BONUS := 0.70
-const LAUGH_FINISH := 200
+const WALL_STUN_BONUS := 1.0
+const BLEED_TIME := 3.0
+const HUNT_TIME := 5.0
+const HUNT_FINISH := 100
 const LAUGH_FORCE := 21.5
 const LIGHT_STOP := 3.0 / 60.0
 const HEAVY_STOP := 5.0 / 60.0
@@ -41,6 +43,11 @@ const ICE_WINDOW := 16 # Authoritative release samples at 60 Hz.
 const SLOW_TIME := 1.0
 const SLOW_FACTOR := 0.5
 const STEALTH_TIME := 6.0
+const VORTEX_COST := 5
+const VORTEX_RADIUS := Terrain.RADIUS*.75
+const VORTEX_DURATION := 10.
+const VORTEX_CD := 1.5
+const VORTEX_SIGHT := 3.
 # Keep an unambiguous planar heading for the feet and the network at the poles.
 const MAX_ELEVATION := deg_to_rad(89.999)
 const ICE_RANGE := 3.0
@@ -152,8 +159,9 @@ class Contact:
 	var time := 0.0
 	var dir := Vector3.ZERO
 	var frozen := false
-	# A cloud or an outer rift can touch ice without making or breaking it.
+	# Preserve ice already present at contact, including a first impact.
 	var stuck_in_ice := false
+	var ice_cracked := false
 	var ice_dir := Vector3.ZERO
 	var armored := false
 	var core := false
@@ -213,6 +221,9 @@ class Fighter:
 	var wall_armed := false
 	var rocket_airborne := false
 	var wall_stun := 0.0
+	var bleeding := 0.0
+	var hunt := 0.0
+	var hunt_damage := PackedByteArray()
 	var dash := 0.0
 	var cooldown := 0.0
 	var flash := 0.0
@@ -269,13 +280,23 @@ class Fighter:
 	var next_use := 0.0
 	var skill_cd := 0.0
 	var stealth := 0.0
+	var devil_energy := 0
+	var vortex_left := 0.
+	var vortex_center := Vector3.ZERO
+	# Stay on the storm clock through a knockout and the final cooldown.
+	var vortex_cycle := false
+	var shadow_rift := false
+	var shadow_strike := false
 	var ice_held := false
 	var ice_charge := 0.0
+	var ice_steps := 0
+	var blink_serial := 0
 	var ice_sights: Array[Vector3] = []
 	var ice_frames:Array[IceSnapshot]=[]
 	var ice_snapshot:IceSnapshot
 	var slowed := 0.0
 	var frozen := 0.0
+	var ice_cracked := false
 	var carried_by := -1
 	var carrying := -1
 	var ice_thrower := -1
@@ -318,6 +339,13 @@ class Fighter:
 	var tactic := 0.0
 	var release_at := 0.0
 	var human := false
+
+	func _init() -> void:
+		hunt_damage.resize(COUNT)
+
+	func reset_hunt(seconds:=0.) -> void:
+		hunt=seconds
+		hunt_damage.fill(0)
 
 class Drop:
 	var route := -1
@@ -398,9 +426,18 @@ func set_skin(slot: int, skin: int) -> void:
 	# A late join can replace a bot during its windup. Never resolve that
 	# unfinished attack using a new fighter's hitbox or skill.
 	if skin != f.skin:
+		f.reset_hunt()
 		f.stealth = 0.
+		f.devil_energy=0
+		f.vortex_left=0.
+		f.vortex_center=Vector3.ZERO
+		f.vortex_cycle=false
+		f.shadow_rift=false
+		f.shadow_strike=false
 		_clear_ice_sights(f)
 		f.ice_charge = 0.
+		f.ice_steps = 0
+		f.blink_serial = 0
 		f.ice_held = false
 		f.skill_buffer = 0.
 		f.skill_aim = Vector3.ZERO
@@ -479,6 +516,7 @@ func _spawn(f: Fighter, a: float) -> void:
 	f.aim_pitch = 0.
 	f.attack_pitch = 0.
 	f.ice_charge = 0.
+	f.ice_steps = 0
 	f.ice_held = false
 	_clear_ice_sights(f)
 	f.slowed = 0.
@@ -497,6 +535,8 @@ func _spawn(f: Fighter, a: float) -> void:
 	f.wall_armed = false
 	f.rocket_airborne = false
 	f.wall_stun = 0.0
+	f.bleeding = 0.0
+	f.reset_hunt()
 	f.flash = 0
 	f.recovery = 0
 	f.fist = 0
@@ -530,9 +570,13 @@ func _spawn(f: Fighter, a: float) -> void:
 	f.travel = 0.0
 	f.travel_limit = 0.0
 	f.recoil_velocity=Vector3.ZERO
-	f.skill_cd = 0.0
+	if not f.vortex_cycle:
+		f.skill_cd = 0.0
+	f.shadow_rift=false
+	f.shadow_strike=false
 	f.stealth = 0.0
 	f.frozen = 0.0
+	f.ice_cracked = false
 	f.carried_by = -1
 	f.carrying = -1
 	f.ice_thrower = -1
@@ -730,6 +774,86 @@ static func armored(f:Fighter) -> bool:
 static func can_turn(f:Fighter) -> bool:
 	return f.fist<=0.103 and f.cast<=0.063 and f.hitstop<=0 and not hard_controlled(f)
 
+static func vortex_ready(f:Fighter) -> bool:
+	# A fifth energy point replaces the ordinary skill immediately.
+	return f.skin==1 and f.devil_energy>=VORTEX_COST and f.vortex_left<=0.
+
+static func can_ice_step(f:Fighter) -> bool:
+	return f.skin==3 and f.ice_steps>0 and f.active and f.dead<=0. and not f.cast_pending and f.carrying<0 and f.carried_by<0 and not f.diving and f.dive_windup<=0. and can_turn(f)
+
+static func step_floor(point:Vector3,upper:bool) -> Vector3:
+	if not point.is_finite() or not Cover.on_island(point):
+		return Vector3.INF
+	var at:=Vector3(point.x,level(point),point.z)
+	if upper:
+		at.y=Cover.floor_at(at,INF)
+	# The server chooses the surface. Do not place a body inside a wall
+	# or let a point over open water consume a charge.
+	if Cover.occupied(at) or Cover.rift_exit(at).y>at.y+.01:
+		return Vector3.INF
+	return at
+
+func ice_step(id:int,point:Vector3,upper:bool) -> bool:
+	if not active or id<0 or id>=player_count or winner>=0 or countdown>0. or sweep_left>SWEEP_BANNER:
+		return false
+	var f:=players[id]
+	if not can_ice_step(f): return false
+	var dest:=step_floor(point,upper)
+	if dest==Vector3.INF: return false
+	_emit_effect(ICE_FORM,f.p+Vector3.UP,id,0,id)
+	f.p=dest
+	f.previous_p=dest
+	f.v=Vector3.ZERO
+	f.dash=0.
+	f.recoil_velocity=Vector3.ZERO
+	f.grounded=true
+	f.ice_steps-=1
+	f.blink_serial=(f.blink_serial+1)&255
+	f.skill_buffer=0.
+	_emit_effect(ICE_FORM,dest+Vector3.UP,id,0,id)
+	return true
+
+static func can_place_vortex(f:Fighter) -> bool:
+	return vortex_ready(f) and f.active and f.dead<=0. and f.carrying<0 and f.carried_by<0 and not f.diving and f.dive_windup<=0. and not f.rift_record and can_turn(f)
+
+func place_vortex(id:int,point:Vector3) -> bool:
+	if not active or id<0 or id>=player_count or winner>=0 or countdown>0. or sweep_left>SWEEP_BANNER:
+		return false
+	var f:=players[id]
+	# Allow one float32 rounding step at the rim of the placement disc.
+	if not can_place_vortex(f) or not point.is_finite() or flat(point).length()>Terrain.RADIUS+.00001:
+		return false
+	f.vortex_center=Vector3(point.x,level(point),point.z)
+	f.vortex_left=VORTEX_DURATION
+	f.vortex_cycle=true
+	f.devil_energy=0
+	f.stealth=0.
+	f.shadow_rift=false
+	f.skill_buffer=0.
+	f.skill_aim=Vector3.ZERO
+	f.skill_cd=0.
+	return true
+
+static func _in_vortex(owner:Fighter,p:Vector3) -> bool:
+	# The footprint is a disc, including the airspace above the island.
+	return owner.vortex_left>0. and flat(p-owner.vortex_center).length_squared()<=VORTEX_RADIUS*VORTEX_RADIUS+.0001
+
+static func vortex_dash(f:Fighter) -> bool:
+	return f.skin==1 and _in_vortex(f,f.p)
+
+static func _limited_sight(f:Fighter,roster:Array) -> bool:
+	if f.skin==1 or f.dead>0.: return false
+	for owner:Fighter in roster:
+		if owner.active and _in_vortex(owner,f.p):
+			return true
+	return false
+
+func blinded(f:Fighter) -> bool:
+	return _limited_sight(f,players)
+
+func visible_to(f:Fighter,p:Vector3) -> bool:
+	return f.p.distance_squared_to(p)<=VORTEX_SIGHT*VORTEX_SIGHT+.00001 or not blinded(f)
+
 static func devil_running(f:Fighter) -> bool:
 	if f.skin!=1 or f.cast<=0:
 		return false
@@ -798,6 +922,7 @@ func _immediate(f:Fighter) -> void:
 func _nearest(f: Fighter, max_dist: float, facing_bias: float) -> int:
 	var choice := -1
 	var best := 99999.0
+	if blinded(f): max_dist=minf(max_dist,VORTEX_SIGHT)
 	for g in players:
 		if not g.active or g == f or g.dead > 0 or g.shield > 0 or g.stealth > 0:
 			continue
@@ -813,7 +938,7 @@ func _nearest(f: Fighter, max_dist: float, facing_bias: float) -> int:
 
 func _think(f: Fighter, dt: float) -> void:
 	f.bot_special -= dt
-	if f.target>=0 and players[f.target].stealth>0.:
+	if f.target>=0 and (players[f.target].stealth>0. or not visible_to(f,players[f.target].p)):
 		f.target=-1
 		f.bot_threat=-1
 		f.next_think=0.
@@ -893,12 +1018,15 @@ func _think(f: Fighter, dt: float) -> void:
 		elif dist < 4.4 and dist > 2.35:
 			dir = (dir + dir.cross(Vector3.UP) * f.tactic * 0.62).normalized()
 		# Approach under cover, then spend the second press on a nearby rival.
+		if can_place_vortex(f):
+			# Catch the target and leave room to dash while inside.
+			place_vortex(f.id,f.p.lerp(rival.p,.5).limit_length(Terrain.RADIUS-.25))
 		if f.skin==1 and flags==0 and f.skill_cd<=0. and f.bot_special<=0. and not hard_controlled(f):
-			if f.stealth<=0. and dist<10.:
+			if f.vortex_left<=0. and f.stealth<=0. and dist<10.:
 				flags |= SKILL
 				f.bot_special=rng.randf_range(.35,.7)
 				f.next_attack=maxf(f.next_attack,f.bot_special+.25)
-			elif f.stealth>0. and dist<SKILL_RANGES[1]*.9 and absf(rival.p.y-f.p.y)<1.5:
+			elif (f.stealth>0. or vortex_dash(f)) and dist<SKILL_RANGES[1]*.9 and absf(rival.p.y-f.p.y)<1.5:
 				flags |= SKILL
 				look=(rival.p-f.p).normalized()
 		if flags==0 and dist < (REACH[2]-0.25 if f.hammer > 0 else FIST_RANGE[f.skin]-0.12) and absf(f.p.y - rival.p.y) < HEIGHT_LIMIT[0] and f.next_attack <= 0 and not Cover.blocked(f.p+Vector3.UP,rival.p+Vector3.UP):
@@ -928,6 +1056,7 @@ func _think(f: Fighter, dt: float) -> void:
 			if d.delay > 0 or not _available_drop(f,d.kind) or (d.kind == HEART and f.hp < 25):
 				continue
 			var delta := flat(d.p - f.p)
+			if not visible_to(f,d.p): continue
 			var cost := (delta.length()+absf(d.p.y-f.p.y)*0.6) * (0.42 if d.kind == HEART and f.hp > 50 else 1.0)
 			if cost < best:
 				best = cost
@@ -1025,10 +1154,12 @@ static func contact_radius(kind:int) -> float:
 static func strike_target(f:Fighter,kind:int,facing:Vector3,roster:Array,preferred:int=-1,contact:=false) -> Fighter:
 	var best: Fighter
 	var cost := INF
+	var limited:=not contact and _limited_sight(f,roster)
 	for g:Fighter in roster:
 		if (not contact and g.stealth>0.) or not in_sector(f,g,kind,facing):
 			continue
 		var delta := g.p-f.p
+		if limited and delta.length_squared()>VORTEX_SIGHT*VORTEX_SIGHT: continue
 		# Assist with depth, never by bending a swing to a side target.
 		var depth:=delta.dot(facing)
 		var radius:=contact_radius(kind)
@@ -1051,10 +1182,12 @@ static func straight_offset(f:Fighter,kind:int,facing:Vector3,roster:Array,conta
 	# the straight punch's path won't bend the trajectory or turn the body.
 	var distance := reach_for(f.skin,kind)
 	var radius := contact_radius(kind)
+	var limited:=not contact and _limited_sight(f,roster)
 	for g:Fighter in roster:
 		if g==f or invulnerable(g) or (not contact and g.stealth>0.):
 			continue
 		var delta := g.p-f.p
+		if limited and delta.length_squared()>VORTEX_SIGHT*VORTEX_SIGHT: continue
 		var depth := delta.dot(facing)
 		if depth<=.0 or depth>=distance or (delta-facing*depth).length_squared()>radius*radius:
 			continue
@@ -1136,7 +1269,7 @@ func _assist_step(f:Fighter,dt:float,preview:bool=false) -> Vector3:
 		if f.strike_lock<0:
 			return Vector3.ZERO
 		var target := players[f.strike_lock]
-		if not in_sector(f,target,f.strike_kind,attack_axis(f)):
+		if not visible_to(f,target.p) or not in_sector(f,target,f.strike_kind,attack_axis(f)):
 			return Vector3.ZERO
 		var delta := flat(target.p-f.p)
 		var gap := delta.length()
@@ -1253,6 +1386,7 @@ func _break_ice(ice:Fighter) -> void:
 	if ice.carried_by>=0:
 		_drop_ice(players[ice.carried_by])
 	ice.frozen=0
+	ice.ice_cracked=false
 	if ice.reaction_skin==3:
 		if ice.pull_left>0.:
 			_reaction(ice,1,ice.impact_dir)
@@ -1354,8 +1488,9 @@ func _throw_enemy(f:Fighter) -> void:
 		_emit_effect(SWING,f.p+Vector3.UP,f.id,0)
 		return
 	_hit(f,grabbed,f.facing,14,15.5)
-	grabbed.v.y=maxf(grabbed.v.y,8.4)
-	grabbed.stun=maxf(grabbed.stun,.32)
+	if grabbed.dead<=0. and grabbed.frozen<=0.:
+		grabbed.v.y=maxf(grabbed.v.y,8.4)
+		grabbed.stun=maxf(grabbed.stun,.32)
 	_electrify(f,grabbed,f.bolt>0.)
 	_emit_effect(THROW,grabbed.p+Vector3.UP,f.id,grabbed.id)
 
@@ -1380,7 +1515,9 @@ func _slam(f:Fighter) -> void:
 	f.shield=0.0
 	_emit_effect(SLAM,f.p,f.id,0)
 	var charged := f.bolt>0.
+	f.shadow_strike=f.stealth>0.
 	for g in players:
+		if winner>=0: break
 		if f==g or invulnerable(g):
 			continue
 		var d:=flat(g.p-f.p)
@@ -1388,6 +1525,7 @@ func _slam(f:Fighter) -> void:
 			continue
 		_hit(f,g,d.normalized() if d.length()>0.01 else f.facing,roundi(15+11*power),9.5+5.5*power,HEAVY_STOP)
 		_electrify(f,g,charged)
+	f.shadow_strike=false
 
 func _deflect(f:Fighter,kind:int,old:Bomb=null,path:Vector3=Vector3.ZERO) -> void:
 	if path.is_zero_approx():
@@ -1468,7 +1606,9 @@ func _punch_contact(f:Fighter,kind:int,strength:float,rushing:bool) -> void:
 	var radius := contact_radius(kind)
 	var landed := false
 	var charged := f.bolt>0.
+	f.shadow_strike=f.stealth>0.
 	for g in players:
+		if winner>=0: break
 		if g==f or invulnerable(g):
 			continue
 		var chest := g.p+Vector3.UP
@@ -1491,9 +1631,10 @@ func _punch_contact(f:Fighter,kind:int,strength:float,rushing:bool) -> void:
 		var force := (17.0 if finisher else 6.2) + strength * 12.0 + (5.6 if long_arm else 0.0) + (6.0 if rushing else 0.0)
 		var pause:=HEAVY_STOP if kind!=0 or force>11 else LIGHT_STOP
 		# Even a fully charged dash punch only causes ordinary hitstun.
-		# The rocket skill opts into the separate wall stun on release.
+		# Only the yellow shockwave opts into the separate wall stun.
 		_hit(f,g,dir,damage,force,pause)
 		_electrify(f,g,charged)
+	f.shadow_strike=false
 	if landed and f.stun<=0:
 		# One impulse per punch, independent of targets hit. Movement input
 		# remains responsive and cover still constrains the recoil.
@@ -1521,36 +1662,53 @@ func _save_finish(f:Fighter,g:Fighter) -> void:
 	for i in count:
 		winning_path[i]=g.hit_path[roundi(float(i)*(g.hit_path.size()-1)/maxi(1,count-1))]
 
+static func _gain_devil_energy(f:Fighter) -> void:
+	if f.skin==1 and f.vortex_left<=0.:
+		f.devil_energy=mini(VORTEX_COST,f.devil_energy+1)
+
 static func _end_stealth(f:Fighter) -> void:
 	f.stealth=0.
 	f.skill_buffer=0.
 	f.skill_aim=Vector3.ZERO
 	f.skill_cd=SKILL_CD[1]
 
-static func _deal_damage(f:Fighter,g:Fighter,damage:int) -> void:
+static func _deal_damage(f:Fighter,g:Fighter,damage:int) -> int:
+	if g.bleeding>0.:
+		damage*=2
 	g.hp=mini(MAX_PERCENT,g.hp+damage)
 	# Delayed damage (including a bomb thrown before hiding) also counts.
 	# Taking a hit or touching a target without damaging it does not.
 	if f!=g:
-		if f.stealth>0. and damage>0:
-			_end_stealth(f)
+		# Sample a whole swing or blast before it reveals the caster, so
+		# simultaneous victims contribute equally regardless of seat order.
+		if (f.stealth>0. or f.shadow_strike) and damage>0:
+			_gain_devil_energy(f)
+			if f.stealth>0.: _end_stealth(f)
 		f.damage+=damage
 		_credit_hit(f,g)
+		if f.skin==2 and f.hunt>0. and g.bleeding>0.:
+			f.hunt_damage[g.id]=mini(HUNT_FINISH,f.hunt_damage[g.id]+damage)
+	return damage
 
 func _hit(f: Fighter, g: Fighter, dir: Vector3, damage: int, force: float, pause:float=0.0,
-		stop_attacker:=true, wall_launch:=false, fixed_stun:=0.0) -> void:
+		stop_attacker:=true, wall_launch:=false, fixed_stun:=0.0) -> int:
 	# Check only the victim here. A single sweep or blast must finish testing
 	# all of its targets even after the first contact stops the attacker.
 	# Only a bomb may hit its own owner. A dash, cast or hitstop
 	# cannot cancel that risk, and a self-hit never earns points or damage.
 	var self_blast := f==g
 	if winner>=0 or not f.active or g.dead>0 or (not self_blast and invulnerable(g)):
-		return
+		return 0
 	_prepare_counter(g)
 	var protected := armored(g) and (not self_blast or g.skin==2)
-	if not protected:
+	# The first direct impact still deals damage, but keeps the shell,
+	# freeze timer and any existing carry or flight intact.
+	var crack:=g.frozen>0. and not g.ice_cracked
+	if crack:
+		g.ice_cracked=true
+	elif not protected:
 		_interrupt(g)
-	_deal_damage(f,g,damage)
+	damage=_deal_damage(f,g,damage)
 	if self_blast:
 		g.dash = 0.0
 		g.shield = 0.0
@@ -1564,7 +1722,7 @@ func _hit(f: Fighter, g: Fighter, dir: Vector3, damage: int, force: float, pause
 		f.hitstop = maxf(f.hitstop,stop)
 	g.impact_dir=dir
 	g.flash = HIT_TIME * (1.0 if force>11 else 0.78)
-	if not protected:
+	if not protected and not crack:
 		# Smooth growth past 100%. Limit the top speed so a single 60 Hz
 		# step stays shorter than a fighter and cannot skip a thin wall.
 		var growth := g.hp / (g.hp+260.0)
@@ -1581,11 +1739,14 @@ func _hit(f: Fighter, g: Fighter, dir: Vector3, damage: int, force: float, pause
 			var jab := minf(.10,.06+growth*.22)
 			duration = lerpf(jab,duration,smoothstep(90.,235.,g.hp))
 		g.stun = maxf(g.stun,duration)
-		g.wall_armed = wall_launch and f.skin==2
+		g.wall_armed = wall_launch and f.skin==0
 		g.v = dir*speed + Vector3.UP*lift
 		g.grounded = false
 		g.jumps = mini(g.jumps, 1)
 	_emit_effect(HIT, g.p + Vector3.UP, f.id, damage, g.id)
+	if f.hunt>0. and f.hunt_damage[g.id]>=HUNT_FINISH:
+		_out(g,true)
+	return damage
 
 static func _reaction(f:Fighter,skin:=-1,direction:=Vector3.ZERO) -> void:
 	f.reaction_skin=skin
@@ -1627,12 +1788,17 @@ func _interrupt(g:Fighter, replace_motion:=true) -> void:
 func _out(g: Fighter, finisher:=false) -> void:
 	if winner >= 0 or not g.active or g.dead > 0:
 		return
+	g.ice_steps=0
 	if g.held == BOMB:
 		_drop_bomb(g)
 	_interrupt(g)
 	_cancel_charge(g)
 	g.stun=0.0
 	g.wall_stun=0.0
+	g.bleeding=0.
+	g.reset_hunt()
+	for attacker in players:
+		attacker.hunt_damage[g.id]=0
 	g.dive_recovery=0.0
 	g.poisoned=0.0
 	g.slowed=0.
@@ -1680,11 +1846,16 @@ func _counter_rocket(f:Fighter) -> void:
 	_special(f)
 
 func _special(f: Fighter) -> void:
-	if f.skin==1 and f.stealth<=0.:
+	if vortex_ready(f) or (f.vortex_left>0. and not vortex_dash(f)):
+		f.skill_buffer=0.
+		f.skill_aim=Vector3.ZERO
+		return
+	if f.skin==1 and f.stealth<=0. and f.vortex_left<=0.:
 		f.stealth=STEALTH_TIME
 		f.skill_buffer=0.
 		f.skill_aim=Vector3.ZERO
 		return
+	f.shadow_rift=f.skin==1 and f.stealth>0.
 	f.stealth=0.
 	_reaction(f)
 	_cancel_dive(f)
@@ -1701,7 +1872,7 @@ func _special(f: Fighter) -> void:
 	f.cast_mask=0
 	f.pierce_stopped=false
 	f.travel=0
-	f.skill_cd=SKILL_CD[f.skin]
+	f.skill_cd=VORTEX_CD if vortex_dash(f) else SKILL_CD[f.skin]
 	f.skill_buffer=0
 	f.recovery=0.13
 	f.jab_buffer=0
@@ -1743,6 +1914,7 @@ static func _contact(g:Fighter, source:Vector3, time:float, dir:Vector3, preserv
 	hit.armored=armored(g)
 	if preserves_ice and g.frozen>0.:
 		hit.stuck_in_ice=true
+		hit.ice_cracked=g.ice_cracked
 		hit.ice_dir=g.reaction_dir if g.reaction_skin==3 else g.impact_dir
 	return hit
 
@@ -1851,7 +2023,6 @@ func _release_skill(f:Fighter, freeze:=ICE_TIME,sample:IceSnapshot=null) -> void
 		clouds.append(cloud)
 		return
 	var charged := f.bolt>0.
-	var finishers := 0
 	for g in players:
 		if sample and not (sample.eligible & (1<<g.id)):
 			continue
@@ -1864,47 +2035,46 @@ func _release_skill(f:Fighter, freeze:=ICE_TIME,sample:IceSnapshot=null) -> void
 			bearing=f.facing
 		var factor:=1.0 if f.human else 0.78
 		_prepare_counter(g)
-		# The number visible before the shockwave is the one that counts.
-		var finish := f.skin==0 and g.hp>=LAUGH_FINISH and not armored(g)
-		var hit := _contact(g,record.origin,0.,-offset.normalized() if f.skin==5 else bearing)
+		var hit := _contact(g,record.origin,0.,-offset.normalized() if f.skin==5 else bearing,
+			f.skin!=3 and not g.ice_cracked)
 		hit.at=target
 		match f.skin:
 			0:
-				_hit(f,g,bearing,roundi(22*factor),LAUGH_FORCE)
+				_hit(f,g,bearing,roundi(22*factor),LAUGH_FORCE,0.0,true,true)
 			2:
-				# Read the target's footing before knockback lifts them. A
-				# subsequent wall strike can still refresh the same timer.
-				if record.airborne and g.grounded and not hit.armored:
-					g.wall_stun=maxf(g.wall_stun,WALL_STUN_BONUS)
-				_hit(f,g,bearing,roundi(35*factor),19.5,0.0,true,true)
+				# The punch opens a fresh window after processing its own
+				# impact. All opponents hit by the cone start at zero.
+				if record.hits.is_empty():
+					f.reset_hunt()
+				_hit(f,g,bearing,roundi(35*factor),19.5)
+				g.bleeding=BLEED_TIME
 			3:
 				_hit(f,g,bearing,roundi(16*factor),2.0)
 				if g.dead<=0 and not armored(g):
 					_clear_buffers(g)
 					g.frozen=freeze
+					g.ice_cracked=false
 					g.v=Vector3.ZERO
 					hit.frozen=true
 			5:
 				_hit(f,g,-bearing,roundi(14*factor),5.0,0.0,true,false,.25)
-				if g.dead<=0 and not armored(g):
+				if g.dead<=0 and not armored(g) and g.frozen<=0.:
 					g.v=-offset.normalized()*clampf((offset.length()-1.5)*3.32,0.0,17.4)
 				f.hp=maxi(0,f.hp-9)
-		if not hit.armored:
+		if hit.stuck_in_ice:
+			hit.ice_cracked=g.ice_cracked
+		elif not hit.armored:
 			_reaction(g,f.skin,hit.dir)
 		if hit.frozen:
+			f.ice_steps+=1
 			_emit_effect(ICE_FORM,g.p+Vector3.UP,f.id,0,g.id)
 		_electrify(f,g,charged)
 		hit.velocity=g.v
 		record.hits.append(hit)
-		if finish:
-			finishers |= 1<<g.id
 		f.cast_hits+=1
+	if f.skin==2 and not record.hits.is_empty():
+		f.hunt=HUNT_TIME
 	_result(f,record)
-	# Finish resolving a simultaneous shockwave even on match point.
-	if finishers:
-		for g in players:
-			if finishers & (1<<g.id):
-				_out(g,true)
 
 func _devil_step(f:Fighter,dt:float) -> void:
 	# Move the body through the telegraphed cone. Sweep only this tick's
@@ -1943,6 +2113,7 @@ func _devil_step(f:Fighter,dt:float) -> void:
 			continue
 		# Classify once, before suction moves an outer target into the core.
 		f.cast_mask|=1<<g.id
+		if f.shadow_rift: _gain_devil_energy(f)
 		f.cast_hits+=1
 		var damage:=0
 		var inward:=-lateral.normalized() if across>0.001 else Vector3.ZERO
@@ -1950,18 +2121,19 @@ func _devil_step(f:Fighter,dt:float) -> void:
 		# The animation clock stops briefly on core contact. The match
 		# clock still advances, preserving the true spacing between hits.
 		var time := maxf(elapsed,f.rift_release_clock-clock)
-		var hit := _contact(g,f.p,maxf(0.,time),inward,not core)
+		var hit := _contact(g,f.p,maxf(0.,time),inward,not core or not g.ice_cracked)
 		hit.core=core
 		if core:
 			damage=23 if f.human else 18
 			# An earlier suction-only contact must not consume the dash's
 			# single impact pause. Later victims still have their own stop.
-			_hit(f,g,inward if not inward.is_zero_approx() else f.facing,damage,2.0,LIGHT_STOP,not f.pierce_stopped,false,DEVIL_RUN)
+			damage=_hit(f,g,inward if not inward.is_zero_approx() else f.facing,damage,2.0,LIGHT_STOP,not f.pierce_stopped,false,DEVIL_RUN)
+			hit.ice_cracked=g.ice_cracked
 			f.pierce_stopped=true
 			_electrify(f,g,f.rift_bolt)
 		elif g.frozen<=0:
 			_interrupt(g)
-		if g.dead<=0 and not armored(g):
+		if g.dead<=0 and not armored(g) and g.carried_by<0 and g.ice_flight<=0.:
 			_clear_buffers(g)
 			g.dash=0.0
 			g.pull_left=DEVIL_RUN
@@ -2009,7 +2181,7 @@ func _poison(dt:float) -> void:
 			var hit: Contact
 			if cloud.record and not (cloud.hit_mask & (1<<g.id)):
 				hit=_contact(g,cloud.record.origin,cloud.elapsed,Vector3.ZERO,true)
-			_deal_damage(owner,g,7)
+			var damage:=_deal_damage(owner,g,7)
 			g.poisoned=0.44
 			# A damage pulse does not change an existing physical reaction.
 			if not armored(g) and g.frozen<=0. and g.pull_left<=0. and g.stun<=0.:
@@ -2021,7 +2193,9 @@ func _poison(dt:float) -> void:
 			if hit:
 				hit.velocity=g.v
 				cloud.record.hits.append(hit)
-			_emit_effect(TOXIN,g.p+Vector3.UP,cloud.owner,7,g.id)
+			_emit_effect(TOXIN,g.p+Vector3.UP,cloud.owner,damage,g.id)
+			if owner.hunt>0. and owner.hunt_damage[g.id]>=HUNT_FINISH:
+				_out(g,true)
 			if not (cloud.hit_mask & (1<<g.id)):
 				cloud.hit_mask |= 1<<g.id
 				# Count distinct contacts on this cloud even if its owner respawns.
@@ -2094,10 +2268,17 @@ func _advance_control(f:Fighter, dt:float) -> void:
 	# Process the whole roster before any attack can set a new timer.
 	f.stun = _remaining(f.stun,dt)
 	f.wall_stun = _remaining(f.wall_stun,dt)
+	f.bleeding = _remaining(f.bleeding,dt)
+	if f.hunt>0.:
+		f.hunt = _remaining(f.hunt,dt)
+		if f.hunt<=0.:
+			f.reset_hunt()
 	f.paralysis = _remaining(f.paralysis,dt)
 	f.slowed = _remaining(f.slowed,dt)
-	if f.hitstop<=0.:
+	if f.hitstop<=0. or f.vortex_left>0.:
 		f.skill_cd = _remaining(f.skill_cd,dt)
+		if f.skill_cd<=0. and f.ice_steps>0:
+			f.ice_steps=0
 	if f.stealth>0.:
 		f.stealth = _remaining(f.stealth,dt)
 		if f.stealth<=0.:
@@ -2433,7 +2614,9 @@ func _drop_bomb(f:Fighter) -> void:
 
 func _explode(owner:Fighter, center:Vector3) -> void:
 	_emit_effect(BOOM, center, owner.id, 0)
+	owner.shadow_strike=owner.stealth>0.
 	for g in players:
+		if winner>=0: break
 		if not g.active or g.dead>0:
 			continue
 		var chest := g.p+Vector3.UP
@@ -2445,6 +2628,7 @@ func _explode(owner:Fighter, center:Vector3) -> void:
 		if dir.length_squared()<0.01:
 			dir = -g.facing if g==owner else flat(g.p-owner.p)
 		_hit(owner,g,dir.normalized(),BLAST_DAMAGE,BLAST_FORCE,0.0,false)
+	owner.shadow_strike=false
 
 func _tick_bombs(dt:float) -> void:
 	# The fuse advances once per simulation tick, even during hitstop or ice.
@@ -2456,12 +2640,14 @@ func _tick_bombs(dt:float) -> void:
 			f.bomb_age = 0.0
 			f.held = -1
 			_explode(f,f.p+Vector3.UP)
+			if winner>=0: return
 	for i in range(bombs.size()-1,-1,-1):
 		var b := bombs[i]
 		b.age += dt
 		if b.age>=BOMB_FUSE-0.00001:
 			bombs.remove_at(i)
 			_explode(players[b.owner],b.position())
+			if winner>=0: return
 
 func _use_item(f: Fighter, pickup: int = -1) -> void:
 	var kind := f.held if pickup < 0 else pickup
@@ -2503,6 +2689,17 @@ func tick(dt: float) -> void:
 		f.hitstop = f.hitstop-dt if f.hitstop>dt+0.0001 else 0.0
 		if f.dead<=0:
 			_advance_control(f,dt)
+		elif f.vortex_cycle:
+			f.skill_cd=_remaining(f.skill_cd,dt)
+		# World storms outlive a knockout and keep their own 10 s clock.
+		if f.vortex_left>0.:
+			f.vortex_left=_remaining(f.vortex_left,dt)
+			if f.vortex_left<=0.:
+				f.skill_cd=SKILL_CD[1]
+				f.skill_buffer=0.
+				f.skill_aim=Vector3.ZERO
+		elif f.vortex_cycle and f.skill_cd<=0.:
+			f.vortex_cycle=false
 	# A key-up commits the beam against the last shown positions. Resolve
 	# it before any seat walks away or takes a final glide/turn step.
 	for f in players:
@@ -2537,7 +2734,9 @@ func tick(dt: float) -> void:
 		if winner>=0:
 			return
 	_poison(dt)
+	if winner>=0: return
 	_tick_bombs(dt)
+	if winner>=0: return
 	for d in drops:
 		if d.delay > 0:
 			d.delay -= dt

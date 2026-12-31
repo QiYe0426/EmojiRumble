@@ -10,12 +10,18 @@ const STATE := 5
 const INPUT := 6
 const CUE := 7
 const OWNER := 8
+const CHOICE := 10
+const POLL := 11
+const START_DENIED := 12
+const KICK := 13
+const KICK_BYTES := 11
 const INPUT_BYTES := 36
 const CUE_BYTES := 35
 const ERRORS := {
+	"kicked": "你已被房主移出房间",
 	"missing": "房间不存在或已关闭，请核对房间号",
 	"full": "房间已满，请换一个房间",
-	"version": "版本不同，请重新打开网页或更新游戏",
+	"version": "客户端与房间服务器版本不同，请使用配套版本",
 	"closed": "房间已关闭，请重新联机",
 	"busy": "房间服务繁忙，请稍后再试",
 	"invalid": "联机数据异常，请重新加入",
@@ -118,6 +124,12 @@ static func frame(to: int, kind: int, number: int, size: int) -> PackedByteArray
 	data[0] = to
 	data[1] = kind
 	data.encode_u32(2, number)
+	return data
+
+static func kick(number:int, slot:int, token:int) -> PackedByteArray:
+	var data:=frame(1,KICK,number,KICK_BYTES)
+	data[6]=slot
+	data.encode_u32(7,token)
 	return data
 
 static func input(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, distance: float, pitch:=0.) -> PackedByteArray:

@@ -51,7 +51,7 @@ static func aim_point(game:Rules,f:Rules.Fighter) -> Vector3:
 	if Rules.ice_duration(f.ice_charge)<=0.:
 		depth=minf(depth,Rules.ICE_FAN_RANGE)
 	for g in game.players:
-		if g==f or g.stealth>0. or Rules.invulnerable(g):
+		if g==f or g.stealth>0. or Rules.invulnerable(g) or not game.visible_to(f,g.p):
 			continue
 		var delta:=g.p-f.p
 		var along:=delta.dot(axis)

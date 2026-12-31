@@ -4,9 +4,10 @@ config_version=5
 [application]
 
 config/name="疯狂 emoji 乱斗"
-config/version="1.7.0"
+config/version="1.7.1"
 config/description="在浪花环绕的小岛上，带着你的表情，跳起来，冲过去，打飞对手！"
 run/main_scene="res://main.tscn"
+run/main_scene.windows="res://single_instance.tscn"
 config/features=PackedStringArray("4.5", "GL Compatibility")
 config/icon="res://icon.svg"
 
