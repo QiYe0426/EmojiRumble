@@ -6,13 +6,13 @@ import {createHash} from "node:crypto";
 import {fileURLToPath} from "node:url";
 import {join} from "node:path";
 const project=fileURLToPath(new URL("../",import.meta.url));
-const out=join(project,"发行版");
+const out=join(project,"dist");
 const dir=join(out,"web");
 const load=name=>readFileSync(join(dir,name));
 let html=load("index.html").toString();
 let runtime=load("index.js").toString();
 const assets=["index.wasm","index.pck","index.audio.worklet.js","index.audio.position.worklet.js"];
-const licenses=readFileSync(join(out,"Godot-LICENSE.txt"),"utf8")+"\n\nIsland SC, a subset of Noto Sans SC Bold\n"+readFileSync(join(project,"fonts","License.txt"),"utf8");
+const licenses=readFileSync(join(project,"docs","licenses","Godot-LICENSE.txt"),"utf8")+"\n\nIsland SC, a subset of Noto Sans SC Bold\n"+readFileSync(join(project,"assets","fonts","License.txt"),"utf8");
 writeFileSync(join(dir,"licenses.txt"),licenses);
 const embedded={};
 for(const name of [...assets,"index.html","index.js","licenses.txt"]){

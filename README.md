@@ -2,7 +2,7 @@
 
 [立即开玩](https://qiye0426.github.io/EmojiRumble/) · [原站](https://62.234.188.16/emoji-rumble/) · [Windows 64 位](https://github.com/QiYe0426/EmojiRumble/releases/latest/download/EmojiRumble-Windows.zip) · [单文件 HTML](https://github.com/QiYe0426/EmojiRumble/releases/latest/download/EmojiRumble.html)
 
-[![疯狂 emoji 乱斗 · 海岛战场](covers/cover.webp)](https://qiye0426.github.io/EmojiRumble/)
+[![疯狂 emoji 乱斗 · 海岛战场](docs/covers/cover.webp)](https://qiye0426.github.io/EmojiRumble/)
 
 2 至 6 人的第三人称海岛乱斗。受击百分比越高，被打飞得越远。把对手打出海岛得 1 分，先拿 5 分获胜。两分钟内无人拿到 5 分时，先比得分，再比总伤害。
 
@@ -14,15 +14,15 @@
 
 **v1.7.1 使用协议 15。** 网页和 Windows 版可以一起玩。旧版玩家请更新 PlayDock 中的游戏或刷新网页。Windows 压缩包要完整解压，让 EXE 和同名 PCK 留在一起。单文件 HTML 可用桌面版 Chrome 或 Edge 打开。
 
-<img src="covers/island.webp" width="49%" alt="海岛竞技场俯瞰"> <img src="covers/action.webp" width="49%" alt="冰冰蓄力瞄准">
+<img src="docs/covers/island.webp" width="49%" alt="海岛竞技场俯瞰"> <img src="docs/covers/action.webp" width="49%" alt="冰冰蓄力瞄准">
 
 WASD 移动，空格跳跃，左键出拳或蓄力，右键冲刺，R 释放角色技能，G 抓投，E 扔炸弹，按住 Tab 查看排行。
 
-[玩法与按键](发行版/怎么玩.txt) · [六名英雄数据](角色数据.md) · [版本更新](https://github.com/QiYe0426/EmojiRumble/releases) · [房间服务器](server/README.md)
+[玩法与按键](docs/怎么玩.txt) · [六名英雄数据](docs/角色数据.md) · [版本更新](https://github.com/QiYe0426/EmojiRumble/releases) · [房间服务器](server/README.md)
 
 ## 从源码运行
 
-用 Godot 4.5.1 导入 `project.godot`，按 F5 启动。封面图放在 [covers](covers/)，不打入客户端。
+用 Godot 4.5.1 导入 `project.godot`，按 F5 启动。场景位于 `scenes/`，游戏脚本按模块整理在 `scripts/`，客户端资源位于 `assets/`。封面图与离线文档放在 [docs](docs/)，不打入客户端。
 
 ### 重新导出
 
@@ -30,10 +30,11 @@ WASD 移动，空格跳跃，左键出拳或蓄力，右键冲刺，R 释放角�
 
 ```powershell
 godot --headless --path . --import
+New-Item -ItemType Directory -Force 'dist/web' | Out-Null
 godot --headless --path . --export-release 'Windows Desktop'
-New-Item -ItemType Directory -Force '发行版/web' | Out-Null
+node tools/bundle_windows.mjs
 godot --headless --path . --export-release 'Web'
 node web/package.mjs
 ```
 
-导出结果在 `发行版/` 内。Windows 包需包含 EXE、同名 PCK 和许可文件。原站使用 `web/` 下的静态资源，单文件 HTML 也可以独立分发。中文使用 Noto Sans SC Bold 的字形子集，新增界面文字时请同步更新字体，详见[字体许可](fonts/License.txt)。
+导出结果在 `dist/` 内（纯构建产出，不纳入 Git 追踪）。Windows 包需包含 EXE、同名 PCK、说明文档和许可文件（已由 `tools/bundle_windows.mjs` 自动复制）。原站使用 `dist/web/` 下的静态资源，单文件 HTML 也可以独立分发。中文使用 Noto Sans SC Bold 的字形子集，新增界面文字时请同步更新字体，详见[字体许可](assets/fonts/License.txt)。

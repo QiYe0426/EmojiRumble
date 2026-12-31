@@ -1,15 +1,22 @@
-; 疯狂 emoji 乱斗 · original 3D party brawler
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
 config_version=5
 
 [application]
 
 config/name="疯狂 emoji 乱斗"
-config/version="1.7.1"
 config/description="在浪花环绕的小岛上，带着你的表情，跳起来，冲过去，打飞对手！"
-run/main_scene="res://main.tscn"
-run/main_scene.windows="res://single_instance.tscn"
+config/version="1.7.1"
+run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.5", "GL Compatibility")
-config/icon="res://icon.svg"
+config/icon="res://assets/icon.svg"
+run/main_scene.windows="res://scenes/single_instance.tscn"
 
 [display]
 
@@ -17,22 +24,14 @@ window/size/viewport_width=1440
 window/size/viewport_height=810
 window/size/window_width_override=1280
 window/size/window_height_override=720
+window/stretch/mode="canvas_items"
 window/size/min_width=960
 window/size/min_height=540
-window/stretch/mode="canvas_items"
-window/stretch/aspect="keep"
-window/vsync/vsync_mode=1
-
-[physics]
-
-common/physics_ticks_per_second=60
 
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-anti_aliasing/quality/msaa_3d=1
 lights_and_shadows/directional_shadow/size=2048
-textures/default_filters/use_nearest_mipmap_filter=false
-environment/defaults/default_clear_color=Color(0.29,0.8,0.96,1)
-
+anti_aliasing/quality/msaa_3d=1
+environment/defaults/default_clear_color=Color(0.29, 0.8, 0.96, 1)

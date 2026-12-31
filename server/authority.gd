@@ -1,10 +1,9 @@
 extends SceneTree
 ## One loopback listener runs all rooms. TLS and public limits belong to nginx.
 ## godot --headless --audio-driver Dummy --path . --script res://server/authority.gd
-const Room = preload("res://room.gd")
-const Online = preload("res://online.gd")
-const Game = preload("res://match.gd")
-const SweepCut = preload("res://sweep_cut.gd")
+const Room = preload("res://scripts/net/room.gd")
+const Online = preload("res://scripts/net/online.gd")
+const Game = preload("res://scripts/sim/match.gd")
 const HELLO_MS := 5000
 const IDLE_MS := 600000
 const PLAY_IDLE_MS := 30000
@@ -119,7 +118,7 @@ class Arena:
 		if not finished:
 			room._process(dt)
 		if game.sweep_left > Game.SWEEP_BANNER or finished:
-			game.sweep_left = SweepCut.advance(game.sweep_left, dt, game.player_count - 1)
+			game.sweep_left = Game.advance_sweep(game.sweep_left, dt, game.player_count - 1)
 		else:
 			game.tick(dt)
 		if finished and game.sweep_left <= 0.0:
