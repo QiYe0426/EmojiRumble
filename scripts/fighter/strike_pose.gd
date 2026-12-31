@@ -53,9 +53,9 @@ func sample(f: Rules.Fighter) -> void:
 
 func kick_ball(actor, hand:int, pull:float, u:float, returning:bool, center:Vector3) -> void:
 	var lead:=1 if hand>0 else 0
-	var toe:MeshInstance3D=actor._shoes[lead]
-	var plant:MeshInstance3D=actor._shoes[1-lead]
-	var head:MeshInstance3D=actor._head
+	var toe:MeshInstance3D=actor.shoes[lead]
+	var plant:MeshInstance3D=actor.shoes[1-lead]
+	var head:MeshInstance3D=actor.head
 	var side:=Vector3.RIGHT*hand
 	var wave:=sin(PI*u)
 	var follow:=wave if returning else 0.
@@ -78,20 +78,20 @@ func kick_ball(actor, hand:int, pull:float, u:float, returning:bool, center:Vect
 	toe.position+=side*(.27*wind+.31*wave)+Vector3(0.,.47*wind+.13*wave+.42*follow,-.94*wind+.17*follow)
 	toe.scale=toe.scale.lerp(Vector3(.295,.253,.37),u)
 	toe.rotation+=Vector3(.83*wind-.35*u-.49*follow,atan2(ray.x,ray.z)*u,hand*.32*wave)
-	var arm:MeshInstance3D=actor._fists[lead]
-	var counter:MeshInstance3D=actor._fists[1-lead]
+	var arm:MeshInstance3D=actor.fists[lead]
+	var counter:MeshInstance3D=actor.fists[1-lead]
 	arm.position+=side*.25*u+Vector3(0.,.29*wind+.41*u,.53*wind-.67*u)
 	counter.position-=side*.24*wind
 	counter.position+=Vector3(0.,.26*wind+.49*u,-.48*wind+.64*u)
 
 
 func apply(actor, skin: int, hand: int, pull: float, u: float, returning: bool, kick: float) -> void:
-	var head: MeshInstance3D = actor._head
+	var head: MeshInstance3D = actor.head
 	var lead := 1 if hand>0 else 0
-	var glove: MeshInstance3D = actor._fists[lead]
-	var free: MeshInstance3D = actor._fists[1-lead]
-	var front: MeshInstance3D = actor._shoes[lead]
-	var rear: MeshInstance3D = actor._shoes[1-lead]
+	var glove: MeshInstance3D = actor.fists[lead]
+	var free: MeshInstance3D = actor.fists[1-lead]
+	var front: MeshInstance3D = actor.shoes[lead]
+	var rear: MeshInstance3D = actor.shoes[1-lead]
 	var wave := sin(PI*u)
 	var follow := wave if returning else 0.0
 	var whip := wave-follow

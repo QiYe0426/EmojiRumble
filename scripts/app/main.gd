@@ -6,6 +6,8 @@ signal pose_sampled(dt: float)
 const Land = preload("res://scripts/world/island_view.gd")
 const Game = preload("res://scripts/sim/match.gd")
 const Face = preload("res://scripts/fighter/fighter_view.gd")
+const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
+const PoseInput = preload("res://scripts/fighter/pose_input.gd")
 const BombView = preload("res://scripts/objects/bomb_view.gd")
 const Victory = preload("res://scripts/replay/victory_director.gd")
 const SweepCut = preload("res://scripts/replay/sweep_cut.gd")
@@ -32,7 +34,6 @@ const Ice = preload("res://scripts/objects/ice_view.gd")
 const ExitTrail = preload("res://scripts/vfx/exit_trail.gd")
 const Forts = preload("res://scripts/world/forts_view.gd")
 const Cover = preload("res://scripts/sim/cover.gd")
-const NAMES := ["大笑", "小恶魔", "暴脾气", "冰冰", "晕乎乎", "心动"]
 const ITEM_NAMES := ["炸弹", "闪电", "红心", "重锤"]
 const ITEM_TEXT := ["炸弹投出！", "下次命中附加麻痹", "降低击飞百分比", "重锤出击"]
 const CUES := ["hit", "punch", "jump", "dash", "pickup", "boom", "out", "spawn", "hit", "pickup", "jump","boom",
@@ -119,6 +120,12 @@ var _keys := 0
 # while inspecting a range. The skin also identifies a devil second press.
 var _preview_skin:=-1
 var _preview_targets:=0
+var preview_skin: int:
+	get:
+		return _preview_skin
+var preview_targets: int:
+	get:
+		return _preview_targets
 var _kick := 0.0
 var _home_pop := 0.0
 var yaw := 0.0
@@ -376,6 +383,38 @@ func _ground(node: Node3D, p: Vector3, lift: float) -> void:
 	node.position = Vector3(p.x, base + lift, p.z)
 	node.quaternion = Quaternion.IDENTITY if base>Game.level(p)+0.08 else Quaternion(Vector3.UP, _normal(p))
 
+func ground_node(node: Node3D, p: Vector3, lift: float) -> void:
+	_ground(node, p, lift)
+
+func sync_camera_now() -> void:
+	_update_camera(0.)
+
+func clear_extra_clouds() -> void:
+	for field: Poison in _other_clouds.values():
+		field.clear_all()
+
+func replay_hide_nodes() -> Array:
+	return avatars + shadows + hammers + held_bombs + ices + exits + hazards + projectiles + _other_clouds.values() + [poison, impact, ink, smoke, hit_frame, guide, telegraph, focus_ring]
+
+func clear_launch_handoffs() -> void:
+	_launch_handoff.clear()
+
+func set_reaction_handoff(id: int, r_age: float, kind: int, remaining: float) -> void:
+	_reaction_age[id] = r_age
+	_reaction_kind[id] = kind
+	_reaction_remaining[id] = remaining
+
+func register_launch_handoff(id: int, pos: Vector3, axis: Vector3, kind: int) -> void:
+	_launch_handoff[id] = {"end": pos, "axis": axis, "kind": kind, "time": 0.}
+	if me == id:
+		var offset := pos - _last_follow
+		_camera_anchor += offset
+		_last_follow += offset
+		_pivot_y += offset.y
+
+func get_camera_follow_pos() -> Vector3:
+	return _last_follow
+
 func _clear_combat() -> void:
 	kick_slot=-1
 	_kick_token=0
@@ -408,7 +447,7 @@ func _clear_combat() -> void:
 		avatars[i].set_pull(Vector3.ZERO,0.0,false)
 		avatars[i].reset_reaction()
 		avatars[i].set_stealth(false)
-		avatars[i]._rig.show()
+		avatars[i].set_rig_visible(true)
 		avatars[i].set_aim_fade(0.)
 	poison.clear_all()
 	for field: Poison in _other_clouds.values():
@@ -514,7 +553,13 @@ func _showcase(dt: float) -> void:
 	a.position = p + Vector3.UP * (jump * 0.42 + 0.08)
 	a.scale = Vector3.ONE * s
 	var wave := pow(maxf(0.0, sin(2.1 * t)), 26.0)
-	a.animate_pose(dt, Vector3(-0.35 + 0.3 * sin(t*1.6),0,0.65), 0.0, false, wave * 0.46, -1, 0, 0, 0, 2.35, true)
+	var show_pose := PoseInput.new()
+	show_pose.delta = dt
+	show_pose.facing = Vector3(-0.35 + 0.3 * sin(t * 1.6), 0, 0.65)
+	show_pose.punch = wave * 0.46
+	show_pose.hand = -1
+	show_pose.showcase = true
+	a.apply_pose(show_pose)
 	_ground(shadows[me], p, 0.068)
 	shadows[me].scale = Vector3.ONE * (s - jump * 0.2)
 
@@ -554,7 +599,7 @@ func _base_name(slot: int) -> String:
 		var label := nickname if room.mode == Room.SINGLE else room.names[slot]
 		if not label.is_empty():
 			return label
-	return NAMES[f.skin]
+	return Visuals.hero_name(f.skin)
 
 func player_name(slot: int) -> String:
 	if slot < 0 or slot >= game.players.size():
@@ -1217,7 +1262,7 @@ func activate(action: String) -> void:
 				player_count = _home_count
 				game.player_count = player_count
 			elif action.begins_with("skin"):
-				var skin := int(action.right(1))
+				var skin := int(action.trim_prefix("skin:").trim_prefix("skin"))
 				if page == "lobby":
 					room.select_fighter(skin,nickname)
 					_home_pop = 0.32
@@ -1492,7 +1537,7 @@ func _process(dt: float) -> void:
 			if victory.winner < 0:
 				for actor in avatars:
 					actor.set_stealth(false)
-					actor._rig.show()
+					actor.set_rig_visible(true)
 					actor.set_aim_fade(0.)
 				_keys = 0
 				popup = ""
@@ -1643,7 +1688,7 @@ func _update_camera(dt: float) -> void:
 	# Hide the local face and equipped props before the eye passes inside
 	# them. Other players still see the caster and the ice crystal.
 	var inside:=first_person>0. and (first_person>=.99 or offset.length()<1.55)
-	avatars[me]._rig.visible=not inside
+	avatars[me].set_rig_visible(not inside)
 	if inside:
 		focus_ring.hide()
 		shadows[me].hide()
@@ -1654,13 +1699,13 @@ func _update_camera(dt: float) -> void:
 		# During a fast sweep the blue sight may trail across the caster
 		# even though the white cursor is clear of the body.
 		ice_tip=IceProjection.aim_point(game,f)
-		var head:=avatars[me]._head.global_position
+		var head:=avatars[me].head_world_position()
 		var sight:=Geometry3D.get_closest_point_to_segment(head,camera.position,ice_tip)
 		fade=maxf(fade,.88*(1.-smoothstep(.74,1.42,head.distance_to(sight))))
 	avatars[me].set_aim_fade(fade*(1.-hanging))
 	# Check the rendered body, including when landing or carrying a rival
 	# shifts the camera target above it. Ignore the floor under our feet.
-	var skull:=avatars[me]._head.global_position if f.dead<=0. else pivot
+	var skull:=avatars[me].head_world_position() if f.dead<=0. else pivot
 	# End at the near cheek. A wall tight behind the fighter should become
 	# solid again as soon as the camera has crossed to the fighter's side.
 	var cheek:=skull.move_toward(camera.position,.68)
@@ -1857,7 +1902,7 @@ func _update_world(dt: float) -> void:
 			if f.active:
 				ices[f.id].clear_all()
 				_air_time[f.id]=0.
-				smoke._wakes.erase(f.id)
+				smoke.clear_wake(f.id)
 				_launch_handoff.erase(f.id)
 				_lifts.erase(f.id)
 				if not hidden:
@@ -1890,7 +1935,10 @@ func _update_world(dt: float) -> void:
 				var age:=maxf(Game.KO_TIME-f.dead,knockouts.get(f.id,0.0))
 				knockouts[f.id]=age+dt
 				a.set_pull(Vector3.ZERO,0,false)
-				a.animate_pose(dt,f.facing,0,true,0,1,0,maxf(0,1-age/0.31),0,2.35,false,false,0,dt,0,f.ko_dir)
+				var ko_pose:=PoseInput.idle(dt,f.facing,true,maxf(0,1-age/0.31))
+				ko_pose.render_dt=dt
+				ko_pose.impact_dir=f.ko_dir
+				a.apply_pose(ko_pose)
 				streak.draw_flight(a,camera,f.ko_start,f.ko_dir,f.skin,age)
 				smoke.trace(f.id,a.position+a.basis.y,dt)
 			continue
@@ -1935,7 +1983,7 @@ func _update_world(dt: float) -> void:
 		var pose:=Game.punch_pose(f,between)
 		var fist:=pose.x
 		var windup:=pose.y
-		if f.punch_pending and fist>=0.21 and a._last_strike<0.21:
+		if f.punch_pending and fist>=0.21 and a.last_strike<0.21:
 			if f.id==me or a.position.distance_squared_to(game.players[me].p)<12.25:
 				audio.play_cue("sweep" if f.strike_kind>0 or f.combo==2 else "slice",1.0 if f.id==me else 0.33)
 		var progress := -1.0
@@ -1964,10 +2012,32 @@ func _update_world(dt: float) -> void:
 		var strain:=smoothstep(0.04,0.48,pull)*(1-smoothstep(0.70,1.0,pull))
 		a.set_pull(f.impact_dir,strain,f.carrying>=0,1.0-pull if pull>0 else -1.0,remaining)
 		ices[f.id].update_ice(a.position,f.frozen,f.carried_by>=0,f.ice_flight>0,dt,f.ice_cracked)
-		a.animate_pose(0.0 if f.hitstop>0 or f.frozen>0 else dt, forward, 0 if pull>0 or f.frozen>0 else minf(10.0, Game.flat(f.v).length()), not f.grounded, fist, f.hand,
-			maxf(0.0,maxf((f.dash-between)/0.145,(f.lunge-between)/0.22)), maxf(0,f.flash-between)/Game.HIT_TIME, f.power, reach,
-			false, f.diving, _recoil[f.id], dt, windup,f.impact_dir,progress,_glove_target(f,dt),f.punch_pending,
-			Game.armored(f),f.dive_windup,f.dive_recovery,f.hitstop>0,f.frozen>0.,f.attack_pitch)
+		var actor_pose:=PoseInput.new()
+		actor_pose.delta=0.0 if f.hitstop>0 or f.frozen>0 else dt
+		actor_pose.render_dt=dt
+		actor_pose.facing=forward
+		actor_pose.speed=0.0 if pull>0 or f.frozen>0 else minf(10.0,Game.flat(f.v).length())
+		actor_pose.airborne=not f.grounded
+		actor_pose.punch=fist
+		actor_pose.hand=f.hand
+		actor_pose.dash=maxf(0.0,maxf((f.dash-between)/0.145,(f.lunge-between)/0.22))
+		actor_pose.hurt=maxf(0.0,f.flash-between)/Game.HIT_TIME
+		actor_pose.power=f.power
+		actor_pose.reach=reach
+		actor_pose.diving=f.diving
+		actor_pose.recoil=_recoil[f.id]
+		actor_pose.windup=windup
+		actor_pose.impact_dir=f.impact_dir
+		actor_pose.cast_progress=progress
+		actor_pose.contact_point=_glove_target(f,dt)
+		actor_pose.preparing=f.punch_pending
+		actor_pose.cast_pending=Game.armored(f)
+		actor_pose.dive_windup=f.dive_windup
+		actor_pose.dive_recovery=f.dive_recovery
+		actor_pose.hitstop=f.hitstop>0
+		actor_pose.frozen=f.frozen>0.
+		actor_pose.cast_pitch=f.attack_pitch
+		a.apply_pose(actor_pose)
 		_show_reaction(a,f,dt)
 		if f.ledge>0:
 			a.grip_ledge(f.ledge_top,f.facing,f.v)
@@ -2045,13 +2115,13 @@ func _stop_punch(f:Game.Fighter, a:Face) -> void:
 				break
 		a.stop_glove_at_ball(f.hand,point,radius,true)
 	elif primary:
-		a.stop_glove(f.hand,primary._head,true)
+		a.stop_glove(f.hand,primary.head,true)
 	else:
 		a.stop_glove(f.hand,null,false)
 	for g in game.players:
 		if g==f or not g.active or g.dead>0. or _concealed(g) or avatars[g.id]==primary:
 			continue
-		var head:=avatars[g.id]._head
+		var head:=avatars[g.id].head
 		if a.fist_position(f.hand).distance_squared_to(head.global_position)<3.24:
 			a.stop_glove(f.hand,head,false)
 	for ball in game.bombs:
@@ -2084,7 +2154,7 @@ func _finish_gloves(dt:float,subframe:float) -> void:
 			origin.y=a.position.y+.25
 			bend=Vector3(.30*f.hand,.22,.04)
 		var tip:=a.foot_position(f.hand) if kicking else a.fist_position(f.hand)
-		ink.sample(f.id,origin,tip,forward,f.hand,maxf(fist,rocket),strong,dt,bend,a._head.global_position,f.skin)
+		ink.sample(f.id,origin,tip,forward,f.hand,maxf(fist,rocket),strong,dt,bend,a.head_world_position(),f.skin)
 		if tool.visible:
 			# Swing the handle over the crown into the next striking hand
 			# during recovery. Never teleport the hammer across the face.
@@ -2160,7 +2230,7 @@ func _effect(cue: int, at: Vector3, who: int, value: int, victim:int) -> void:
 	elif cue==Game.REFLECT:
 		contact-=(at-f.p-Vector3.UP).normalized()*Pickup.BOMB_SIZE
 	elif cue==Game.SPECIAL or cue==Game.FROST_FAN:
-		sound=["shock","vortex","rocket","chill","bubble","charm"][f.skin]
+		sound=Visuals.skill_sfx(f.skin)
 	elif cue==Game.PIERCE and value<=0:
 		sound="vortex"
 	if sound!="" and (involved or close or cue in [Game.BOOM,Game.SPECIAL,Game.KNOCKOUT]):

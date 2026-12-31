@@ -1,6 +1,7 @@
 extends MultiMeshInstance3D
 ## Bounded, world-space puffs. Trail samples use distance travelled, never
 ## the number of rendered frames. A hit stop or wall thus leaves no pile-up.
+const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
 const COUNT := 432
 const SPARKS := 144
 const STEP := 0.34
@@ -23,7 +24,6 @@ void fragment() {
 	ALBEDO = OUTPUT_IS_SRGB ? tint : pow(tint,vec3(2.2));
 }
 """
-const HUES := [Color("ffbf72"),Color("c495ff"),Color("ff927b"),Color("74ddff"),Color("b1ed64"),Color("ff95ca")]
 
 class Puff:
 	var origin: Vector3
@@ -60,6 +60,10 @@ var _first := 0
 var _rays: Array[Spark] = []
 var _next := 0
 var _glints := MultiMesh.new()
+
+func clear_wake(id: int) -> void:
+	_wakes.erase(id)
+
 
 func _ready() -> void:
 	var ball := SphereMesh.new()
@@ -182,8 +186,9 @@ func launch(id: int, at: Vector3, skin: int, fatal: bool) -> void:
 	w.ttl = .92 if fatal else LAUNCH_LIFE
 	w.big = fatal
 	w.gap = .41 if fatal else STEP
-	w.color = HUES[skin]
-	w.hue = Color("b4c9e5").lerp(HUES[skin],.28 if fatal else .16)
+	var puff_hue := Visuals.get_visual(skin).puff_hue
+	w.color = puff_hue
+	w.hue = Color("b4c9e5").lerp(puff_hue,.28 if fatal else .16)
 	_wakes[id] = w
 
 func flight_scale(id: int) -> float:

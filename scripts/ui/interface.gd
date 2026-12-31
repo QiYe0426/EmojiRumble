@@ -1,6 +1,7 @@
 extends Control
 ## All UI lives in the 1440 × 810 design viewport.
 const Face = preload("res://scripts/fighter/fighter_view.gd")
+const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
 const IceProjection = preload("res://scripts/guides/ice_projection.gd")
 const Game = preload("res://scripts/sim/match.gd")
 const Pick = preload("res://scripts/sim/ability_target.gd")
@@ -374,7 +375,7 @@ func _star(p: Vector2, r: float, fill: Color, rot: float = -PI/2, rays: int = 5,
 func _face(p: Vector2, r: float, id: int, rim: Color = INK, thick: float = 3.0) -> void:
 	draw_circle(p, r + thick, rim, true, -1, true)
 	draw_set_transform(p,0,Vector2.ONE*r)
-	RenderingServer.canvas_item_add_triangle_array(get_canvas_item(), _indices, _circle, PackedColorArray([Color.WHITE]), _uv, PackedInt32Array(), PackedFloat32Array(), Face._portrait(id).get_rid())
+	RenderingServer.canvas_item_add_triangle_array(get_canvas_item(), _indices, _circle, PackedColorArray([Color.WHITE]), _uv, PackedInt32Array(), PackedFloat32Array(), Face.portrait(id).get_rid())
 	draw_set_transform(Vector2.ZERO,0)
 	if id == 1:
 		for side in [-1,1]:
@@ -902,7 +903,7 @@ func _slot(game: Game, f: Game.Fighter, status: String) -> void:
 	var storm:=Game.vortex_ready(f)
 	var in_wind:=Game.vortex_dash(f)
 	var ready := f.ledge==0 and f.frozen<=0. and ((f.skill_cd<=0 and (f.vortex_left<=0 or in_wind)) or storm or blink)
-	var aiming:bool=root._preview_skin==f.skin or (f.skin==3 and f.cast_pending)
+	var aiming:bool=root.preview_skin==f.skin or (f.skin==3 and f.cast_pending)
 	var rim:=Color("d3a1ff") if cloaked or storm or f.vortex_left>0. else (AQUA if aiming or blink else Color("43648c"))
 	_box(special+Vector2(0,4),Vector2(282,86),SLOT_SHADOW,23)
 	_box(special,Vector2(282,86),Color("361d62") if cloaked else INK,23,2,rim)
@@ -933,7 +934,7 @@ func _slot(game: Game, f: Game.Fighter, status: String) -> void:
 		return
 	if cloaked:
 		_text("隐身  %.1f 秒"%maxf(.1,f.stealth),special+Vector2(30,-15),23,PAPER,0,INK,true)
-		var prompt:="松开 %s · 穿墙冲刺" if root._preview_skin==1 else "按住 %s · 查看范围"
+		var prompt:="松开 %s · 穿墙冲刺" if root.preview_skin==1 else "按住 %s · 查看范围"
 		_fitted(prompt%root.controls.primary("skill"),special+Vector2(30,13),184,18,Color("e5caff"))
 		var extent:=238.*clampf(f.stealth/Game.STEALTH_TIME,0.,1.)
 		draw_line(special+Vector2(-119,33),special+Vector2(-119+extent,33),Color("d6a1ff"),4.,true)
@@ -944,7 +945,7 @@ func _slot(game: Game, f: Game.Fighter, status: String) -> void:
 		var freeze := Game.ice_duration(f.ice_charge)
 		var hint_ice := "松开减速 50%" if freeze<=0. else "松开冻结 %.1f 秒"%freeze
 		_fitted(hint_ice,special+Vector2(30,16),186,18,AQUA)
-	elif root._preview_skin==f.skin:
+	elif root.preview_skin==f.skin:
 		_fitted("松开 %s 释放"%root.controls.primary("skill"),special+Vector2(30,16),186,18,AQUA)
 	elif f.cast_pending:
 		var progress := clampf((f.cast_length-f.cast)/Game.CAST_DELAY[f.skin],0.,1.)
@@ -1354,7 +1355,7 @@ func _punch_ring(cam:Camera3D,at:Vector3,bomb:=false) -> bool:
 	return center.distance_to(root.sight_pixel())<RIM+12.+16.
 
 func _draw_punch_targets(game:Game,viewer:Game.Fighter,cam:Camera3D) -> bool:
-	if game.countdown>0. or root.popup!="" or root.choosing_storm or root._preview_skin>=0 or root.finale>0.:
+	if game.countdown>0. or root.popup!="" or root.choosing_storm or root.preview_skin>=0 or root.finale>0.:
 		return false
 	var guide=root.guide
 	if guide.bomb_target:
@@ -1368,7 +1369,7 @@ func _draw_punch_targets(game:Game,viewer:Game.Fighter,cam:Camera3D) -> bool:
 		var actor:Face=root.avatars[id]
 		if target==viewer or not actor.visible or target.stealth>0. or not game.visible_to(viewer,target.p):
 			continue
-		if _punch_ring(cam,actor._head.global_position): compact=true
+		if _punch_ring(cam,actor.head_world_position()): compact=true
 	return compact
 
 func _play_hud() -> void:
@@ -1421,7 +1422,7 @@ func _play_hud() -> void:
 		var jolt:=smoothstep(0.22,0.44,_pulse[g.id])
 		s+=Vector2(4.0*sin(119*_pulse[g.id]),-7.0)*jolt
 		var valid: bool = root.debug_mode and guide.visible and g.id in guide.targets
-		var highlighted:bool=(root._preview_targets & (1<<g.id))!=0
+		var highlighted:bool=(root.preview_targets & (1<<g.id))!=0
 		_overhead(g,s,labels_shown,valid,valid and guide.locked_id==g.id,finish_threat(f,g),highlighted)
 		if g.shield>0:
 			var middle := cam.unproject_position(pos+Vector3.UP)
@@ -1564,11 +1565,9 @@ func _movement_keys() -> String:
 	var short := "".join(keys)
 	return short if short.length()==4 else " ".join(keys)
 
-const SWEEP_TITLES:=["震撼全场","魔影吞噬","烈焰重击","冰封领域","毒雾弥漫","心动引力"]
-
 func _sweep_replay() -> void:
 	var shot=root.sweep_cut
-	var hue:Color=shot.fx.HUES[shot.skin].lightened(.27)
+	var hue:Color=shot.fx.HUES[posmod(shot.skin,shot.fx.HUES.size())].lightened(.27)
 	var bar:=Color(INK,.96)
 	var done:=0
 	for i in shot.count:
@@ -1594,7 +1593,7 @@ func _sweep_replay() -> void:
 		var point:=center+Vector2(side*(width-17.),0.)
 		_star(point,9.,hue,-PI/2.,4)
 		draw_line(point+Vector2(side*22.,0.),point+Vector2(side*(35.+60.*grow),0.),hue,3.,true)
-	_text(SWEEP_TITLES[shot.skin],center,44,hue,2,INK,true)
+	_text(Visuals.sweep_title(shot.skin),center,44,hue,2,INK,true)
 	var step:=minf(243.,1280./shot.count)
 	for i in shot.count:
 		var id:int=shot.hits[i].id
@@ -2009,7 +2008,7 @@ func _hero_spotlight(skin:int,solo:bool,can_start:bool) -> void:
 	_face(face_at,111,skin,PAPER,6)
 	draw_set_transform(Vector2(232,407),-0.053)
 	draw_colored_polygon(PackedVector2Array([Vector2(-127,-29),Vector2(138,-29),Vector2(112,30),Vector2(-150,30)]),glow)
-	_text(root.NAMES[skin],Vector2(0,-2),36,NIGHT,0,INK,true)
+	_text(Visuals.hero_name(skin),Vector2(0,-2),36,NIGHT,0,INK,true)
 	draw_set_transform(Vector2.ZERO,0)
 	_box(Vector2(232,562),Vector2(384,188),Color("1b315d"),27,2,Color("355789"))
 	_box(Vector2(82,507),Vector2(43,40),glow,12)
@@ -2173,7 +2172,7 @@ func _confirm_kick() -> void:
 	_box(Vector2(720,370),Vector2(420,104),Color("e6f3ff"),23)
 	_face(Vector2(573,370),36,skin,INK,3.)
 	_fitted(root.player_name(slot),Vector2(756,351),296,27,INK,0,true)
-	_text("%d 号位  ·  %s"%[slot+1,root.NAMES[skin]],Vector2(756,391),19,BLUE)
+	_text("%d 号位  ·  %s"%[slot+1,Visuals.hero_name(skin)],Vector2(756,391),19,BLUE)
 	_text("踢出后，对方仍可重新加入房间。",Vector2(720,456),19,Color("526d8c"))
 	_button("back",Vector2(608,527),Vector2(192,62),"取消",PAPER,25)
 	_button("confirm_kick",Vector2(832,527),Vector2(192,62),"确认踢出",Color("ff8793"),25)

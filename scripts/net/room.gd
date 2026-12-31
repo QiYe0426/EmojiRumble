@@ -138,6 +138,21 @@ func _physics_process(_dt: float) -> void:
 	if online:
 		_poll_online()
 
+func attach_relay(relay: Online) -> void:
+	_relay = relay
+
+func receive_frame(data: PackedByteArray) -> void:
+	_receive_frame(data)
+
+func peer_left(id: int) -> void:
+	_peer_left(id)
+
+func send_roster() -> void:
+	_send_roster()
+
+func step_host_timeouts(dt: float) -> void:
+	_process(dt)
+
 func _process(dt: float) -> void:
 	if online:
 		_poll_online()

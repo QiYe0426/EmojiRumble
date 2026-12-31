@@ -6,11 +6,12 @@ const Rules = preload("res://scripts/sim/match.gd")
 
 
 static func apply(actor, skin: int, progress: float, hand: int, charging := false, pitch:=0.) -> void:
-	if progress <= 0.0 or progress >= 1.0 or skin < 0 or skin >= Rules.COUNT:
+	if progress <= 0.0 or progress >= 1.0 or skin < 0 or skin >= Rules.hero_count():
 		return
 	# The two halves have different durations. The contact pose is always
 	# sampled at 1, even if a network update skips the previous key poses.
-	var hit: float = Rules.CAST_DELAY[skin] / Rules.CAST_LENGTH[skin]
+	var hero := Rules.hero(skin)
+	var hit: float = hero.cast_delay / hero.cast_length
 	var t := progress / hit if progress < hit else 1.0 + (progress-hit)/(1.0-hit)
 	var h := -1.0 if hand < 0 else 1.0
 	if charging:
@@ -47,10 +48,10 @@ static func _aim(actor,skin:int,t:float,pitch:float,free_hand:=0) -> void:
 	for i in 2:
 		if free_hand!=0 and i!=(1 if free_hand>0 else 0):
 			continue
-		var hand:MeshInstance3D=actor._fists[i]
+		var hand:MeshInstance3D=actor.fists[i]
 		hand.position=Vector3.UP+tilt*(hand.position-Vector3.UP)
 		hand.basis=tilt*hand.basis
-	actor._head.basis=Basis(Vector3.RIGHT,amount*.53)*actor._head.basis
+	actor.head.basis=Basis(Vector3.RIGHT,amount*.53)*actor.head.basis
 
 
 static func _pulse(t: float, start: float, peak: float, end: float) -> float:
@@ -65,7 +66,7 @@ static func _hop(t: float, start: float, end: float) -> float:
 
 
 static func _head(actor, shift: Vector3, angles: Vector3, shape: Vector3) -> void:
-	var head: MeshInstance3D = actor._head
+	var head: MeshInstance3D = actor.head
 	head.position += shift
 	head.basis = Basis.from_euler(angles) * head.basis * Basis.from_scale(shape)
 
@@ -74,7 +75,7 @@ static func _head(actor, shift: Vector3, angles: Vector3, shape: Vector3) -> voi
 # along its line of travel maintains volume independently of inflation.
 static func _glove(actor, side: float, x: float, y: float, z: float,
 		size: float, depth: float = 1.0) -> void:
-	var fist: MeshInstance3D = actor._fists[1 if side>0 else 0]
+	var fist: MeshInstance3D = actor.fists[1 if side>0 else 0]
 	fist.position += Vector3(side*x,y,z)
 	var width := size/sqrt(depth)
 	fist.scale *= Vector3(width,width,size*depth)
@@ -82,7 +83,7 @@ static func _glove(actor, side: float, x: float, y: float, z: float,
 
 static func _shoe(actor, side: float, x: float, y: float, z: float,
 		pitch: float, bank: float) -> void:
-	var shoe: MeshInstance3D = actor._shoes[1 if side>0 else 0]
+	var shoe: MeshInstance3D = actor.shoes[1 if side>0 else 0]
 	shoe.position += Vector3(side*x,y,z)
 	shoe.rotation += Vector3(pitch,bank*side*0.46,bank*side)
 
@@ -97,7 +98,7 @@ static func frost_wrist(t: float) -> Vector3:
 # The other glove stays loaded throughout. Mirror the free wrist and the
 # planted foot as a pair when the player changes hands between attacks.
 static func _one_handed(actor, skin: int, t: float, h: float) -> void:
-	var cast: MeshInstance3D = actor._fists[1 if h>0 else 0]
+	var cast: MeshInstance3D = actor.fists[1 if h>0 else 0]
 	var take := smoothstep(0.,.21,t)*(1.-smoothstep(1.54,2.,t))
 	var load := _pulse(t,.0,.59,1.)
 	var fire := _pulse(t,.67,1.,1.47)

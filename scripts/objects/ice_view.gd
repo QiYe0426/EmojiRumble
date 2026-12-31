@@ -52,6 +52,9 @@ var _box := MeshInstance3D.new()
 var _paint := ShaderMaterial.new()
 var _shards := MultiMeshInstance3D.new()
 var _age := 0.0
+var age: float:
+	get:
+		return _age
 var _burst := SHATTER
 var _remaining := 0.0
 var _spin := 0.0

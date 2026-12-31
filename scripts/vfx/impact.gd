@@ -296,6 +296,43 @@ var _right := Vector3.RIGHT
 var _up := Vector3.UP
 var _eye := Vector3.BACK
 
+var right: Vector3:
+	get:
+		return _right
+var up: Vector3:
+	get:
+		return _up
+var eye: Vector3:
+	get:
+		return _eye
+var camera_position: Vector3:
+	get:
+		return _camera_position
+var weight: float:
+	get:
+		return _weight
+var floor_mesh: ImmediateMesh:
+	get:
+		return _floor
+
+
+func has_active_cues() -> bool:
+	return not _cues.is_empty()
+
+
+func stamp(shape: int, p: Vector3, x: Vector3, y: Vector3, color: Color,
+		alpha: float, width := 0.0, arc := 1.0, tail := 1.0) -> void:
+	_stamp(shape, p, x, y, color, alpha, width, arc, tail)
+
+
+func draw_ring(at: Vector3, radius: float, color: Color, width: float, alpha: float) -> void:
+	_ring(at, radius, color, width, alpha)
+
+
+func draw_radius(at: Vector3, radius: float, color: Color, fade: float,
+		forward: Vector3 = Vector3.FORWARD, half_angle: float = PI) -> void:
+	_radius(at, radius, color, fade, forward, half_angle)
+
 
 func _ready() -> void:
 	var sheet := QuadMesh.new()

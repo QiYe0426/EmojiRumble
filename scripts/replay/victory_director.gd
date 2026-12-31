@@ -3,6 +3,7 @@ extends RefCounted
 ## The match remains frozen at the later, scoring frame.
 const Game=preload("res://scripts/sim/match.gd")
 const Face=preload("res://scripts/fighter/fighter_view.gd")
+const PoseInput=preload("res://scripts/fighter/pose_input.gd")
 const DURATION:=3.25
 var elapsed:=0.
 var winner:=-1
@@ -81,7 +82,7 @@ func _begin(w) -> void:
 	w.smoke.clear_all()
 	w.hit_frame.clear_all()
 	w.poison.clear_all()
-	for field in w._other_clouds.values(): field.clear_all()
+	w.clear_extra_clouds()
 	w.guide.visible=false
 	w.telegraph.visible=false
 	w.focus_ring.visible=false
@@ -141,23 +142,23 @@ func play(w,dt:float) -> void:
 	var champ:Face=w.avatars[winner]
 	var facing:Vector3=Game.flat(cam.position-anchor).normalized()
 	champ.position=anchor
-	champ.animate_pose(dt,facing,0.,false,0.,1,0.,0.,0.)
+	champ.apply_pose(PoseInput.idle(dt,facing))
 	# Both mitts come up, then the winner pumps the lead fist.
 	var raise:=smoothstep(.20,.67,elapsed)
 	for index in 2:
-		var hand:MeshInstance3D=champ._fists[index]
+		var hand:MeshInstance3D=champ.fists[index]
 		var s:=float(index*2-1)
 		var pump:=.11*sin(elapsed*6.+index)+(.25 if index==0 else .0)
 		hand.position=hand.position.lerp(Vector3(s*.86,1.43+pump,.19),raise)
 		hand.scale*=1.+.26*raise
-	champ._head.rotate_z(.09*sin(4.*elapsed)*raise)
-	w._ground(w.shadows[winner],anchor,.055)
+	champ.head.rotate_z(.09*sin(4.*elapsed)*raise)
+	w.ground_node(w.shadows[winner],anchor,.055)
 	w.shadows[winner].scale=Vector3.ONE*clampf(.88-.15*(anchor.y-w.shadows[winner].position.y),.36,.88)
 	if rival>=0:
 		var losing:Face=w.avatars[rival]
 		var knocked:Game.Fighter=w.game.players[rival]
 		losing.basis=Basis.IDENTITY
-		losing.animate_pose(dt,front,0.,true,0.,1,0.,.5,0.)
+		losing.apply_pose(PoseInput.idle(dt,front,true,.5))
 		if t<flight:
 			losing.position=other
 			if t>0.:

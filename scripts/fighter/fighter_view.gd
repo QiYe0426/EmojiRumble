@@ -4,6 +4,8 @@ extends Node3D
 
 const Terrain = preload("res://scripts/sim/island_geo.gd")
 const Rules = preload("res://scripts/sim/match.gd")
+const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
+const PoseInput = preload("res://scripts/fighter/pose_input.gd")
 const StrikePose = preload("res://scripts/fighter/strike_pose.gd")
 const SkillPose = preload("res://scripts/fighter/skill_pose.gd")
 const SkillReaction = preload("res://scripts/fighter/skill_reaction.gd")
@@ -24,12 +26,52 @@ var _ice_frame := false
 var _reacted := false
 var _thaw:SkillReaction.Thaw
 var _foot_planted := false
-const COLORS := [
-	Color("#ffcb23"), Color("#aa5bf4"), Color("#ff5540"),
-	Color("#48c7fa"), Color("#95db39"), Color("#ff77aa"),
-]
-const TOP := ["#ffee58", "#da9bff", "#ed2b27", "#b5f8ff", "#cefa54", "#ffbace"]
-const BOTTOM := ["#ff9317", "#7b32da", "#ff9c35", "#2777f8", "#3fbb52", "#ff418e"]
+
+# Per-frame scratchpad shared across pose sub-methods (allocated once per actor).
+class PoseState:
+	var dt: float = 0.0
+	var render_dt: float = -1.0
+	var real_dt: float = 0.0
+	var armor: float = 0.0
+	var shock: float = 0.0
+	var strike: float = 0.0
+	var charging: bool = false
+	var draw_hand: int = 1
+	var pull: float = 0.0
+	var twist: float = 0.0
+	var suction: float = 0.0
+	var crush: float = 0.0
+	var launch: float = 0.0
+	var rebound: float = 0.0
+	var ripple: float = 0.0
+	var flail: float = 0.0
+	var kick: float = 0.0
+	var jolt: float = 0.0
+	var phase: float = 0.0
+	var wobble: float = 0.0
+	var spring: float = 0.0
+	var recoil_z: float = 0.0
+	var squeeze: float = 0.0
+	var ready_dive: float = 0.0
+	var dive: float = 0.0
+	var hit_axis: Vector3 = Vector3.FORWARD
+	var broadside: float = 0.0
+	var squint: float = 0.0
+	var flash: float = 0.0
+	var walk: float = 0.0
+	var swing: float = 0.0
+	var bob: float = 0.0
+	var press: float = 0.0
+	var aim: Vector3 = Vector3.BACK
+	var travel: Vector3 = Vector3.BACK
+	var tug: Vector3 = Vector3.ZERO
+	var arc_lift: float = 0.0
+	var curl: float = 0.0
+	var pinch: float = 0.0
+	var recoil_arc: float = 0.0
+	var slope: Vector3 = Vector3.ZERO
+
+var _frame := PoseState.new()
 
 # Project the drawing straight onto the curved front of the sphere. The same
 # texture doubles as a colour ramp for limbs, sampled on its unpainted edge.
@@ -329,107 +371,83 @@ var _release_dir:=Vector3.ZERO
 var _lifting := false
 var _deformed := false
 
+# Explicit public rig & presentation accessors for pose/reaction/replay collaborators.
+var rig: Node3D:
+	get:
+		return _rig
+var head: MeshInstance3D:
+	get:
+		return _head
+var fists: Array[MeshInstance3D]:
+	get:
+		return _fists
+var shoes: Array[MeshInstance3D]:
+	get:
+		return _shoes
+var paints: Array[ShaderMaterial]:
+	get:
+		return _paints
+var halo: MeshInstance3D:
+	get:
+		return _halo
+var halo_paint: ShaderMaterial:
+	get:
+		return _halo_paint
+var lifting: bool:
+	get:
+		return _lifting
+var last_skin: int:
+	get:
+		return _last_skin
+var last_strike: float:
+	get:
+		return _last_strike
+var is_ice_frame: bool:
+	get:
+		return _ice_frame
+var stored_hand: int:
+	get:
+		return _stored_hand
+var stored_power: float:
+	get:
+		return _stored_power
+var charge_time: float:
+	get:
+		return _charge_time
+var flash_level: float:
+	get:
+		return _flash
+	set(value):
+		_flash = value
+
+
+func set_rig_visible(show_rig: bool) -> void:
+	_rig.visible = show_rig
+
+
+func head_world_position() -> Vector3:
+	return _head.global_position
+
 
 static func tint(skin: int) -> Color:
-	return COLORS[posmod(skin, COLORS.size())]
+	return Visuals.tint(skin)
 
 
 static func _expression(skin: int) -> String:
-	match skin:
-		0: # Grinning squint
-			return """
-			<g fill="#ff8b36"><ellipse cx="45" cy="142" rx="24" ry="14"/><ellipse cx="211" cy="142" rx="24" ry="14"/></g>
-			<path d="M54 73 Q78 86 98 109 Q70 109 47 121 M202 73 Q178 86 158 109 Q186 109 209 121"
-			 fill="none" stroke="#391c24" stroke-width="17" stroke-linecap="round" stroke-linejoin="round"/>
-			<path d="M49 146 Q128 157 207 146 C210 181 178 227 128 227 C78 227 46 181 49 146" fill="#441828"/>
-			<path d="M60 153 Q128 162 196 153 L191 166 Q128 178 65 166Z" fill="#fffdf3"/>
-			<path d="M84 207 Q107 181 128 195 Q155 183 172 207 Q128 237 84 207" fill="#ff4663"/>
-			"""
-		1: # Fanged imp
-			return """
-			<g fill="#2b103f">
-			<ellipse cx="76" cy="113" rx="22" ry="25"/><ellipse cx="180" cy="113" rx="22" ry="25"/>
-			<path d="M30 61 Q57 86 114 97 L111 115 Q46 107 30 61 M226 61 Q199 86 142 97 L145 115 Q210 107 226 61"/>
-			<path d="M41 149 Q128 187 215 145 Q203 202 136 217 Q69 224 41 149"/>
-			</g>
-			<path fill="#fff5ff" d="M58 162 L87 170 L76 189Z M198 159 L169 169 L182 186Z"/>
-			<path fill="#ff66a5" d="M102 207 Q118 191 132 199 Q153 187 161 201 Q139 216 102 207"/>
-			<g fill="white"><circle cx="69" cy="111" r="6"/><circle cx="173" cy="111" r="6"/></g>
-			"""
-		2: # Red hot
-			return """
-			<g fill="#361823">
-			<ellipse cx="75" cy="119" rx="20" ry="25"/><ellipse cx="181" cy="119" rx="20" ry="25"/>
-			<path d="M30 69 L110 99 L109 117 Q48 110 30 69 M226 69 L146 99 L147 117 Q208 110 226 69"/>
-			</g>
-			<path d="M76 199 Q128 148 180 199" fill="none" stroke="#381624" stroke-width="18" stroke-linecap="round"/>
-			<path d="M147 42 Q160 42 160 29 M175 29 Q175 42 188 42 M188 56 Q175 56 175 69 M160 69 Q160 56 147 56"
-			 fill="none" stroke="#ffedb3" stroke-width="8" stroke-linecap="round"/>
-			"""
-		3: # Frozen, chattering teeth
-			return """
-			<path d="M20 128 Q128 217 236 128 Q223 198 128 225 Q33 198 20 128" fill="#3677e6" opacity=".45"/>
-			<path d="M42 87 Q68 87 90 59 M214 87 Q188 87 166 59"
-			 fill="none" stroke="#183262" stroke-width="12" stroke-linecap="round"/>
-			<g fill="#182553"><ellipse cx="78" cy="118" rx="19" ry="23"/><ellipse cx="178" cy="118" rx="19" ry="23"/></g>
-			<g fill="#fff"><circle cx="71" cy="111" r="6"/><circle cx="171" cy="111" r="6"/></g>
-			<path d="M65 197 Q48 183 63 163 Q80 151 128 151 Q176 151 193 163 Q208 183 191 197 Q128 210 65 197Z"
-			 stroke="#192252" stroke-width="9" fill="#fff"/>
-			<path d="M59 178 Q128 171 197 178 M90 159 V198 M128 154 V201 M166 159 V198"
-			 fill="none" stroke="#6686cb" stroke-width="5"/>
-			<path d="M64 202 L80 203 L77 222Z M87 205 L104 208 L97 239Z M156 207 L176 204 L162 235Z M54 40 L70 39 L71 56 L80 34 L95 30 L99 47 L107 27 L135 23 L152 33 L170 22 Q107 -4 54 40Z" fill="#d5ffff"/>
-			"""
-		4: # Queasy
-			return """
-			<path d="M33 90 Q65 89 92 68 M223 90 Q191 89 164 68" stroke="#306236" stroke-width="11" stroke-linecap="round" fill="none"/>
-			<path d="M44 100 Q74 129 105 100 Q105 136 74 136 Q44 136 44 100 M151 100 Q182 129 212 100 Q212 136 182 136 Q151 136 151 100" fill="#223623"/>
-			<g fill="#52ba56"><ellipse cx="54" cy="162" rx="27" ry="20"/><ellipse cx="202" cy="162" rx="27" ry="20"/></g>
-			<path d="M51 141 Q78 150 72 175 M205 141 Q178 150 184 175" stroke="#478d37" stroke-width="7" stroke-linecap="round" fill="none"/>
-			<path d="M83 179 C102 151 108 200 128 173 C145 150 150 197 173 174"
-			 stroke="#233a22" stroke-width="16" stroke-linecap="round" fill="none"/>
-			<path fill="#31beff" stroke="#048bc9" stroke-width="4" d="M179 26 Q148 60 175 71 Q205 76 179 26Z"/>
-			<ellipse cx="175" cy="56" rx="4" ry="7" fill="#d3fbff"/>
-			"""
-		_: # Heart eyes
-			return """
-			<path d="M75 81 C39 37 0 99 74 140 C151 98 110 40 75 81Z M181 81 C145 40 105 98 182 140 C256 99 217 37 181 81Z"
-			 fill="#eb1247" stroke="#9f103d" stroke-width="8" stroke-linejoin="round"/>
-			<path d="M43 91 Q46 80 56 80 M149 91 Q152 80 162 80" stroke="#ffbac8" stroke-width="8" stroke-linecap="round" fill="none"/>
-			<path d="M60 154 Q128 172 196 154 Q190 215 128 222 Q66 215 60 154" fill="#4d1533"/>
-			<path d="M88 202 Q128 172 168 202 Q128 232 88 202" fill="#ff4565"/>
-			<g fill="#f34177"><ellipse cx="44" cy="148" rx="19" ry="10"/><ellipse cx="212" cy="148" rx="19" ry="10"/></g>
-			"""
+	return Visuals.get_visual(skin).expression_svg
 
 
 static func _sticker(skin: int) -> String:
-	# Small, individually die-cut symbols on the upper back. The face only
-	# exists in the front hemisphere, including at extreme camera angles.
-	var art: String
-	match skin:
-		0: # Shooting star
-			art = """<path d="M117 106 Q94 109 73 133 L111 119" fill="#ff8439" stroke-width="4"/>
-			<path d="M132 61 L145 84 L171 88 L152 108 L155 135 L130 122 L105 132 L110 105 L92 84 L119 82Z" fill="#ff8734"/>
-			<path d="M132 81 L138 94 L151 96 L141 105 L143 118 L130 111 L118 116 L121 103 L112 93 L125 93Z" stroke="none" fill="#fff39b"/>"""
-		1: # Little devil's trident
-			art = """<path d="M95 128 L116 106 L95 86 L94 68 L117 82 L110 86 L126 97 L138 81 L132 75 L158 63 L151 90 L145 88 L136 105 L149 114 L153 105 L168 128 L141 129 L125 116 L104 138Z" fill="#5c288a"/>"""
-		2: # Flame
-			art = """<path d="M128 139 C104 139 82 116 105 86 L109 101 Q133 75 126 55 Q147 65 150 98 L160 86 Q181 130 128 139Z" fill="#ff9e19"/>
-			<path d="M122 132 Q109 121 134 96 Q154 129 131 132Z" fill="#ffed69" stroke="none"/>"""
-		3: # Ice crystal
-			art = """<path d="M130 57 V141 M93 78 L167 120 M93 120 L167 78 M115 68 L130 81 L145 68 M115 130 L130 117 L145 130 M95 95 L111 88 L108 70 M95 103 L111 110 L108 128 M165 95 L149 88 L152 70 M165 103 L149 110 L152 128" fill="none" stroke-width="9" stroke-linecap="round"/>
-			<path d="M130 85 L143 92 V106 L130 113 L117 106 V92Z" fill="#198fff"/>"""
-		4: # Sprout
-			art = """<path d="M126 133 L123 110 Q84 108 86 71 Q125 71 128 95 Q135 63 175 66 Q181 108 135 110 L137 133Z" fill="#18ae75"/>
-			<path d="M125 105 L104 87 M134 101 L159 82" fill="none" stroke-width="4" stroke-linecap="round"/>"""
-		_:
-			art = """<path d="M129 80 C107 52 66 88 131 137 C199 85 154 52 129 80Z" fill="#ee1758"/>
-			<path d="M105 94 Q106 85 114 85" fill="none" stroke-width="5" stroke-linecap="round"/>"""
-	return """<g stroke="#fffaf6" stroke-width="7" stroke-linejoin="round">%s</g>
-		<path d="M180 48 L184 59 L195 63 L184 67 L180 78 L176 67 L165 63 L176 59Z" fill="white"/>""" % art
+	return Visuals.get_visual(skin).sticker_svg
+
+
+static func portrait(skin: int, rear: bool = false) -> Texture2D:
+	return _portrait(skin, rear)
 
 
 static func _portrait(skin: int, rear: bool = false) -> Texture2D:
-	var key := skin + (COLORS.size() if rear else 0)
+	var vis := Visuals.get_visual(skin)
+	var key := vis.id + (1000 if rear else 0)
 	if _portraits.has(key):
 		return _portraits[key]
 	var svg := """<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
@@ -437,14 +455,15 @@ static func _portrait(skin: int, rear: bool = false) -> Texture2D:
 		<stop offset="0" stop-color="%s"/><stop offset="0.5" stop-color="#%s"/><stop offset="1" stop-color="%s"/>
 		</linearGradient></defs><rect width="256" height="256" fill="url(#skin)"/>%s</svg>"""
 	# Rasterise once for each unique skin, never during animation.
-	var drawing := _sticker(skin) if rear else _expression(skin)
-	svg = svg % [TOP[skin], tint(skin).to_html(false), BOTTOM[skin], drawing]
+	var drawing := """<g stroke="#fffaf6" stroke-width="7" stroke-linejoin="round">%s</g>
+		<path d="M180 48 L184 59 L195 63 L184 67 L180 78 L176 67 L165 63 L176 59Z" fill="white"/>""" % vis.sticker_svg if rear else vis.expression_svg
+	svg = svg % [vis.top_hex, vis.color.to_html(false), vis.bottom_hex, drawing]
 	var img := Image.new()
 	var result := img.load_svg_from_string(svg)
 	if result != OK:
 		push_error("Cannot draw emoji portrait %d" % skin)
 		img = Image.create(16, 16, false, Image.FORMAT_RGBA8)
-		img.fill(tint(skin))
+		img.fill(vis.color)
 	img.generate_mipmaps()
 	var texture := ImageTexture.create_from_image(img)
 	_portraits[key] = texture
@@ -490,7 +509,7 @@ func _attach(parent: Node3D, mesh: Mesh, mat: ShaderMaterial) -> MeshInstance3D:
 
 
 func setup(skin: int) -> void:
-	skin = posmod(skin, COLORS.size())
+	skin = posmod(skin, Visuals.count())
 	if skin == _last_skin:
 		return
 	set_skill_highlight(false)
@@ -551,7 +570,7 @@ func setup(skin: int) -> void:
 		horn.visible = skin == 1
 	_phase = 1.53 * skin
 	_stride = 1.19 * skin
-	animate_pose(0.0, Vector3.FORWARD, 0.0, false, 0.0, 1, 0.0, 0.0, 0.0)
+	apply_pose(PoseInput.idle(0.0, Vector3.FORWARD))
 
 
 func fist_position(hand: int) -> Vector3:
@@ -856,41 +875,52 @@ func reset_reaction() -> void:
 func adopt_frozen_pose(other:Node3D) -> void:
 	# Keep the contact frame when handing off from the close-up rig.
 	# A block may already have moved, so leave this actor's root intact.
-	if not other._ice_frame or other._last_skin!=_last_skin:
+	if not other.is_ice_frame or other.last_skin != _last_skin:
 		return
 	reset_reaction()
-	set_pull(Vector3.ZERO,0.,false)
-	animate_pose(0.,other._rig.basis.z,0.,false,0.,1,0.,0.,0.)
-	_rig.transform=other._rig.transform
-	_head.transform=other._head.transform
+	set_pull(Vector3.ZERO, 0., false)
+	apply_pose(PoseInput.idle(0., other.rig.basis.z))
+	_rig.transform = other.rig.transform
+	_head.transform = other.head.transform
 	for i in 2:
-		_fists[i].transform=other._fists[i].transform
-		_shoes[i].transform=other._shoes[i].transform
-	if other._halo.visible:
-		_charge_time=other._charge_time
-		_stored_power=other._stored_power
-		_stored_hand=other._stored_hand
-		_halo.visible=true
-		_halo.transform=other._halo.transform
-		for param in ["charge","skull"]:
-			_halo_paint.set_shader_parameter(param,other._halo_paint.get_shader_parameter(param))
-	_paints[0].set_shader_parameter("squint",other._paints[0].get_shader_parameter("squint"))
+		_fists[i].transform = other.fists[i].transform
+		_shoes[i].transform = other.shoes[i].transform
+	if other.halo.visible:
+		_charge_time = other.charge_time
+		_stored_power = other.stored_power
+		_stored_hand = other.stored_hand
+		_halo.visible = true
+		_halo.transform = other.halo.transform
+		for param in ["charge", "skull"]:
+			_halo_paint.set_shader_parameter(param, other.halo_paint.get_shader_parameter(param))
+	_paints[0].set_shader_parameter("squint", other.paints[0].get_shader_parameter("squint"))
 	for mat in _paints:
-		mat.set_shader_parameter("flash",other._flash)
-	_flash=other._flash
-	_ice_frame=true
-	_reacted=true
+		mat.set_shader_parameter("flash", other.flash_level)
+	_flash = other.flash_level
+	_ice_frame = true
+	_reacted = true
 
 
 func react_to_skill(skin:int,direction:Vector3,strength:float,elapsed:float,armored:=false,
 		velocity:=Vector3.ZERO) -> void:
 	# Apply at most once to a freshly sampled pose, including through hitstop.
-	if _reacted or armored or strength<=0. or skin<0 or skin>=Rules.COUNT:
+	if _reacted or armored or strength <= 0. or skin < 0 or skin >= Rules.hero_count():
 		return
-	_reacted=true
-	_thaw=null
-	SkillReaction.apply(self,skin,direction,clampf(strength,0.,1.),maxf(0.,elapsed),velocity)
-	if _halo.visible: _align_charge(_stored_hand,true)
+	_reacted = true
+	_thaw = null
+	SkillReaction.apply(self, skin, direction, clampf(strength, 0., 1.), maxf(0., elapsed), velocity)
+	if _halo.visible:
+		_align_charge(_stored_hand, true)
+
+
+func apply_pose(pose: PoseInput) -> void:
+	if not _update_freeze_and_thaw(pose):
+		return
+	_update_status_shaders(pose)
+	_update_springs_and_locomotion(pose)
+	_pose_head(pose)
+	_pose_limbs(pose)
+	_apply_action_overlays(pose)
 
 
 func _align_charge(hand:int,fit:bool) -> void:
@@ -901,429 +931,449 @@ func _align_charge(hand:int,fit:bool) -> void:
 	_halo_paint.set_shader_parameter("skull",Vector4(to_head.x,to_head.y,to_head.z,.69/_halo.scale.x))
 
 
-func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, punch: float,
-		hand: int, dash: float, hurt: float, power: float, reach: float = 2.35, showcase: bool = false,
-		diving: bool = false, recoil: float = 0.0, render_dt: float = -1.0,
-		windup: float = 0.0, impact_dir: Vector3 = Vector3.ZERO, cast_progress: float = -1.0,
-		contact_point:Vector3=Vector3.ZERO, preparing:bool=false, cast_pending:bool=false,
-		dive_windup:float=0., dive_recovery:float=0., hitstop:bool=false, frozen:bool=false,
-		cast_pitch:=0.) -> void:
+func _update_freeze_and_thaw(pose: PoseInput) -> bool:
 	# Freeze only the local rig. The root can still slide, be carried or fly
 	# with its block. A thaw or a new freeze supersedes any older hitstop.
-	if frozen and _ice_frame:
+	if pose.frozen and _ice_frame:
 		# Holding attack continues to build power in the block. Only the
 		# charge indicator changes, never the frozen glove or its pose.
-		if power!=_stored_power:
-			_stored_power=power
-			_stored_hand=-hand
-			_halo.visible=power>0.
+		if pose.power != _stored_power:
+			_stored_power = pose.power
+			_stored_hand = -pose.hand
+			_halo.visible = pose.power > 0.
 			if _halo.visible:
-				_halo_paint.set_shader_parameter("charge",Vector2(power,_charge_time*.92*_stored_hand))
-				_align_charge(_stored_hand,true)
-		return
+				_halo_paint.set_shader_parameter("charge", Vector2(pose.power, _charge_time * .92 * _stored_hand))
+				_align_charge(_stored_hand, true)
+		return false
 	# Presentation only. A new action or impact always takes priority and
 	# motion and charge continue on the same frame the ice breaks.
-	if _ice_frame and not frozen:
-		_thaw=SkillReaction.Thaw.new(self)
+	if _ice_frame and not pose.frozen:
+		_thaw = SkillReaction.Thaw.new(self)
 	elif _thaw:
-		_thaw.elapsed+=render_dt if render_dt>=0. else delta
-	if _thaw and (_thaw.elapsed>=SkillReaction.Thaw.DURATION or frozen or hitstop or
-			hurt>_last_hurt+.04 or showcase or _lifting or _pull_phase>=0. or punch>0. or
-			preparing or windup>0. or diving or cast_progress>=0. or dash>0.):
-		_thaw=null
-		_flash=-1.
-	if frozen!=_ice_frame:
-		_ice_frame=frozen
-		_held_pose=false
+		_thaw.elapsed += pose.render_dt if pose.render_dt >= 0. else pose.delta
+	if _thaw and (_thaw.elapsed >= SkillReaction.Thaw.DURATION or pose.frozen or pose.hitstop or
+			pose.hurt > _last_hurt + .04 or pose.showcase or _lifting or _pull_phase >= 0. or pose.punch > 0. or
+			pose.preparing or pose.windup > 0. or pose.diving or pose.cast_progress >= 0. or pose.dash > 0.):
+		_thaw = null
+		_flash = -1.
+	if pose.frozen != _ice_frame:
+		_ice_frame = pose.frozen
+		_held_pose = false
 	# Sample the contact pose once, then hold every transform and shader clock.
-	if hitstop and _held_pose:
-		return
+	if pose.hitstop and _held_pose:
+		return false
 	if _reacted:
 		# Resample the normal expression after the skill's facial pose.
-		_flash=-1.
-		_reacted=false
-	_held_pose = hitstop
+		_flash = -1.
+		_reacted = false
+	_held_pose = pose.hitstop
 	_foot_planted = false
-	if hitstop:
-		delta = 0.
-		render_dt = 0.
+	_frame.dt = 0. if pose.hitstop else pose.delta
+	_frame.render_dt = 0. if pose.hitstop else pose.render_dt
+	_frame.real_dt = _frame.render_dt if _frame.render_dt >= 0. else _frame.dt
+	return true
+
+
+func _update_status_shaders(pose: PoseInput) -> void:
 	var armor := 0.
-	if cast_pending and not showcase:
-		var hit: float = Rules.CAST_DELAY[_last_skin] / Rules.CAST_LENGTH[_last_skin]
-		armor = clampf(cast_progress / maxf(hit,.001),.001,1.)
+	if pose.cast_pending and not pose.showcase:
+		var hero_def = Rules.hero(_last_skin)
+		var hit: float = hero_def.cast_delay / maxf(hero_def.cast_length, 0.001)
+		armor = clampf(pose.cast_progress / maxf(hit, .001), .001, 1.)
 	var shock := .0
-	if paralysis>0. and not showcase:
-		shock=(.78+.22*sin(_phase*26.))*smoothstep(.0,.08,paralysis)
-	if shock!=_shock_glow:
+	if paralysis > 0. and not pose.showcase:
+		shock = (.78 + .22 * sin(_phase * 26.)) * smoothstep(.0, .08, paralysis)
+	if shock != _shock_glow:
 		for mat in _paints:
-			mat.set_shader_parameter("shock",shock)
-		_shock_glow=shock
+			mat.set_shader_parameter("shock", shock)
+		_shock_glow = shock
 	if armor != _armor:
 		for mat in _paints:
-			mat.set_shader_parameter("armor",armor)
+			mat.set_shader_parameter("armor", armor)
 		_armor = armor
+	_frame.armor = armor
+	_frame.shock = shock
+
+
+func _update_springs_and_locomotion(pose: PoseInput) -> void:
+	var s := _frame
+	var delta := s.dt
+	var real_dt := s.real_dt
 	# The controller supplies actual extension. The outbound and return arcs
 	# have different heights, but meet at the very same resting/contact points.
-	var strike := clampf(punch,0.0,1.0) if cast_progress < 0 else 0.0
-	if hand != _last_hand or strike <= 0.0 or strike > _last_strike:
+	var strike := clampf(pose.punch, 0.0, 1.0) if pose.cast_progress < 0 else 0.0
+	if pose.hand != _last_hand or strike <= 0.0 or strike > _last_strike:
 		_returning = false
 	elif strike < _last_strike:
 		_returning = true
-	_last_hand = hand
+	_last_hand = pose.hand
 	_last_strike = strike
-	var charging := power > 0.0 and not showcase and not diving
+	var charging := pose.power > 0.0 and not pose.showcase and not pose.diving
 	if charging:
-		_stored_power = power
-		_stored_hand = -hand
-	elif not preparing or hand != _stored_hand:
+		_stored_power = pose.power
+		_stored_hand = -pose.hand
+	elif not pose.preparing or pose.hand != _stored_hand:
 		_stored_power = 0.0
-	var draw_hand := -hand if charging else hand
+	var draw_hand := -pose.hand if charging else pose.hand
 	# The first windup sample can legitimately be zero. Carry the previous
 	# grip through release and progressively transfer it into the extension.
-	var pull := power if charging else lerpf(windup,1.0-strike,_stored_power)
-	var sweep := sin(PI*strike)
-	var twist := draw_hand*0.38*pull - hand*0.27*sweep
-
-
+	var pull := pose.power if charging else lerpf(pose.windup, 1.0 - strike, _stored_power)
+	var sweep := sin(PI * strike)
+	s.strike = strike
+	s.charging = charging
+	s.draw_hand = draw_hand
+	s.pull = pull
+	s.twist = draw_hand * 0.38 * pull - pose.hand * 0.27 * sweep
 
 	# Normalize light and heavy reactions separately. The first quarter
 	# compresses on the incoming axis. The middle stretches into flight.
-	var real_dt:=render_dt if render_dt>=0.0 else delta
-	_tug_release=minf(1.0,_tug_release+real_dt/0.18)
-	if showcase or _lifting or hurt>_last_hurt+0.04:
-		_tug_release=1.0
-	if hurt > _last_hurt + 0.04 or _last_hurt <= 0.0:
-		_hurt_peak = hurt
-		_hurt_age=0.0
-	elif hurt <= 0.0:
+	_tug_release = minf(1.0, _tug_release + real_dt / 0.18)
+	if pose.showcase or _lifting or pose.hurt > _last_hurt + 0.04:
+		_tug_release = 1.0
+	if pose.hurt > _last_hurt + 0.04 or _last_hurt <= 0.0:
+		_hurt_peak = pose.hurt
+		_hurt_age = 0.0
+	elif pose.hurt <= 0.0:
 		_hurt_peak = 0.0
-	_hurt_age+=real_dt
-	if hitstop:
-		_hurt_age=maxf(_hurt_age,.034)
-	_last_hurt = hurt
-	var hit_t := clampf(1.0-hurt/maxf(_hurt_peak,0.001),0.0,1.0)
+	_hurt_age += real_dt
+	if pose.hitstop:
+		_hurt_age = maxf(_hurt_age, .034)
+	_last_hurt = pose.hurt
+	var hit_t := clampf(1.0 - pose.hurt / maxf(_hurt_peak, 0.001), 0.0, 1.0)
 	# Inner-lane hits already have a pronounced squash and spring.
-	var suction := 0.0 if showcase else _force*(1.0-0.18*smoothstep(0.0,0.2,hurt))
-	var peak := _hurt_peak*(1.0-0.85*suction)*smoothstep(0.0,0.033,_hurt_age)
-	var crush := peak*(1.0-smoothstep(0.065,0.235,hit_t))
-	var launch := peak*smoothstep(0.11,0.245,hit_t)*(1.0-smoothstep(0.255,0.41,hit_t))
+	s.suction = 0.0 if pose.showcase else _force * (1.0 - 0.18 * smoothstep(0.0, 0.2, pose.hurt))
+	var peak := _hurt_peak * (1.0 - 0.85 * s.suction) * smoothstep(0.0, 0.033, _hurt_age)
+	s.crush = peak * (1.0 - smoothstep(0.065, 0.235, hit_t))
+	s.launch = peak * smoothstep(0.11, 0.245, hit_t) * (1.0 - smoothstep(0.255, 0.41, hit_t))
 	# A damped spring alternates between flattened and elongated shapes.
 	# Each hit starts its own cycle, independent of frame rate or hit stop.
-	var cycle := maxf(0.0,hit_t-0.325)*TAU*3.71
-	var ease := peak*(1.0-smoothstep(0.34,1.0,hit_t))
-	var rebound := sin(cycle)*ease
-	var ripple := sin(maxf(0.0,cycle-0.77))*ease
-	var flail := peak*(1.0-smoothstep(0.27,0.85,hit_t))
+	var cycle := maxf(0.0, hit_t - 0.325) * TAU * 3.71
+	var ease := peak * (1.0 - smoothstep(0.34, 1.0, hit_t))
+	s.rebound = sin(cycle) * ease
+	s.ripple = sin(maxf(0.0, cycle - 0.77)) * ease
+	s.flail = peak * (1.0 - smoothstep(0.27, 0.85, hit_t))
 	# The impact spring runs on real time while the combat clock is stopped.
 	# Only local mesh transforms respond, leaving the physical root and aim intact.
-	if recoil>_last_kick+0.05:
-		_kick_age=0
-	_kick_age+=real_dt
-	if hitstop:
-		_kick_age=maxf(_kick_age,.031)
-	_last_kick=recoil
-	var kick := 0.0 if showcase else clampf(recoil,0.0,1.0)*smoothstep(0.0,0.030,_kick_age)
-	var jolt := 0.0 if showcase else maxf(kick,hurt)
-	if jolt > _last_jolt + 0.05:
+	if pose.recoil > _last_kick + 0.05:
+		_kick_age = 0
+	_kick_age += real_dt
+	if pose.hitstop:
+		_kick_age = maxf(_kick_age, .031)
+	_last_kick = pose.recoil
+	s.kick = 0.0 if pose.showcase else clampf(pose.recoil, 0.0, 1.0) * smoothstep(0.0, 0.030, _kick_age)
+	s.jolt = 0.0 if pose.showcase else maxf(s.kick, pose.hurt)
+	if s.jolt > _last_jolt + 0.05:
 		_jolt_age = 0.0
 	else:
-		_jolt_age += render_dt if render_dt>=0.0 else delta
-	_last_jolt = jolt
-	var phase := TAU * _jolt_age
-	var wobble := maxf(kick,0.45*hurt) * (0.52 + 0.48*jolt)
-	var spring := cos(phase*10.0)
-	var recoil_z := kick*(0.26+0.09*spring)
-	var squeeze := kick*(0.102+0.052*spring)
-	var ready_dive := clampf(1.-dive_windup/Rules.DIVE_WINDUP,0.,1.)
-	if diving:
-		_dive_age = smoothstep(.62,1.,ready_dive)
-	elif dive_recovery>0.:
+		_jolt_age += real_dt
+	_last_jolt = s.jolt
+	s.phase = TAU * _jolt_age
+	s.wobble = maxf(s.kick, 0.45 * pose.hurt) * (0.52 + 0.48 * s.jolt)
+	s.spring = cos(s.phase * 10.0)
+	s.recoil_z = s.kick * (0.26 + 0.09 * s.spring)
+	s.squeeze = s.kick * (0.102 + 0.052 * s.spring)
+	s.ready_dive = clampf(1. - pose.dive_windup / Rules.DIVE_WINDUP, 0., 1.)
+	if pose.diving:
+		_dive_age = smoothstep(.62, 1., s.ready_dive)
+	elif pose.dive_recovery > 0.:
 		_dive_age = 0.
 	else:
-		_dive_age = move_toward(_dive_age,0.,delta*12.)
-	var dive := smoothstep(0.0,1.0,_dive_age)
+		_dive_age = move_toward(_dive_age, 0., delta * 12.)
+	s.dive = smoothstep(0.0, 1.0, _dive_age)
 	_phase += delta * 4.3
-	_stride += delta * (6.7 + 1.25 * speed)
-	_run = lerpf(_run, clampf(speed * 0.15, 0.0, 1.0), 1.0 - exp(-18.0 * delta))
-	if showcase:
+	_stride += delta * (6.7 + 1.25 * pose.speed)
+	_run = lerpf(_run, clampf(pose.speed * 0.15, 0.0, 1.0), 1.0 - exp(-18.0 * delta))
+	if pose.showcase:
 		_rig.rotation.y = 0.0
-		_look = _look.lerp(facing, 1.0 - exp(-12.0 * delta))
+		_look = _look.lerp(pose.facing, 1.0 - exp(-12.0 * delta))
 	else:
 		# Never interpolate the facing direction. Side steps, backpedalling and
 		# running animate the feet independently of the direction of the fist.
-		var forward := Vector3(facing.x,0.0,facing.z).normalized()
+		var forward := Vector3(pose.facing.x, 0.0, pose.facing.z).normalized()
 		if forward.is_zero_approx():
 			forward = _rig.basis.z
-		_rig.rotation.y = atan2(forward.x,forward.z)
+		_rig.rotation.y = atan2(forward.x, forward.z)
 		var motion := position - _last_p
 		motion.y = 0.0
-		if speed > 0.1 and motion.length_squared() > 0.000001 and motion.length_squared() < 2.0:
+		if pose.speed > 0.1 and motion.length_squared() > 0.000001 and motion.length_squared() < 2.0:
 			var local_dir := _rig.basis.transposed() * motion.normalized()
-			_travel = _travel.lerp(local_dir, 1.0 - exp(-24.0*delta))
-		elif speed <= 0.1:
+			_travel = _travel.lerp(local_dir, 1.0 - exp(-24.0 * delta))
+		elif pose.speed <= 0.1:
 			_travel = Vector3.BACK
 	_last_p = position
-	if _was_airborne and not airborne:
+	if _was_airborne and not pose.airborne:
 		_squash = 1.0
-	_was_airborne = airborne
-	_lift = move_toward(_lift, 1.0 if airborne else 0.0, delta*9.5)
-	_squash = move_toward(_squash, 0.0, delta*6.2)
-	var hit_axis := _rig.basis.transposed() * Vector3(impact_dir.x,0.0,impact_dir.z).normalized()
-	if hit_axis.is_zero_approx():
-		hit_axis = Vector3.FORWARD
-	var broadside := hit_axis.x*hit_axis.x
-	var squint := maxf(crush,0.49*ripple)
-	var flash := 0.195 * squint
-	if absf(_flash - flash) > 0.002 or (_flash > 0.0 and flash == 0.0):
-		_flash = flash
-		_paints[0].set_shader_parameter("squint",squint)
+	_was_airborne = pose.airborne
+	_lift = move_toward(_lift, 1.0 if pose.airborne else 0.0, delta * 9.5)
+	_squash = move_toward(_squash, 0.0, delta * 6.2)
+	s.hit_axis = _rig.basis.transposed() * Vector3(pose.impact_dir.x, 0.0, pose.impact_dir.z).normalized()
+	if s.hit_axis.is_zero_approx():
+		s.hit_axis = Vector3.FORWARD
+	s.broadside = s.hit_axis.x * s.hit_axis.x
+	s.squint = maxf(s.crush, 0.49 * s.ripple)
+	s.flash = 0.195 * s.squint
+	if absf(_flash - s.flash) > 0.002 or (_flash > 0.0 and s.flash == 0.0):
+		_flash = s.flash
+		_paints[0].set_shader_parameter("squint", s.squint)
 		for mat in _paints:
-			mat.set_shader_parameter("flash", flash)
+			mat.set_shader_parameter("flash", s.flash)
+	s.walk = _run * (1.0 - _lift) * (1.0 - pose.dash) * (1.0 - 0.48 * maxf(s.dive, strike))
+	s.swing = sin(_stride) * s.walk
+	s.bob = 0.04 * sin(_phase) * (1.0 - s.walk) + 0.095 * absf(s.swing)
+	s.press = 0.18 * _squash + 0.13 * pull
+	s.aim = pose.facing if pose.showcase else Vector3.BACK
+	s.travel = _look if pose.showcase else _travel
 
-	var walk := _run * (1.0 - _lift) * (1.0 - dash) * (1.0 - 0.48 * maxf(dive,strike))
-	var swing := sin(_stride) * walk
-	var bob := 0.04 * sin(_phase) * (1.0 - walk) + 0.095 * absf(swing)
-	var press := 0.18 * _squash + 0.13 * pull
-	var aim := facing if showcase else Vector3.BACK
-	var travel := _look if showcase else _travel
-	var lean := travel * (_run * 0.105 + 0.16 * dash) + aim * (
-		(0.115 if showcase else 0.32) * strike - 0.22 * pull)
-	var shake := power * sin(_phase * 19.0) * 0.018
-	_head.position = Vector3(shake + 0.033 * swing, 1.056 + bob - press + 0.12*dive, 0.0) + lean
-	var roll := sin(_phase * 0.7) * 0.04 + 0.075 * swing - 0.12 * travel.x * _run
-	if not showcase:
-		_head.position += Vector3(draw_hand*0.14*pull - hand*0.105*strike,
-			(0.19*broadside-0.095)*crush + 0.145*launch,0)
-		_head.position += hit_axis * (0.23*crush + 0.42*launch - 0.17*rebound)
-		_head.position.y -= 0.098*ripple
-		roll += hand*0.16*strike - draw_hand*0.18*pull
-		roll -= (0.55*hit_axis.x+0.22*hand*absf(hit_axis.z))*(crush + 0.83*launch - 0.38*rebound)
-	if jolt > 0.0:
-		_head.position += Vector3(hand*0.058*sin(phase*11.0+0.76),0.039*sin(phase*13.0-0.32),
-			0.033*sin(phase*10.0)) * wobble - Vector3.BACK*recoil_z
-		roll += hand * wobble * (0.076*sin(phase*10.0-1.2) - 0.12)
+
+func _pose_head(pose: PoseInput) -> void:
+	var s := _frame
+	var lean := s.travel * (_run * 0.105 + 0.16 * pose.dash) + s.aim * (
+		(0.115 if pose.showcase else 0.32) * s.strike - 0.22 * s.pull)
+	var shake := pose.power * sin(_phase * 19.0) * 0.018
+	_head.position = Vector3(shake + 0.033 * s.swing, 1.056 + s.bob - s.press + 0.12 * s.dive, 0.0) + lean
+	var roll := sin(_phase * 0.7) * 0.04 + 0.075 * s.swing - 0.12 * s.travel.x * _run
+	if not pose.showcase:
+		_head.position += Vector3(s.draw_hand * 0.14 * s.pull - pose.hand * 0.105 * s.strike,
+			(0.19 * s.broadside - 0.095) * s.crush + 0.145 * s.launch, 0)
+		_head.position += s.hit_axis * (0.23 * s.crush + 0.42 * s.launch - 0.17 * s.rebound)
+		_head.position.y -= 0.098 * s.ripple
+		roll += pose.hand * 0.16 * s.strike - s.draw_hand * 0.18 * s.pull
+		roll -= (0.55 * s.hit_axis.x + 0.22 * pose.hand * absf(s.hit_axis.z)) * (s.crush + 0.83 * s.launch - 0.38 * s.rebound)
+	if s.jolt > 0.0:
+		_head.position += Vector3(pose.hand * 0.058 * sin(s.phase * 11.0 + 0.76), 0.039 * sin(s.phase * 13.0 - 0.32),
+			0.033 * sin(s.phase * 10.0)) * s.wobble - Vector3.BACK * s.recoil_z
+		roll += pose.hand * s.wobble * (0.076 * sin(s.phase * 10.0 - 1.2) - 0.12)
 	var head_angles: Vector3
-	if showcase:
+	if pose.showcase:
 		var pitch := -0.60
 		var yaw := 0.0
 		var camera := get_viewport().get_camera_3d() if is_inside_tree() else null
 		if camera != null and camera.projection == Camera3D.PROJECTION_PERSPECTIVE:
 			var sight := camera.global_position - _head.global_position
-			pitch = -atan2(sight.y, Vector2(sight.x,sight.z).length())
-			yaw = atan2(sight.x,sight.z) * 0.84
-		head_angles = Vector3(pitch - 0.075 * _look.z + 0.06 * swing - 0.08 * _lift,
-			yaw + 0.27 * _look.x + hand * (0.145 * punch - 0.105 * power), roll)
+			pitch = -atan2(sight.y, Vector2(sight.x, sight.z).length())
+			yaw = atan2(sight.x, sight.z) * 0.84
+		head_angles = Vector3(pitch - 0.075 * _look.z + 0.06 * s.swing - 0.08 * _lift,
+			yaw + 0.27 * _look.x + pose.hand * (0.145 * pose.punch - 0.105 * pose.power), roll)
 	else:
-		var pitch := 0.53*dive + hit_axis.z * (0.43*crush + 0.29*launch - 0.16*rebound)
-		head_angles = Vector3(pitch,twist*0.68,roll*(1.0-0.74*dive))
-	var stretch := 1.0 - press * 0.83 + 0.047 * _lift + bob * 0.36 + 0.075*dive - 0.49*squeeze
-	stretch = maxf(0.55,stretch + 0.19*dive)
+		var pitch := 0.53 * s.dive + s.hit_axis.z * (0.43 * s.crush + 0.29 * s.launch - 0.16 * s.rebound)
+		head_angles = Vector3(pitch, s.twist * 0.68, roll * (1.0 - 0.74 * s.dive))
+	var stretch := 1.0 - s.press * 0.83 + 0.047 * _lift + s.bob * 0.36 + 0.075 * s.dive - 0.49 * s.squeeze
+	stretch = maxf(0.55, stretch + 0.19 * s.dive)
 	var width := 0.69 / sqrt(stretch)
-	var size := Vector3(width*(1.0+0.68*squeeze), 0.69 * stretch,
-		width/(1.0+0.68*squeeze))
+	var size := Vector3(width * (1.0 + 0.68 * s.squeeze), 0.69 * stretch, width / (1.0 + 0.68 * s.squeeze))
 	var base := Basis.from_euler(head_angles) * Basis.from_scale(size)
-	if hurt > 0.0:
+	if pose.hurt > 0.0:
 		# Orient the deformation in the hit frame, not the camera's frame.
 		# Wider cheek and narrower vertical axes keep frontal hits readable.
-		var axes := Basis(Vector3.UP.cross(hit_axis),Vector3.UP,hit_axis)
-		var deform := Vector3(1.0+(0.48-0.14*broadside)*crush-0.24*launch+0.24*rebound,
-			1.0+(0.50*broadside-0.32)*crush+(0.23-0.37*broadside)*launch-0.205*rebound,
-			1.0-0.51*crush+0.49*launch-0.26*rebound)
+		var axes := Basis(Vector3.UP.cross(s.hit_axis), Vector3.UP, s.hit_axis)
+		var deform := Vector3(1.0 + (0.48 - 0.14 * s.broadside) * s.crush - 0.24 * s.launch + 0.24 * s.rebound,
+			1.0 + (0.50 * s.broadside - 0.32) * s.crush + (0.23 - 0.37 * s.broadside) * s.launch - 0.205 * s.rebound,
+			1.0 - 0.51 * s.crush + 0.49 * s.launch - 0.26 * s.rebound)
 		base = axes * Basis.from_scale(deform) * axes.transposed() * base
 	# The head arcs above the feet, then curls down to the fixed rift.
 	# The hands and feet trail this turn. On arrival they overtake the head.
-	var tug:=Vector3.ZERO
-	var progress:=maxf(_pull_phase,0.0)
-	var arc_lift:=sin(PI*progress)*smoothstep(0.0,0.31,progress)
-	var curl:=sin(progress*PI*1.53)*arc_lift
-	var pinch:=smoothstep(0.42,0.87,progress)*(1.0-smoothstep(0.87,1.0,progress))
-	var recoil_arc:=sin(_tug_release*TAU)*pow(1.0-_tug_release,2.0)
-	if _pull_phase>=0 and not _tug.is_zero_approx():
-		tug=_rig.global_basis.transposed()*_tug
-		var rotation_axis:=tug.cross(Vector3.UP).normalized()
-		base=Basis(rotation_axis,-0.54*curl)*base
-		_head.position+=Vector3.UP*(0.41*arc_lift)-tug*(0.27*arc_lift-0.16*pinch)
-		base=Basis.from_scale(Vector3.ONE*(1.0-0.28*pinch))*base
-	elif _tug_release<1:
-		tug=_rig.global_basis.transposed()*_release_dir
-		_head.position+=(tug*0.31+Vector3.UP*0.12)*recoil_arc
-		base=Basis.from_scale(Vector3(1.0+0.15*recoil_arc,1.0-0.29*recoil_arc,1.0+0.15*recoil_arc))*base
-	if suction > 0.0:
+	var tug := Vector3.ZERO
+	var progress := maxf(_pull_phase, 0.0)
+	s.arc_lift = sin(PI * progress) * smoothstep(0.0, 0.31, progress)
+	s.curl = sin(progress * PI * 1.53) * s.arc_lift
+	s.pinch = smoothstep(0.42, 0.87, progress) * (1.0 - smoothstep(0.87, 1.0, progress))
+	s.recoil_arc = sin(_tug_release * TAU) * pow(1.0 - _tug_release, 2.0)
+	if _pull_phase >= 0 and not _tug.is_zero_approx():
+		tug = _rig.global_basis.transposed() * _tug
+		var rotation_axis := tug.cross(Vector3.UP).normalized()
+		base = Basis(rotation_axis, -0.54 * s.curl) * base
+		_head.position += Vector3.UP * (0.41 * s.arc_lift) - tug * (0.27 * s.arc_lift - 0.16 * s.pinch)
+		base = Basis.from_scale(Vector3.ONE * (1.0 - 0.28 * s.pinch)) * base
+	elif _tug_release < 1:
+		tug = _rig.global_basis.transposed() * _release_dir
+		_head.position += (tug * 0.31 + Vector3.UP * 0.12) * s.recoil_arc
+		base = Basis.from_scale(Vector3(1.0 + 0.15 * s.recoil_arc, 1.0 - 0.29 * s.recoil_arc, 1.0 + 0.15 * s.recoil_arc)) * base
+	if s.suction > 0.0:
 		if not _deformed:
 			_head.mesh = _pull_mesh
 			if _skill_highlight:
-				_paints[0].next_pass=null
+				_paints[0].next_pass = null
 		tug = _rig.global_basis.transposed() * _tug
 		# Stretch the leading vertices toward a stationary world point while
 		# the far side is still far behind. Let the cheek catch up at the end.
-		var to_sink:=tug*_sink_distance+Vector3.UP*1.05-_head.position
-		var local_sink:=base.inverse()*to_sink
-		var axis:=(base.inverse()*tug).normalized().slerp(local_sink.normalized(),smoothstep(0.16,0.96,_sink_distance))
-		var extra:=clampf(local_sink.length()-2.24,-0.80,2.25)
-		_paints[0].set_shader_parameter("reach_extra",extra)
-		_paints[0].set_shader_parameter("suction",Vector4(axis.x,axis.y,axis.z,suction))
+		var to_sink := tug * _sink_distance + Vector3.UP * 1.05 - _head.position
+		var local_sink := base.inverse() * to_sink
+		var axis := (base.inverse() * tug).normalized().slerp(local_sink.normalized(), smoothstep(0.16, 0.96, _sink_distance))
+		var extra := clampf(local_sink.length() - 2.24, -0.80, 2.25)
+		_paints[0].set_shader_parameter("reach_extra", extra)
+		_paints[0].set_shader_parameter("suction", Vector4(axis.x, axis.y, axis.z, s.suction))
 		_deformed = true
 	elif _deformed:
 		_head.mesh = _ball
 		if _skill_highlight:
-			_paints[0].next_pass=_skill_aura
-		_paints[0].set_shader_parameter("suction",Vector4.ZERO)
+			_paints[0].next_pass = _skill_aura
+		_paints[0].set_shader_parameter("suction", Vector4.ZERO)
 		_deformed = false
-	if _lifting and not showcase:
+	s.tug = tug
+	if _lifting and not pose.showcase:
 		_head.position.y -= 0.065
 	_head.basis = base
 
-	var slope := Vector3.ZERO if airborne or showcase else _ground_slope()
-	var sole_pitch := -0.72 * atan(slope.z)
-	var sole_roll := 0.72 * atan(slope.x)
+
+func _pose_limbs(pose: PoseInput) -> void:
+	var s := _frame
+	s.slope = Vector3.ZERO if pose.airborne or pose.showcase else _ground_slope()
+	var sole_pitch := -0.72 * atan(s.slope.z)
+	var sole_roll := 0.72 * atan(s.slope.x)
 	# Combat flips hand on release, so the next fist is currently -hand.
-	var aura:=power if charging else _stored_power*(1.0-smoothstep(0.0,0.42,strike))
-	_halo.visible = aura>0.0
+	var aura := pose.power if s.charging else _stored_power * (1.0 - smoothstep(0.0, 0.42, s.strike))
+	_halo.visible = aura > 0.0
 	if _halo.visible:
-		_charge_time += render_dt if render_dt >= 0.0 else delta
+		_charge_time += s.real_dt
 	else:
 		_charge_time = 0.0
 	for i in 2:
 		var sign_x := float(2 * i - 1)
-		var step := swing * sign_x
-		var lead := 1.0 if hand == 2 * i - 1 else 0.0
+		var step := s.swing * sign_x
+		var lead := 1.0 if pose.hand == 2 * i - 1 else 0.0
 		var other := 1.0 - lead
-		var drawn := 1.0 if draw_hand == 2*i - 1 else 0.0
+		var drawn := 1.0 if s.draw_hand == 2 * i - 1 else 0.0
 		var sock := _shoes[i]
-		var toe_lift := maxf(0.0, cos(_stride) * sign_x) * 0.244 * walk
-		sock.position = Vector3(sign_x * (0.288 + 0.09 * _lift), 0.189 + toe_lift + 0.095 * _lift, 0.135 if showcase else 0.01)
-		sock.position += Vector3(travel.x*0.125,0.0,travel.z*0.39) * step
-		sock.position.z += sign_x * _lift * 0.195 - 0.32 * dash
-		if not showcase:
-			sock.position.x += sign_x * (0.056 * strike + 0.09*pull)
-			sock.position.z += sign_x * (0.20*hand*strike - 0.18*draw_hand*pull)
-			sock.position += Vector3(sign_x*(0.22*crush+0.11*flail-0.095*ripple),0.32*launch+0.12*flail,
-				sign_x*0.24*launch) - hit_axis * (0.14*crush+0.37*launch)
-			if dive>0:
-				sock.position = sock.position.lerp(Vector3(sign_x * 0.62, 1.17, -0.61),dive)
-		sock.position.y += clampf(slope.dot(sock.position), -0.24, 0.32)
-		sock.position += Vector3.UP*(0.32+sign_x*0.095)*arc_lift
-		sock.position += tug*(-0.55*arc_lift-0.17*curl+0.44*recoil_arc)
-		var toe_turn := _look.x * 0.65 if showcase else travel.x * _run * 0.21
-		sock.rotation = Vector3(sole_pitch - 0.31 * step * travel.z + 0.19 * _lift,
+		var toe_lift := maxf(0.0, cos(_stride) * sign_x) * 0.244 * s.walk
+		sock.position = Vector3(sign_x * (0.288 + 0.09 * _lift), 0.189 + toe_lift + 0.095 * _lift, 0.135 if pose.showcase else 0.01)
+		sock.position += Vector3(s.travel.x * 0.125, 0.0, s.travel.z * 0.39) * step
+		sock.position.z += sign_x * _lift * 0.195 - 0.32 * pose.dash
+		if not pose.showcase:
+			sock.position.x += sign_x * (0.056 * s.strike + 0.09 * s.pull)
+			sock.position.z += sign_x * (0.20 * pose.hand * s.strike - 0.18 * s.draw_hand * s.pull)
+			sock.position += Vector3(sign_x * (0.22 * s.crush + 0.11 * s.flail - 0.095 * s.ripple), 0.32 * s.launch + 0.12 * s.flail,
+				sign_x * 0.24 * s.launch) - s.hit_axis * (0.14 * s.crush + 0.37 * s.launch)
+			if s.dive > 0:
+				sock.position = sock.position.lerp(Vector3(sign_x * 0.62, 1.17, -0.61), s.dive)
+		sock.position.y += clampf(s.slope.dot(sock.position), -0.24, 0.32)
+		sock.position += Vector3.UP * (0.32 + sign_x * 0.095) * s.arc_lift
+		sock.position += s.tug * (-0.55 * s.arc_lift - 0.17 * s.curl + 0.44 * s.recoil_arc)
+		var toe_turn := _look.x * 0.65 if pose.showcase else s.travel.x * _run * 0.21
+		sock.rotation = Vector3(sole_pitch - 0.31 * step * s.travel.z + 0.19 * _lift,
 			toe_turn + sign_x * 0.12, sole_roll + sign_x * 0.09 * _lift)
-		sock.rotation += Vector3(0.91*dive+0.29*launch,twist*0.52,sign_x*0.70*flail)
+		sock.rotation += Vector3(0.91 * s.dive + 0.29 * s.launch, s.twist * 0.52, sign_x * 0.70 * s.flail)
 		sock.scale = Vector3(0.222, 0.187, 0.31)
 
 		var fist := _fists[i]
 		fist.rotation = Vector3.ZERO
-		var center := Vector3(sign_x * (0.794 + 0.068 * _lift), 0.662 + bob + 0.075 * sin(_phase + sign_x) + 0.42 * _lift, 0.12)
-		center.z -= 0.31 * step * travel.z + 0.52 * dash
-		center.x -= 0.060 * step * travel.x
+		var center := Vector3(sign_x * (0.794 + 0.068 * _lift), 0.662 + s.bob + 0.075 * sin(_phase + sign_x) + 0.42 * _lift, 0.12)
+		center.z -= 0.31 * step * s.travel.z + 0.52 * pose.dash
+		center.x -= 0.060 * step * s.travel.x
 		center.y -= 0.25 * _squash + 0.18 * step
-		center.y += clampf(slope.dot(center) - 0.32, 0.0, 0.38)
-		if not showcase:
+		center.y += clampf(s.slope.dot(center) - 0.32, 0.0, 0.38)
+		if not pose.showcase:
 			# Opposite hand comes forward as the striking shoulder draws back.
-			center += Vector3(sign_x*drawn*0.19,0.17+0.06*drawn,0.29-0.92*drawn)*pull
-			center = center.lerp(Vector3(sign_x*0.88,0.85,-0.28),strike*other)
-			if dive>0:
-				var fold := sin(PI*dive)
-				center = center.lerp(Vector3(sign_x*0.37,0.33,0.24),dive)
-				center += Vector3(sign_x*0.34,0.65,-0.18)*fold
-			center += Vector3(sign_x*(0.45*crush+0.29*launch-0.13*rebound),
-				0.38*crush + (0.58+sign_x*0.23)*launch - 0.17*rebound,0.40*sign_x*flail)
-			center -= hit_axis*(0.16*crush + 0.59*launch-0.17*ripple)
-		var drive := 0. if stroke.kicking and not showcase else strike * lead
-		var target := aim * (1.40 if showcase else maxf(0.0, reach - 0.82))
-		if showcase:
-			target += Vector3(facing.z,0.0,-facing.x) * sign_x * 0.115
+			center += Vector3(sign_x * drawn * 0.19, 0.17 + 0.06 * drawn, 0.29 - 0.92 * drawn) * s.pull
+			center = center.lerp(Vector3(sign_x * 0.88, 0.85, -0.28), s.strike * other)
+			if s.dive > 0:
+				var fold := sin(PI * s.dive)
+				center = center.lerp(Vector3(sign_x * 0.37, 0.33, 0.24), s.dive)
+				center += Vector3(sign_x * 0.34, 0.65, -0.18) * fold
+			center += Vector3(sign_x * (0.45 * s.crush + 0.29 * s.launch - 0.13 * s.rebound),
+				0.38 * s.crush + (0.58 + sign_x * 0.23) * s.launch - 0.17 * s.rebound, 0.40 * sign_x * s.flail)
+			center -= s.hit_axis * (0.16 * s.crush + 0.59 * s.launch - 0.17 * s.ripple)
+		var drive := 0. if stroke.kicking and not pose.showcase else s.strike * lead
+		var target := s.aim * (1.40 if pose.showcase else maxf(0.0, pose.reach - 0.82))
+		if pose.showcase:
+			target += Vector3(pose.facing.z, 0.0, -pose.facing.x) * sign_x * 0.115
 		target.y = 0.96
-		if not contact_point.is_zero_approx() and not showcase:
-			target=_rig.basis.transposed()*contact_point
+		if not pose.contact_point.is_zero_approx() and not pose.showcase:
+			target = _rig.basis.transposed() * pose.contact_point
 		fist.position = center.lerp(target, drive)
 		var arc := sin(drive * PI)
-		if showcase:
-			var cross_body := maxf(0.0, -facing.x * sign_x)
+		if pose.showcase:
+			var cross_body := maxf(0.0, -pose.facing.x * sign_x)
 			fist.position += Vector3(0.0, 0.18 - 0.27 * cross_body, 0.78 * cross_body) * arc
-		var boost := 0.094 if showcase else 0.130 + 0.110 * smoothstep(2.48,4.48,reach)
-		var radius := 0.232 + boost * drive + 0.13 * dive
-		if charging and drawn > 0.0:
-			var ready := smoothstep(0.97,1.0,power)
+		var boost := 0.094 if pose.showcase else 0.130 + 0.110 * smoothstep(2.48, 4.48, pose.reach)
+		var radius := 0.232 + boost * drive + 0.13 * s.dive
+		if s.charging and drawn > 0.0:
+			var ready := smoothstep(0.97, 1.0, pose.power)
 			var beat := TAU * _charge_time
-			var pulse := sin(beat*2.25)
-			radius += 0.156*power + ready*(0.049 + 0.012*pulse)
-			fist.position += Vector3(0.022*sin(beat*14.0),0.018*sin(beat*16.0),
-				0.015*cos(beat*12.0)) * (power*power + 0.32*ready)
-		elif not showcase:
-			radius += (1.0-drive)*drawn*(0.048*pull+0.156*_stored_power*pull)
+			var pulse := sin(beat * 2.25)
+			radius += 0.156 * pose.power + ready * (0.049 + 0.012 * pulse)
+			fist.position += Vector3(0.022 * sin(beat * 14.0), 0.018 * sin(beat * 16.0),
+				0.015 * cos(beat * 12.0)) * (pose.power * pose.power + 0.32 * ready)
+		elif not pose.showcase:
+			radius += (1.0 - drive) * drawn * (0.048 * s.pull + 0.156 * _stored_power * s.pull)
 		fist.scale = Vector3.ONE * radius
-		if not showcase:
-			var punch_back := kick * (0.52 + 0.48 * lead)
-			var energy := maxf(0.57*hurt,punch_back)
+		if not pose.showcase:
+			var punch_back := s.kick * (0.52 + 0.48 * lead)
+			var energy := maxf(0.57 * pose.hurt, punch_back)
 			if energy > 0.0:
 				# Faster hand vibration, offset between left and right. The
 				# striking fist stays close to contact while the other snaps back.
-				var spin := phase * (14.0+sign_x) + sign_x*1.17
-				fist.position += Vector3(0.058*sin(spin),0.045*cos(spin*0.84),
-					0.039*sin(spin*0.78)) * energy
-				fist.position.z -= kick * (0.04*drive+0.24*other)
-				fist.position.x += sign_x * 0.13*other*kick
-			var squash := 0.24*drive*kick*(0.63+0.37*spring) + 0.13*crush
-			var depth := 1.0 + 0.39*arc - squash
+				var spin := s.phase * (14.0 + sign_x) + sign_x * 1.17
+				fist.position += Vector3(0.058 * sin(spin), 0.045 * cos(spin * 0.84),
+					0.039 * sin(spin * 0.78)) * energy
+				fist.position.z -= s.kick * (0.04 * drive + 0.24 * other)
+				fist.position.x += sign_x * 0.13 * other * s.kick
+			var squash := 0.24 * drive * s.kick * (0.63 + 0.37 * s.spring) + 0.13 * s.crush
+			var depth := 1.0 + 0.39 * arc - squash
 			var girth := radius / sqrt(depth)
-			fist.scale = Vector3(girth,girth,radius*depth)
+			fist.scale = Vector3(girth, girth, radius * depth)
 			if _lifting:
 				# Grip the underside of the block at its two front corners.
-				fist.position = Vector3(sign_x*0.73,1.712+0.018*step,0.32)
-				fist.scale = Vector3(0.303,0.224,0.289)
-			elif _pull_phase>=0 or _tug_release<1:
-				var side:=tug.cross(Vector3.UP)
-				fist.position+=Vector3(-sign_x*0.17,0.40+sign_x*0.14,0.0)*arc_lift
-				fist.position+=tug*(-0.43*arc_lift+0.40*recoil_arc)+side*(sign_x*0.36*curl)
-				fist.scale*=1.0-0.21*pinch
+				fist.position = Vector3(sign_x * 0.73, 1.712 + 0.018 * step, 0.32)
+				fist.scale = Vector3(0.303, 0.224, 0.289)
+			elif _pull_phase >= 0 or _tug_release < 1:
+				var side := s.tug.cross(Vector3.UP)
+				fist.position += Vector3(-sign_x * 0.17, 0.40 + sign_x * 0.14, 0.0) * s.arc_lift
+				fist.position += s.tug * (-0.43 * s.arc_lift + 0.40 * s.recoil_arc) + side * (sign_x * 0.36 * s.curl)
+				fist.scale *= 1.0 - 0.21 * s.pinch
 			if _halo.visible and drawn > 0.0:
 				_halo.position = fist.position
-				_halo.scale = Vector3.ONE * (radius*2.26)
-				_halo_paint.set_shader_parameter("charge", Vector2(aura, _charge_time*0.92*sign_x))
+				_halo.scale = Vector3.ONE * (radius * 2.26)
+				_halo_paint.set_shader_parameter("charge", Vector2(aura, _charge_time * 0.92 * sign_x))
+
+
+func _apply_action_overlays(pose: PoseInput) -> void:
+	var s := _frame
 	_signals.visible = false
-	if showcase or _lifting:
+	if pose.showcase or _lifting:
 		return
-	if diving and dive_windup > 0.:
-		_gather_dive(ready_dive)
-	elif dive_recovery > 0.:
-		_land_dive(clampf(1.-dive_recovery/Rules.DIVE_RECOVERY,0.,1.),slope)
-	elif cast_progress >= 0.0:
+	if pose.diving and pose.dive_windup > 0.:
+		_gather_dive(s.ready_dive)
+	elif pose.dive_recovery > 0.:
+		_land_dive(clampf(1. - pose.dive_recovery / Rules.DIVE_RECOVERY, 0., 1.), s.slope)
+	elif pose.cast_progress >= 0.0:
 		# Keep the loaded arm in the same pose it held on the previous
 		# frame. Only the free arm casts, including through hit stop.
-		if charging:
-			stroke.apply(self,_last_skin,draw_hand,pull,0.0,false,0.0)
-		SkillPose.apply(self,_last_skin,cast_progress,hand,charging,cast_pitch)
-	elif stroke.kicking and (strike>0. or windup>0.):
-		stroke.kick_ball(self,hand,windup,strike,_returning,_rig.basis.transposed()*contact_point)
-	elif pull>0.0 or strike>0.0:
+		if s.charging:
+			stroke.apply(self, _last_skin, s.draw_hand, s.pull, 0.0, false, 0.0)
+		SkillPose.apply(self, _last_skin, pose.cast_progress, pose.hand, s.charging, pose.cast_pitch)
+	elif stroke.kicking and (s.strike > 0. or pose.windup > 0.):
+		stroke.kick_ball(self, pose.hand, pose.windup, s.strike, _returning, _rig.basis.transposed() * pose.contact_point)
+	elif s.pull > 0.0 or s.strike > 0.0:
 		# A held jab can start charging the opposite glove during hitstop.
 		# Finish the outgoing arm on its own path while the next one winds up.
-		if strike>0.0 and charging:
-			stroke.apply(self,_last_skin,hand,0.0,strike,_returning,kick)
-			stroke.apply(self,_last_skin,draw_hand,pull*smoothstep(0.0,0.5,1.0-strike),0.0,false,0.0)
+		if s.strike > 0.0 and s.charging:
+			stroke.apply(self, _last_skin, pose.hand, 0.0, s.strike, _returning, s.kick)
+			stroke.apply(self, _last_skin, s.draw_hand, s.pull * smoothstep(0.0, 0.5, 1.0 - s.strike), 0.0, false, 0.0)
 		else:
-			stroke.apply(self,_last_skin,draw_hand,pull,strike,_returning,kick)
+			stroke.apply(self, _last_skin, s.draw_hand, s.pull, s.strike, _returning, s.kick)
 		# Only the upper body tracks elevation. Keep the planted foot and
 		# the physical origin still even for a downward punch from the air.
-		if strike>0. and not contact_point.is_zero_approx():
-			var ray := _rig.basis.transposed()*contact_point-Vector3.UP
-			var tilt := -atan2(ray.y,Vector2(ray.x,ray.z).length())*strike
-			var yaw := atan2(ray.x,maxf(.06,ray.z))*strike
-			_head.basis = Basis.from_euler(Vector3(.53*tilt,.49*yaw,.16*tilt*hand))*_head.basis
-			var lead := _fists[1 if hand>0 else 0]
-			lead.basis = Basis.from_euler(Vector3(tilt,yaw,.0))*lead.basis
-			_fists[0 if hand>0 else 1].position.y += .22*tilt
-	var recovery := clampf(1.-dive_recovery/Rules.DIVE_RECOVERY,0.,1.) if dive_recovery>0. else -1.
-	if shock>0.:
-		_head.position += Vector3(.049*sin(_phase*27.),.036*cos(_phase*31.),.0)*shock
-		_head.rotate_z(.092*shock*sin(_phase*21.))
-	if _thaw: SkillReaction.thaw(self,_thaw,squint,flash)
-	if _halo.visible: _align_charge(draw_hand,_thaw!=null)
-	_signals.electricity(bolt>0.,paralysis,real_dt,_fists[0].position,_fists[1].position)
-	var signal_hand := hand if cast_pending else draw_hand
-	_signals.sample(_head.position,_fists[1 if signal_hand>0 else 0].position,tint(_last_skin),
-		signal_hand,recovery,ready_dive if diving and dive_windup>0. else 0.,armor,pull if preparing else .0,
-		wall_stun,charging and _last_skin==3)
+		if s.strike > 0. and not pose.contact_point.is_zero_approx():
+			var ray := _rig.basis.transposed() * pose.contact_point - Vector3.UP
+			var tilt := -atan2(ray.y, Vector2(ray.x, ray.z).length()) * s.strike
+			var yaw := atan2(ray.x, maxf(.06, ray.z)) * s.strike
+			_head.basis = Basis.from_euler(Vector3(.53 * tilt, .49 * yaw, .16 * tilt * pose.hand)) * _head.basis
+			var lead := _fists[1 if pose.hand > 0 else 0]
+			lead.basis = Basis.from_euler(Vector3(tilt, yaw, .0)) * lead.basis
+			_fists[0 if pose.hand > 0 else 1].position.y += .22 * tilt
+	var recovery := clampf(1. - pose.dive_recovery / Rules.DIVE_RECOVERY, 0., 1.) if pose.dive_recovery > 0. else -1.
+	if s.shock > 0.:
+		_head.position += Vector3(.049 * sin(_phase * 27.), .036 * cos(_phase * 31.), .0) * s.shock
+		_head.rotate_z(.092 * s.shock * sin(_phase * 21.))
+	if _thaw:
+		SkillReaction.thaw(self, _thaw, s.squint, s.flash)
+	if _halo.visible:
+		_align_charge(s.draw_hand, _thaw != null)
+	_signals.electricity(bolt > 0., paralysis, s.real_dt, _fists[0].position, _fists[1].position)
+	var signal_hand := pose.hand if pose.cast_pending else s.draw_hand
+	_signals.sample(_head.position, _fists[1 if signal_hand > 0 else 0].position, tint(_last_skin),
+		signal_hand, recovery, s.ready_dive if pose.diving and pose.dive_windup > 0. else 0., s.armor, s.pull if pose.preparing else .0,
+		wall_stun, s.charging and _last_skin == 3)
 
 
 func grip_ledge(top:Vector3,inward:Vector3,velocity:Vector3) -> void:
