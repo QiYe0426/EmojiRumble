@@ -1326,6 +1326,57 @@ func animate_pose(delta: float, facing: Vector3, speed: float, airborne: bool, p
 		wall_stun,charging and _last_skin==3)
 
 
+func grip_ledge(top:Vector3,inward:Vector3,velocity:Vector3) -> void:
+	# Anchor the hands to the world-space lip as the physical body rises.
+	# The landing on a sloping shore can be higher or lower than its rim.
+	var lip:=top-inward*Rules.Cover.LEDGE_STEP
+	var shore:=Rules.flat(lip).length()>Terrain.RADIUS-.035
+	var support:=AABB()
+	if shore:
+		lip.y=Terrain.height_at(lip.x,lip.z)
+	else:
+		for box:AABB in Rules.Cover.Forts.BLOCKS:
+			if absf(box.end.y-top.y)<.03 and Rules.Cover.within(box,top):
+				support=box
+				break
+	var height:=lip.y-position.y
+	var depth:=(lip-position).dot(inward)
+	var across:=1.-smoothstep(-Rules.Cover.LEDGE_STEP,Rules.Cover.LEDGE_OFFSET,depth)
+	var wall:=smoothstep(1.53,2.08,height)
+	var lift:=smoothstep(.0,5.,velocity.y)
+	var tuck:=1.-smoothstep(-.22,1.28,height)
+	var swing:=sin(_phase*1.32)
+	var stride:=sin(height*5.4)*lift
+	var weight:=1.-smoothstep(.13,1.,across)
+	# Keep the cheek outside the wall. Tip forward over the planted hands
+	# once the chin clears the edge and draw a knee up to the landing.
+	var lean:=smoothstep(.12,.94,tuck)
+	var head:=Vector3(.045*stride,.96+.024*swing-.10*tuck,-.235+.49*lean)
+	_head.position=_head.position.lerp(head,weight)
+	_head.rotation=Vector3(-.28+.93*lean,.05*stride,.048*swing+.07*stride)*weight
+	_head.scale=_head.scale.lerp(Vector3(.69,.70-.09*tuck,.67),weight)
+	for i in 2:
+		var side:=float(2*i-1)
+		var hand:=_fists[i]
+		# At a corner each palm lands on a different face. The two
+		# contact heights can also differ on a sloping island rim.
+		var grip:=lip+_rig.basis.x*(side*.61)
+		if shore:
+			grip.y=Terrain.height_at(grip.x,grip.z)
+		elif support.has_volume():
+			grip=(grip+inward*.11).clamp(support.position,support.end)
+		var rim:=_rig.basis.transposed()*(grip-position)+Vector3.UP*.155
+		var brace:=Vector3(rim.x,1.57+side*(.12+.15*stride),rim.z-.24)
+		hand.position=hand.position.lerp(rim.lerp(brace,wall),weight)
+		hand.scale=hand.scale.lerp(Vector3(.255,.18+.07*wall,.247-.04*wall),weight)
+		var foot:=_shoes[i]
+		var step:=side*(.12+.11*stride)
+		var knee:=tuck*(.36+side*.17)
+		var sole:=Vector3(side*(.31+.15*tuck),.24+step+knee,-.14+.09*swing+side*.17+.48*knee)
+		foot.position=foot.position.lerp(sole,weight)
+		foot.rotation=foot.rotation.lerp(Vector3(.45-.89*knee,.18*side,.11*side),weight)
+
+
 func _gather_dive(u: float) -> void:
 	# Tuck the feet, lift both gloves over the crown, then swing them down
 	# together into the fully extended falling pose before gravity resumes.

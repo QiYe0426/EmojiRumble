@@ -58,6 +58,7 @@ var _web := OS.has_feature("web")
 var _map: ImageTexture
 var _arcade: GradientTexture2D
 var _stealth_edge: ImageTexture
+var _punch_glow: GradientTexture2D
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -627,9 +628,9 @@ func _paint_forts(image:Image,scale_px:float) -> void:
 			image.fill_rect(rect,Color("cff1ff"))
 			image.fill_rect(rect.grow(-2),Color("789db9") if box.position.y>0 else Color("9bbdd4"))
 
-func _map_item(p:Vector2,kind:int) -> void:
+func _map_item(p:Vector2,kind:int,scale_factor:=1.) -> void:
 	# Compact white tiles distinguish pickups from the larger coloured fighters.
-	draw_set_transform(p,0)
+	draw_set_transform(p,0,Vector2.ONE*scale_factor)
 	draw_circle(Vector2.ZERO,7.1,INK,true,-1,true)
 	draw_circle(Vector2.ZERO,5.8,PAPER,true,-1,true)
 	match kind:
@@ -672,7 +673,7 @@ func _storm_map(game:Game,id:int) -> void:
 			var a:float=i*TAU/24.+root.t*.18
 			draw_arc(cursor,reach-8.,a,a+.16,8,violet,3.,true)
 	for g in game.players:
-		if not g.active or g.dead>0. or g.id==id or g.stealth>0.: continue
+		if not g.active or g.dead>0. or g.id==id or g.stealth>0. or not game.visible_to(game.players[id],g.p): continue
 		var at:=projection*Vector2(g.p.x,g.p.z).limit_length(Game.Terrain.RADIUS)
 		_face(at,13.,g.skin,INK,3.)
 	var own:=game.players[id].p
@@ -684,18 +685,69 @@ func _storm_map(game:Game,id:int) -> void:
 		for v:Vector2 in [Vector2.UP,Vector2.DOWN,Vector2.LEFT,Vector2.RIGHT]:
 			draw_line(cursor+v*10.,cursor+v*19.,PAPER,2.5,true)
 	_text("黑色龙卷风",Vector2(720,48),38,PAPER,5,Color("361d62"),true)
-	_text("持续 10 秒    ·    风暴内视野 3 米    ·    小恶魔免疫",Vector2(720,88),19,violet,3)
+	_text("持续 %d 秒    ·    风暴内视野 %d 米    ·    小恶魔免疫"%[Game.VORTEX_DURATION,Game.VORTEX_SIGHT],Vector2(720,88),19,violet,3)
 	_box(Vector2(720,757),Vector2(464,54),Color("271943"),26,2,violet)
 	_text("左键放置" if valid else "请选择岛内位置",Vector2(615,756),21,LEMON if valid else CORAL)
 	_text("右键 / Esc 取消",Vector2(816,756),21,PAPER)
 
-func _radar(game: Game, id: int) -> void:
-	if game.blinded(game.players[id]):
-		_box(MAP_CENTER,Vector2(220,42),Color("271943"),18,2,Color("ca9bff"))
-		_text("风暴中  ·  视野 3 米",MAP_CENTER,20,PAPER)
+func _radar_storm(eye:Vector2,reach:float,immune:bool) -> void:
+	var fill:=Color(.1,.024,.22,.54 if immune else 1.)
+	var edge:=Color("d7a3ff")
+	var d:=eye.distance_to(MAP_CENTER)
+	if d+reach<=MAP_RADIUS:
+		draw_circle(eye,reach,fill,true,-1,true)
+		draw_circle(eye,reach,edge,false,2.,true)
 		return
+	# On the coast only draw the two arcs inside the radar disc.
+	var direction:=(eye-MAP_CENTER).angle()
+	var arc:=acos(clampf((d*d+reach*reach-MAP_RADIUS*MAP_RADIUS)/(2.*d*reach),-1.,1.))
+	var coast:=acos(clampf((d*d+MAP_RADIUS*MAP_RADIUS-reach*reach)/(2.*d*MAP_RADIUS),-1.,1.))
+	var points:=PackedVector2Array()
+	for i in 49:
+		points.append(eye-Vector2.from_angle(direction+arc*(i/24.-1.))*reach)
+	for i in range(1,24):
+		points.append(MAP_CENTER+Vector2.from_angle(direction+coast*(i/12.-1.))*MAP_RADIUS)
+	draw_colored_polygon(points,fill)
+	draw_arc(eye,reach,direction+PI-arc,direction+PI+arc,49,edge,2.,true)
+
+func _landing_map(foot:Vector3,angle:float) -> void:
+	# A forward-facing camera can miss the ground entirely on a double jump.
+	# Sample only static terrain below the player, without any actor or item markers.
+	const R:=75.
+	const REACH:=Game.VORTEX_LANDING_SIGHT
+	const ISLAND:=Game.Terrain.RADIUS
+	var here:=Vector2(foot.x,foot.z)
+	var patch:=Transform2D.IDENTITY.scaled(Vector2.ONE*REACH)*_circle
+	if here.length()+REACH>ISLAND:
+		# Clip at the coast so water never samples a stretched border texel.
+		var island:=Transform2D(0.,-here).scaled_local(Vector2.ONE*ISLAND)*_circle
+		var coast:=Geometry2D.intersect_polygons(patch,island)
+		patch=coast[0] if not coast.is_empty() else PackedVector2Array()
+	draw_circle(MAP_CENTER,R+5.,Color("271943"),true,-1,true)
+	draw_circle(MAP_CENTER,R,Color("1f6cbd"),true,-1,true)
+	if patch.size()>=3:
+		var projection:=Transform2D(angle,MAP_CENTER).scaled_local(Vector2.ONE*(R/REACH))
+		var uv:=Transform2D(0.,Vector2.ONE*.5+here/(2.*ISLAND)).scaled_local(Vector2.ONE/(2.*ISLAND))
+		draw_colored_polygon(projection*patch,Color(1.,1.,.76),uv*patch,_map)
+	draw_circle(MAP_CENTER,R+1.,Color("ca9bff"),false,2.,true)
+	for i in range(1,int(REACH)):
+		draw_circle(MAP_CENTER,R*i/REACH,Color(1.,1.,1.,.28),false,1.2,true)
+	draw_colored_polygon(PackedVector2Array([MAP_CENTER+Vector2(0,-20),MAP_CENTER+Vector2(-6,-11),MAP_CENTER+Vector2(6,-11)]),LEMON)
+	draw_circle(MAP_CENTER,9.,INK,true,-1,true)
+	draw_circle(MAP_CENTER,6.,LEMON,true,-1,true)
+	_text("脚下半径 %d 米"%REACH,MAP_CENTER+Vector2(0,97),18,PAPER,3)
+
+func _radar(game: Game, id: int) -> void:
+	var viewer:=game.players[id]
 	var ahead: Vector3 = root.view_forward()
 	var angle := -atan2(ahead.x,-ahead.z)
+	if game.blinded(viewer):
+		var label:=MAP_CENTER+Vector2.UP*108.
+		_box(label,Vector2(220,42),Color("271943"),18,2,Color("ca9bff"))
+		_text("风暴中  ·  视野 %d 米"%Game.VORTEX_SIGHT,label,20,PAPER)
+		if not viewer.grounded:
+			_landing_map(viewer.p,angle)
+		return
 	var projection := Transform2D(angle,MAP_CENTER).scaled_local(Vector2.ONE*(MAP_RADIUS/Game.Terrain.RADIUS))
 	var half := Vector2.ONE*MAP_RADIUS
 	draw_circle(MAP_CENTER+Vector2(0,3),MAP_RADIUS+8,INK,true,-1,true)
@@ -709,20 +761,20 @@ func _radar(game: Game, id: int) -> void:
 		if not g.active or g.vortex_left<=0.: continue
 		var eye:=projection*Vector2(g.vortex_center.x,g.vortex_center.z)
 		var reach:=MAP_RADIUS*Game.VORTEX_RADIUS/Game.Terrain.RADIUS
-		draw_circle(eye,reach,Color(.1,.024,.22,.54),true,-1,true)
-		draw_circle(eye,reach,Color("d7a3ff"),false,2.,true)
+		_radar_storm(eye,reach,viewer.skin==1)
 	for pad: Vector2 in Game.Terrain.PADS:
+		if not game.visible_to(viewer,Vector3(pad.x,0.,pad.y)): continue
 		var at := projection*pad
 		draw_circle(at,7,INK,true,-1,true)
 		draw_circle(at,5.8,AQUA,false,1.9,true)
 		draw_polyline(PackedVector2Array([at+Vector2(-3,1.6),at-Vector2(0,1.8),at+Vector2(3,1.6)]),AQUA,1.9,true)
 	for d in game.drops:
-		if d.delay<=0:
+		if d.delay<=0 and game.visible_to(viewer,d.p):
 			_map_item(projection*Vector2(d.p.x,d.p.z),d.kind)
 	var p := game.players[id].p
 	var origin := projection*Vector2(p.x,p.z).limit_length(Game.Terrain.RADIUS)
 	for g in game.players:
-		if not g.active or g.dead > 0 or g.id==id or g.stealth>0.:
+		if not g.active or g.dead > 0 or g.id==id or g.stealth>0. or not game.visible_to(viewer,g.p):
 			continue
 		var pos := projection*Vector2(g.p.x,g.p.z).limit_length(Game.Terrain.RADIUS)
 		var face := Vector2(g.facing.x,g.facing.z).rotated(angle).normalized()
@@ -849,7 +901,7 @@ func _slot(game: Game, f: Game.Fighter, status: String) -> void:
 	var blink:=f.ice_steps>0
 	var storm:=Game.vortex_ready(f)
 	var in_wind:=Game.vortex_dash(f)
-	var ready := (f.skill_cd<=0 and (f.vortex_left<=0 or in_wind)) or storm or blink
+	var ready := f.ledge==0 and f.frozen<=0. and ((f.skill_cd<=0 and (f.vortex_left<=0 or in_wind)) or storm or blink)
 	var aiming:bool=root._preview_skin==f.skin or (f.skin==3 and f.cast_pending)
 	var rim:=Color("d3a1ff") if cloaked or storm or f.vortex_left>0. else (AQUA if aiming or blink else Color("43648c"))
 	_box(special+Vector2(0,4),Vector2(282,86),SLOT_SHADOW,23)
@@ -860,6 +912,12 @@ func _slot(game: Game, f: Game.Fighter, status: String) -> void:
 		for i in Game.VORTEX_COST:
 			var pip:=special+Vector2(-88+i*44,-43)
 			_box(pip,Vector2(39,11),Color("eca9ff") if i<f.devil_energy else Color("53628f"),5,2,INK)
+	if f.frozen>0. or f.ledge!=0:
+		var title:String="黑色龙卷风" if storm else ("冰闪  ×%d"%f.ice_steps if blink else Game.SKILL_NAMES[f.skin])
+		_text(title,special+Vector2(30,-12),23,PAPER)
+		_fitted("抓边中 · 不能使用" if f.ledge!=0 else "冻结中 · 不能使用",special+Vector2(30,16),186,17,ICE)
+		_slot_status(game,f,status)
+		return
 	if storm or f.vortex_left>0. or blink:
 		var title:="黑色龙卷风"
 		var caption:="能量已满  ·  打开地图"
@@ -904,7 +962,7 @@ func _slot(game: Game, f: Game.Fighter, status: String) -> void:
 		elif ready and f.skin==3:
 			detail = "点按减速 · 长按冻结"
 		elif ready and f.skin==2 and (Game.hard_controlled(f) or f.hitstop>0.):
-			detail = "可霸体反击"
+			detail = "可反击"
 		_fitted(detail,special+Vector2(30,16),186,17,Color("b6e4ff"))
 	_slot_status(game,f,status)
 
@@ -915,10 +973,14 @@ func _slot_status(game:Game,f:Game.Fighter,status:String) -> void:
 		_text("%d 连击！"%f.combo,Vector2(138,343),32,LEMON,8,INK,true)
 	if f.poisoned>0:
 		_text("中毒  +7%",Vector2(166,303),24,Color("c6ff34"),6,INK,true)
+	if f.ledge!=0:
+		if f.ledge==1:
+			_box(Vector2(720,650),Vector2(294,46),INK,20,2,AQUA)
+			_fitted("%s 上拉  ·  反向松手"%root.controls.primary("jump"),Vector2(720,650),266,22,AQUA)
+		return
 	if status!="" or f.stun>0 or f.cast>0.065 or f.cast_pending or f.diving or f.dive_recovery>0:
 		return
-	var ice:=game.nearby_ice(f)
-	if f.carrying>=0 or (ice and ice.stealth<=0.):
+	if f.carrying>=0 or game.nearby_ice(f,true):
 		var throw_key:String = root.controls.primary("throw")
 		var text_ice:=throw_key+"   举起冰块"
 		if f.carrying>=0:
@@ -1191,7 +1253,7 @@ func ice_reticle(f:Game.Fighter,tip:=Vector3.INF) -> Vector2:
 	var edge:=maxf(absf(offset.x)/(C.x-48.),absf(offset.y)/(C.y-62.))
 	return C+offset/maxf(1.,edge)
 
-func _crosshair(f:Game.Fighter) -> void:
+func _crosshair(f:Game.Fighter,compact:bool) -> void:
 	var charging := f.skin==3 and f.cast_pending
 	var sight:Vector2=root.sight_pixel()
 	var tint := AQUA if charging else PAPER
@@ -1226,10 +1288,11 @@ func _crosshair(f:Game.Fighter) -> void:
 				draw_dashed_line(a,b,Color(AQUA,.85),1.5,6.,true,true)
 		draw_circle(sight,3.3,INK,true,-1,true)
 		draw_circle(sight,2.,PAPER,true,-1,true)
-	var ticks:=maxf(0.,radius-19.)
-	for direction:Vector2 in [Vector2.UP,Vector2.DOWN,Vector2.LEFT,Vector2.RIGHT]:
-		draw_line(marker+direction*(5.+ticks),marker+direction*(15.+ticks),INK,4.5,true)
-		draw_line(marker+direction*(6.+ticks),marker+direction*(14.+ticks),tint,2.3,true)
+	if not compact or charging:
+		var ticks:=maxf(0.,radius-19.)
+		for direction:Vector2 in [Vector2.UP,Vector2.DOWN,Vector2.LEFT,Vector2.RIGHT]:
+			draw_line(marker+direction*(5.+ticks),marker+direction*(15.+ticks),INK,4.5,true)
+			draw_line(marker+direction*(6.+ticks),marker+direction*(14.+ticks),tint,2.3,true)
 	draw_circle(marker,3.1,INK,true,-1,true)
 	draw_circle(marker,1.8,tint,true,-1,true)
 	if not charging:
@@ -1259,6 +1322,55 @@ func _draw_stealth(seconds:float) -> void:
 	var pulse:=.89+.11*cos(TAU*seconds*(2. if seconds<=1. else 1.))
 	draw_texture_rect(_stealth_edge,Rect2(Vector2.ZERO,C*2.),false,Color(1.,1.,1.,pulse))
 
+func _punch_ring(cam:Camera3D,at:Vector3,bomb:=false) -> bool:
+	# A constant HUD radius keeps the target's face readable at close range.
+	const RADIUS:=10.5
+	const OUTLINE_WIDTH:=10.
+	const RIM:=RADIUS+OUTLINE_WIDTH*.5
+	const GLOW_WIDTH:=22.
+	const HALO:=RIM+GLOW_WIDTH
+	if not cam.is_position_in_frustum(at) or not Game._clear_line(cam.global_position,at):
+		return false
+	var center:=cam.unproject_position(at)
+	# Cache a transparent-centred halo so the aim point and bomb stay crisp.
+	if not _punch_glow:
+		_punch_glow=GradientTexture2D.new()
+		_punch_glow.width=112
+		_punch_glow.height=112
+		_punch_glow.fill=GradientTexture2D.FILL_RADIAL
+		_punch_glow.fill_from=Vector2(.5,.5)
+		_punch_glow.fill_to=Vector2(1.,.5)
+		var fade:=Gradient.new()
+		fade.set_color(0,Color(Color.WHITE,0.))
+		fade.set_color(1,Color(Color.WHITE,0.))
+		for stop in [[RIM-3.,0.],[RIM,.8],[RIM+GLOW_WIDTH*.18,.65],[RIM+GLOW_WIDTH*.42,.29],[RIM+GLOW_WIDTH*.68,.08]]:
+			fade.add_point(stop[0]/HALO,Color(Color.WHITE,stop[1]))
+		_punch_glow.gradient=fade
+	draw_texture_rect(_punch_glow,Rect2(center-Vector2.ONE*HALO,Vector2.ONE*HALO*2.),false)
+	if bomb: _map_item(center,Game.BOMB)
+	draw_circle(center,RADIUS,INK,false,OUTLINE_WIDTH,true)
+	draw_circle(center,RADIUS,Color.WHITE,false,6.5,true)
+	# Only the bright core can obscure the crosshair arms.
+	return center.distance_to(root.sight_pixel())<RIM+12.+16.
+
+func _draw_punch_targets(game:Game,viewer:Game.Fighter,cam:Camera3D) -> bool:
+	if game.countdown>0. or root.popup!="" or root.choosing_storm or root._preview_skin>=0 or root.finale>0.:
+		return false
+	var guide=root.guide
+	if guide.bomb_target:
+		var slot:=game.bombs.find(guide.bomb_target)
+		if slot>=0 and root.projectiles[slot].visible:
+			return _punch_ring(cam,root.projectiles[slot].global_position,true)
+		return false
+	var compact:=false
+	for id:int in guide.targets:
+		var target:=game.players[id]
+		var actor:Face=root.avatars[id]
+		if target==viewer or not actor.visible or target.stealth>0. or not game.visible_to(viewer,target.p):
+			continue
+		if _punch_ring(cam,actor._head.global_position): compact=true
+	return compact
+
 func _play_hud() -> void:
 	var game: Game = root.game
 	var id: int = root.me
@@ -1273,6 +1385,7 @@ func _play_hud() -> void:
 		return
 	if f.stealth>0. and f.dead<=0.:
 		_draw_stealth(f.stealth)
+	var compact_sight:=_draw_punch_targets(game,f,cam)
 	var labels_shown:Array[Rect2] = []
 	var danger := false
 	for g in game.players:
@@ -1307,7 +1420,7 @@ func _play_hud() -> void:
 		var s := cam.unproject_position(head)
 		var jolt:=smoothstep(0.22,0.44,_pulse[g.id])
 		s+=Vector2(4.0*sin(119*_pulse[g.id]),-7.0)*jolt
-		var valid: bool = guide.visible and g.id in guide.targets
+		var valid: bool = root.debug_mode and guide.visible and g.id in guide.targets
 		var highlighted:bool=(root._preview_targets & (1<<g.id))!=0
 		_overhead(g,s,labels_shown,valid,valid and guide.locked_id==g.id,finish_threat(f,g),highlighted)
 		if g.shield>0:
@@ -1341,8 +1454,9 @@ func _play_hud() -> void:
 	var status := _control_status(f)
 	_slot(game,f,status)
 	_personal_score(f,danger)
-	_action_meter(493,root.controls.primary("dash"),"冲刺",f.cooldown,Game.DASH_WAIT,AQUA,f.dash>0)
-	_action_meter(947,root.controls.primary("throw"),"投冰" if f.carrying>=0 else "抓投",f.throw_cd,Game.THROW_CD,LEMON)
+	var blocked:=f.ledge!=0 or f.frozen>0.
+	_action_meter(493,root.controls.primary("dash"),"冲刺",f.cooldown,Game.DASH_WAIT,Color("7492ad") if blocked else AQUA,f.dash>0)
+	_action_meter(947,root.controls.primary("throw"),"投冰" if f.carrying>=0 else "抓投",f.throw_cd,Game.THROW_CD,Color("7492ad") if blocked else LEMON)
 	if status!="":
 		# Reuse the attack readout instead of obscuring the opponent's nameplate.
 		var tint := _control_tint(f)
@@ -1398,7 +1512,7 @@ func _play_hud() -> void:
 		var tone:=LEMON if root.report_hits>0 else Color("bbcddd")
 		var y:=148+13*maxf(0,root.report_time-0.86)*5.0
 		_box(Vector2(banner_x,y),Vector2(364 if root.report_hits>0 and id==1 else 322,46),INK,23,2,tone)
-		_text(root.skill_report,Vector2(banner_x,y),23,tone,0,INK,true)
+		_fitted(root.skill_report,Vector2(banner_x,y),304,23,tone,0,true)
 	elif root.notice_time > 0:
 		_text(root.notice,Vector2(banner_x,151),28,LEMON,7,INK,true)
 	if game.countdown > 0:
@@ -1427,8 +1541,8 @@ func _play_hud() -> void:
 		shown.append(anchor)
 		_text(b.text,anchor,21+roundi(10*exp(-age*11)),col,5,Color(INK,col.a),true)
 	if f.dead<=0. and game.winner<0 and game.countdown<=0. and root.popup=="":
-		_crosshair(f)
-	if game.clock<Game.DURATION-4.5 or f.charging or f.carrying>=0 or f.cast_pending or f.dead>0 or game.nearby_ice(f):
+		_crosshair(f,compact_sight)
+	if game.clock<Game.DURATION-4.5 or f.ledge!=0 or f.charging or f.carrying>=0 or f.cast_pending or f.dead>0 or game.nearby_ice(f,true):
 		return
 	_box(Vector2(720,646),Vector2(668,42),Color(0.04,0.11,0.23,0.87),20)
 	var controls:LocalControls = root.controls
@@ -1718,14 +1832,15 @@ func _help() -> void:
 	var moves := [
 		["鼠标 / "+controls.primary("focus"),"鼠标控制朝向，%s 和 %s 调远近，%s 转向对手"%[controls.primary("zoom_in"),controls.primary("zoom_out"),controls.primary("focus")]],
 		[_movement_keys(),"按视角移动，%s 可二段跳。小地图蓝圈是弹跳垫"%controls.primary("jump")],
-		[controls.labels("punch"),"快拳优先追踪准星附近的对手，长按蓄力，松开直击"],
+		[controls.primary("jump"),"下落时朝墙或岛内移动抓边，按跳跃上拉，反向松手"],
+		[controls.labels("punch"),"圆圈标出下一拳会打到的对手或炸弹，长按蓄力"],
 		[controls.labels("dash"),"冲刺保留蓄力，途中松开出拳键，朝准星打出冲拳"],
 		[controls.labels("throw"),"近身抓投。面向冰块按一次举起，再按一次投出"],
 		[controls.labels("dive"),"空中下砸，起跳越高，落地冲击越强"],
 		[controls.labels("skill"),"按住查看范围，松开释放。小恶魔首次按下隐身，再按住预览冲刺"],
 	]
 	for i in moves.size():
-		var y := 222 + i*39
+		var y := 218 + i*34
 		_fitted(moves[i][0],Vector2(442,y),182,20,BLUE)
 		_fitted(moves[i][1],Vector2(814,y),530,20,INK)
 	_box(Vector2(720,495),Vector2(726,38),INK,15)

@@ -1098,8 +1098,10 @@ static func _put_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> void
 	data.encode_half(i+34, impact.y)
 	data.encode_float(i+96, impact.x)
 	data.encode_float(i+100, impact.z)
-	data.encode_float(i+104, f.travel)
-	_put_half_vector(data, i+108, f.ko_start)
+	# Rift distance is nonnegative. While hanging or climbing, a negative
+	# tag and the unused KO origin preserve the v15 snapshot layout.
+	data.encode_float(i+104, -float(f.ledge) if f.ledge else f.travel)
+	_put_half_vector(data, i+108, f.ledge_top if f.ledge else f.ko_start)
 	data.encode_half(i+114, f.poisoned)
 	data[i+116] = f.skin
 	data[i+117] = clampi(roundi(255.0*f.dive_windup/Game.DIVE_WINDUP),0,255)
@@ -1201,8 +1203,12 @@ static func _read_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> voi
 	var impact := Vector3(data.decode_float(i+96), data.decode_half(i+34), data.decode_float(i+100))
 	f.pull_vector = impact if f.pull_left > 0.0 else Vector3.ZERO
 	f.impact_dir = impact.normalized() if f.pull_left > 0.0 else impact
-	f.travel = data.decode_float(i+104)
-	f.ko_start = _half_vector(data, i+108)
+	var travel:=data.decode_float(i+104)
+	var anchor:=_half_vector(data,i+108)
+	f.ledge=-int(travel) if travel<0. else 0
+	f.ledge_top=anchor if f.ledge else Vector3.ZERO
+	f.travel=0. if f.ledge else travel
+	f.ko_start=Vector3.ZERO if f.ledge else anchor
 	f.poisoned = data.decode_half(i+114)
 	f.dive_windup = data[i+117] * Game.DIVE_WINDUP / 255.0
 	f.dive_recovery = data.decode_half(i+118)
@@ -1342,6 +1348,18 @@ static func _valid_snapshot(data: PackedByteArray) -> bool:
 			return false
 		for offset in range(50,96,2):
 			if offset!=68 and offset!=84 and not _sane(data.decode_half(i+offset)):
+				return false
+		var travel:=data.decode_float(i+104)
+		if travel<0.:
+			if travel not in [-1.,-2.] or not active or (flags&1) or ((links>>6)&63):
+				return false
+			if data.decode_half(i+52)>0. or data.decode_half(i+72)>0.:
+				return false
+			# The landing can be higher than the lip on a sloping shore.
+			# Also allow for rounding the anchor to half precision.
+			var top:=_half_vector(data,i+108)
+			var delta:=top-_vector(data,i)
+			if Game.flat(top).length()>Game.Terrain.RADIUS+.025 or Game.flat(delta).length()>2.5 or delta.y<-.35 or delta.y>3.5:
 				return false
 		i += PLAYER_BYTES
 	for drop in Game.DROP_COUNT:

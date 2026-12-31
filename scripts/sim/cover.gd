@@ -15,6 +15,72 @@ class Motion:
 	var ceiling_hit := false
 	var wall_normal := Vector3.ZERO
 
+class Ledge:
+	var hang:Vector3
+	var top:Vector3
+	var inward:Vector3
+
+const LEDGE_REACH:=.70
+const LEDGE_OFFSET:=.62
+const LEDGE_STEP:=.68
+const LEDGE_CLEARANCE:=.18
+
+static func _ledge_height_ok(rise:float) -> bool:
+	# The feet and the lip arrive from float32 positions.
+	return rise>=.10-.00001 and rise<=2.4+.00001
+
+static func _ledge_route(p:Vector3,lip:Vector3,inward:Vector3,shore:bool) -> Ledge:
+	var hang:=lip-inward*LEDGE_OFFSET
+	hang.y=p.y
+	var top:=lip+inward*LEDGE_STEP
+	if shore:
+		top.y=Ground.height_at(top.x,top.z)
+	else:
+		# A seam between crates, bridge pier or covered battlement is not a roof.
+		if rift_exit(top).y>top.y+.001: return null
+		if floor_at(p,p.y+TOP_SLOP,BODY_RADIUS)>=p.y-.01 or rift_exit(p).y>p.y+.001:
+			return null
+		var approach:=move_body(p,hang,false)
+		if approach.grounded or approach.p.distance_squared_to(hang)>.000001: return null
+	# Validate the same upright ascent and horizontal vault used by movement.
+	var raised:=Vector3(hang.x,top.y+LEDGE_CLEARANCE,hang.z)
+	if ceiling(hang,hang.y+BODY_HEIGHT)<raised.y+BODY_HEIGHT: return null
+	var across:=top+Vector3.UP*LEDGE_CLEARANCE
+	var vault:=move_body(raised,across,false)
+	if vault.p.distance_squared_to(across)>.000001 or vault.grounded: return null
+	var ledge:=Ledge.new()
+	ledge.hang=hang
+	ledge.top=top
+	ledge.inward=inward
+	return ledge
+
+static func ledge_at(p:Vector3,desired:Vector3) -> Ledge:
+	if p.y<=Ground.SEA_LEVEL or not p.is_finite() or not desired.is_finite(): return null
+	var intent:=Vector3(desired.x,0.,desired.z).normalized()
+	if intent.is_zero_approx(): return null
+	if not on_island(p):
+		var radial:=Vector3(p.x,0.,p.z)
+		var inward:=-radial.normalized()
+		if radial.length()>Ground.RADIUS+LEDGE_REACH+.00001 or intent.dot(inward)<.55: return null
+		var lip:=-inward*Ground.RADIUS
+		lip.y=Ground.height_at(lip.x,lip.z)
+		if not _ledge_height_ok(lip.y-p.y): return null
+		return _ledge_route(p,lip,inward,true)
+	for box:AABB in Forts.BLOCKS:
+		if not _ledge_height_ok(box.end.y-p.y) or p.y+BODY_HEIGHT<=box.position.y+.001: continue
+		if not within(box,p,LEDGE_REACH+.00001): continue
+		# Use the actual circular contact normal, including rounded corners.
+		var nearest:=p.clamp(box.position,box.end)
+		var offset:=Vector3(nearest.x-p.x,0.,nearest.z-p.z)
+		var gap:=offset.length()
+		if gap<BODY_RADIUS-.001 or gap>LEDGE_REACH+.00001: continue
+		var inward:=offset/gap
+		if intent.dot(inward)<.55: continue
+		var lip:=Vector3(nearest.x,box.end.y,nearest.z)
+		var ledge:=_ledge_route(p,lip,inward,false)
+		if ledge: return ledge
+	return null
+
 static func on_island(p:Vector3) -> bool:
 	return p.x*p.x+p.z*p.z <= Ground.RADIUS*Ground.RADIUS
 

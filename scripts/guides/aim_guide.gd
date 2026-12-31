@@ -9,6 +9,8 @@ var _wire := VolumeGuide.new()
 var locked_id := -1
 var surface := ImmediateMesh.new()
 var targets: Array[int] = []
+var bomb_target: Rules.Bomb
+var _contact := Vector3.ZERO
 var arc_points := PackedVector3Array()
 var kind := 0
 var origin := Vector3.ZERO
@@ -280,22 +282,75 @@ func _arc(o: Vector3, forward: Vector3, radius: float, angle: float, width: floa
 		_v(o + ray * (radius-width), col)
 	surface.surface_end()
 
-func update_guide(game: Rules, user: Rules.Fighter, facing: Vector3, distance: float, show_attacks:=true) -> void:
-	surface.clear_surfaces()
+func clear_prediction() -> void:
 	locked_id=-1
 	targets.clear()
-	arc_points.clear()
-	display_reach = 0.0
-	var slamming := user.diving or user.dive_windup > 0. or user.dive_recovery > 0.
-	_fan.visible = show_attacks and not slamming
+	bomb_target=null
+	display_reach=0.
+
+# The HUD and the optional F3 overlay share the same visible contacts.
+# No geometry or combat state is changed by this query.
+func predict_punch(game: Rules, user: Rules.Fighter, facing: Vector3) -> void:
+	clear_prediction()
+	if not user.active or user.dead>0. or user.ledge!=0 or user.carrying>=0 or user.diving or user.dive_windup>0. or user.cast>.065 or Rules.hard_controlled(user):
+		return
 	origin = user.p
-	kind = Rules.attack_type(user)
 	direction = facing if Rules.can_turn(user) else Rules.attack_axis(user)
-	if slamming:
-		# Telegraph owns the projected ring for both local and remote dives.
+	if direction.is_zero_approx(): return
+	var locked:=user.fist>.103
+	kind=user.strike_kind if locked else Rules.attack_type(user)
+	display_reach=user.strike_reach if locked else Rules.reach_for(user.skin,kind)
+	if is_equal_approx(display_reach,Rules.THROW_RANGE): return
+	var start:=origin+Vector3.UP
+	var direct:=not Rules.follows_target(user)
+	var focus:Rules.Fighter
+	var line:Vector3
+	if direct:
+		line=Rules.straight_offset(user,kind,direction,game.players)
+	else:
+		focus=Rules.strike_target(user,kind,direction,game.players,user.strike_lock if user.punch_pending else -1)
+		line=direction*((focus.p-origin).dot(direction) if focus else display_reach)
+	_contact=start+line
+	if not game.bombs.is_empty():
+		var lead:=Rules.punch_delay(user)
+		if user.punch_pending:
+			# The HUD samples after the fuse advances. Contact runs before
+			# the final bomb tick. Round away half-float snapshot error.
+			var ticks:=roundi((user.fist-Rules.RETURN_TIME)/Rules.Bomb.DT)
+			lead=maxi(0,ticks-1)*Rules.Bomb.DT
+		var bomb:=game.first_bomb(user,line,lead)
+		if bomb:
+			if Rules._clear_line(start,bomb.position()):
+				bomb_target=bomb
+				_contact=bomb.position(lead)
+			return
+	if not direct and not focus: return
+	var radius:=Rules.contact_radius(kind)
+	for other in game.players:
+		if other==user or Rules.invulnerable(other) or other.stealth>0. or direction.dot(other.p-origin)<=0.:
+			continue
+		var chest:=other.p+Vector3.UP
+		if _contact.distance_squared_to(chest)>radius*radius or not game.visible_to(user,other.p):
+			continue
+		if not Rules._clear_line(start,chest) or not Rules._clear_line(_contact,chest):
+			continue
+		if other==focus:
+			locked_id=other.id
+			targets.push_front(locked_id)
+		else:
+			targets.append(other.id)
+
+func update_guide(game: Rules, user: Rules.Fighter, facing: Vector3, distance: float, show_attacks:=true) -> void:
+	surface.clear_surfaces()
+	arc_points.clear()
+	predict_punch(game,user,facing)
+	_fan.visible=false
+	if display_reach<=0.:
 		return
 	if show_attacks:
 		_attack_guide(game,user)
+	else:
+		display_reach=0.
 	if user.held == Rules.BOMB:
 		var b := Rules.bomb_for(user,Rules.flat(facing).normalized(),distance)
 		for i in range(1,19):
@@ -305,61 +360,30 @@ func update_guide(game: Rules, user: Rules.Fighter, facing: Vector3, distance: f
 		_arc(b.end,Vector3.FORWARD,Rules.BLAST_RADIUS,PI,0.067,Color(1.0,0.84,0.25,0.92),72)
 
 func _attack_guide(game: Rules, user: Rules.Fighter) -> void:
-	var locked := user.fist > 0.103
-	if locked:
-		kind=user.strike_kind
-	display_reach = user.strike_reach if locked else Rules.reach_for(user.skin,kind)
 	var grabbing:=is_equal_approx(display_reach,Rules.THROW_RANGE)
-	if grabbing:
-		kind=1
-	var half_angle:=deg_to_rad(user.strike_angle if locked else Rules.angle_for(user.skin,kind))
+	var half_angle:=deg_to_rad(user.strike_angle if user.fist>.103 else Rules.angle_for(user.skin,kind))
 	if grabbing:
 		half_angle=minf(half_angle,acos(Rules.THROW_DOT))
 	var heading := Rules.flat(direction).normalized()
 	var right := heading.cross(Vector3.UP)
 	var direct := not grabbing and not Rules.follows_target(user)
-	var focus := Rules.strike_target(user,kind,direction,game.players,user.strike_lock if user.punch_pending else -1) if not direct else null
-	var line:=Rules.straight_offset(user,kind,direction,game.players) if direct else (
-		direction*(focus.p-origin).dot(direction) if focus else direction*display_reach)
-	var lead:=maxf(.0,user.fist-Rules.RETURN_TIME) if user.punch_pending else .0
-	var bomb:=game.first_bomb(user,line,lead) if not grabbing else null
-	if bomb:
-		_fan.visible=not direct
-		focus=null
+	_fan.visible=not direct
+	var start:=origin+Vector3.UP
+	var radius:=Rules.contact_radius(kind)
+	if bomb_target:
 		_wire.begin(surface,get_viewport().get_camera_3d(),Color("ffc427"))
-		_wire.contact(origin+Vector3.UP,bomb.position(lead),.44,user.punch_pending)
+		_wire.contact(start,_contact,.44,user.punch_pending)
 		_wire.finish()
 	elif direct:
-		_fan.visible=false
-		var start := origin+Vector3.UP
-		var center := start+line
-		var radius := Rules.contact_radius(kind)
-		for other in game.players:
-			if other==user or other.stealth>0. or Rules.invulnerable(other) or direction.dot(other.p-origin)<=0.:
-				continue
-			var chest := other.p+Vector3.UP
-			if center.distance_squared_to(chest)<=radius*radius and Rules._clear_line(start,chest) and Rules._clear_line(center,chest):
-				targets.append(other.id)
 		_wire.begin(surface,get_viewport().get_camera_3d(),Color("ffc427") if targets.is_empty() else Color("ff6533"))
-		_wire.straight(start,direction,line.length(),radius,user.punch_pending)
+		_wire.straight(start,direction,start.distance_to(_contact),radius,user.punch_pending)
 		_wire.finish()
-	if focus and (not grabbing or focus.p.distance_to(origin)<=Rules.THROW_RANGE):
-		locked_id=focus.id
-		var offset := Rules.flat(focus.p-origin)
-		_offsets[0]=Vector2(right.dot(offset),heading.dot(offset) if user.grounded else direction.dot(focus.p-origin))
-		targets.append(locked_id)
-		if not grabbing:
-			var radius := Rules.contact_radius(kind)
-			var center := origin+Vector3.UP+line
-			for other in game.players:
-				if other==focus or other==user or other.stealth>0. or Rules.invulnerable(other):
-					continue
-				var chest := other.p+Vector3.UP
-				if center.distance_squared_to(chest)<=radius*radius and Rules._clear_line(origin+Vector3.UP,chest) and Rules._clear_line(center,chest):
-					targets.append(other.id)
-			_wire.begin(surface,get_viewport().get_camera_3d(),Color("ff583a") if kind==0 else Color("ffc427"))
-			_wire.contact(origin+Vector3.UP,center,radius,user.punch_pending)
-			_wire.finish()
+	elif locked_id>=0:
+		var offset:=game.players[locked_id].p-origin
+		_offsets[0]=Vector2(right.dot(offset),heading.dot(offset) if user.grounded else direction.dot(offset))
+		_wire.begin(surface,get_viewport().get_camera_3d(),Color("ff583a") if kind==0 else Color("ffc427"))
+		_wire.contact(start,_contact,radius,user.punch_pending)
+		_wire.finish()
 	var shape: Mesh = _ground if user.grounded else _air
 	if _fan.mesh != shape:
 		_fan.mesh = shape

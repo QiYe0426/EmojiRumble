@@ -128,12 +128,14 @@ var _pending_motion := Vector2.ZERO
 var _last_report := Vector2.ZERO
 var _report_age := POINTER_PAIR_WINDOW
 const DEFAULT_ARM := 5.80
+const ICE_FOV_BONUS := 10.
 const ICE_LOOK_SCALE := .38
 const ICE_LOOK_RESPONSE := 9.5
 const ICE_LOOK_LIMIT := deg_to_rad(135.)
 var _ice_look:=Vector2.ZERO
 var _ice_view:=0.
-var _ice_depth:=8.
+var _ledge_view:=0.
+var _ice_parallax:=Vector2.ZERO
 var _ice_burst:=0.
 var _ice_power:=0.
 var _ice_draw_clock:=-1.
@@ -388,6 +390,7 @@ func _clear_combat() -> void:
 	for focus in _ice_foci: focus.reset()
 	_cancel_preview()
 	_ice_view=0.
+	_ledge_view=0.
 	_ice_burst=0.
 	_ice_power=0.
 	_ice_look=Vector2.ZERO
@@ -405,6 +408,7 @@ func _clear_combat() -> void:
 		avatars[i].set_pull(Vector3.ZERO,0.0,false)
 		avatars[i].reset_reaction()
 		avatars[i].set_stealth(false)
+		avatars[i]._rig.show()
 		avatars[i].set_aim_fade(0.)
 	poison.clear_all()
 	for field: Poison in _other_clouds.values():
@@ -725,82 +729,41 @@ func _bank_frame(frame:Basis) -> Basis:
 	# Converge a little ahead of the player. A rotating long boom can
 	# otherwise turn the sight faster than the mouse on the bridge ramp.
 	var extra:=atan2(_rise*cos(pitch),maxf(1.,arm+_melee*.78+1.35+_rise*sin(pitch)))
-	var normal:=frame*Basis(Vector3.RIGHT,-minf(extra,Game.MAX_ELEVATION-pitch))
-	if _ice_view<=0.:
-		return normal
-	# Move around the depth under the reticle at R-down. Keep this depth
-	# constant so crossing a wall edge cannot jerk the camera back and forth.
-	var regular:=_regular_arm(frame)
-	var shift:=_ice_shoulder(frame,regular)
-	var eye:=regular+Vector3.UP*.08
-	if not _reset_orbit: eye+=_orbit_bias
-	var depth:=_ice_depth
-	if absf(pitch)>1.:
-		# Near a pole the shoulder still sits to the right. Converge at
-		# the vertical contact, not at the original horizontal focus depth.
-		var origin:=game.players[me].p+Vector3.UP
-		var vertical:=Cover.clearance(origin,-normal.z,Game.ICE_BEAM_RANGE,.04)
-		depth=lerpf(depth,vertical,smoothstep(1.,1.56,absf(pitch)))
-	var distance:=maxf(1.,depth+eye.dot(normal.z))
-	return Basis.looking_at(-normal.z*distance-shift,normal.y)
-
-func _ice_shoulder(frame:Basis,regular:Vector3) -> Vector3:
-	if _ice_view<=0.: return Vector3.ZERO
-	# Arc around the point that was under the sight on R-down. The shoulder
-	# comes further round the side for a nearby opponent than for a long shot.
-	var eye:=regular+Vector3.UP*.08
-	var target:=eye-frame.z*(eye.dot(frame.z)+maxf(.08,_ice_depth))
-	var aim:=Basis.looking_at(target,frame.y)
-	var distance:=lerpf(2.20,2.5,smoothstep(2.,9.,target.length()))
-	var angle:=deg_to_rad(60.)+asin(clampf(distance*.866/maxf(.1,target.length()),0.,.95))
-	angle=minf(angle,deg_to_rad(99.))
-	# A level horizon swings the upper glove towards the scoreboard
-	# when aiming down. Raise the shoulder to keep the hands in frame.
-	var rise:=lerpf(.82,.41,smoothstep(2.8,8.,target.length()))
-	rise+=.38*smoothstep(.21,.85,pitch)*(1.-smoothstep(.92,1.42,pitch))
-	var side:=(aim.x+aim.y*rise).normalized()
-	var near_eye:=(side*sin(angle)+aim.z*cos(angle))*distance
-	return (near_eye-eye)*smoothstep(0.,1.,_ice_view)
+	return frame*Basis(Vector3.RIGHT,-minf(extra,Game.MAX_ELEVATION-pitch))
 
 func sight_pixel() -> Vector2:
-	return PanelUI.C+Vector2(243.,-78.)*smoothstep(0.,1.,_ice_view)
-
-func _ice_lens(sight:Basis) -> Basis:
-	if _ice_view<=0.: return sight
-	# Map the gameplay ray to the right-hand sight without changing its
-	# direction. The rotation depends on the current lens, including recoil.
-	var screen:=(sight_pixel()-PanelUI.C)*tan(deg_to_rad(camera.fov)*.5)/PanelUI.C.y
-	var offset:=Basis(Vector3.RIGHT,atan2(screen.y,sqrt(1.+screen.x*screen.x)))*Basis(Vector3.UP,atan(screen.x))
-	# Level the horizon around the sight ray. Ease out before the poles,
-	# where a world-up reference would spin with a tiny change in azimuth.
-	var weight:=smoothstep(0.,.85,_ice_view)*(1.-smoothstep(.75,1.28,absf(pitch)))
-	var roll:=0.
-	if weight>0. and absf(sight.z.y)<.97:
-		var x:=offset.x
-		var slope:=-sight.z.y*x.z/sqrt((1.-sight.z.y*sight.z.y)*(1.-x.z*x.z))
-		roll=asin(clampf(slope,-.92,.92))-atan2(sight.x.y,sight.y.y)-atan2(x.y,x.x)
-	return sight*Basis(Vector3.BACK,roll*weight)*offset
+	return PanelUI.C
 
 func _ice_framing(f:Game.Fighter,dt:float) -> void:
 	if f.skin!=3 or f.dead>0. or game.winner>=0:
 		_ice_view=0.
 		_ice_burst=0.
 		return
-	var aiming:=f.cast_pending and f.ice_charge>.05
+	# A freeze encloses the caster. Pull back before the shell is drawn.
+	if f.frozen>0.:
+		_ice_burst=0.
+		dt=0.
+	var aiming:=f.frozen<=0. and f.cast_pending and f.ice_charge>.05
 	if aiming and _ice_view<=0.:
-		# Store the distance ahead of the caster, independent of zoom and
-		# the automatic pullback that happens when an opponent is close.
-		_ice_depth=maxf(0.,_sight_point().dot(-_bank_frame(_sight_basis()).z))
-	# Stay on the shoulder through the brief release flash. A tap never
-	# enters this view, and interruptions cancel the hold immediately.
+		# Sight over the same target as the camera moves to the cast origin.
+		# Sample once so crossing a cover edge cannot pull the view mid-charge.
+		var point:=_sight_point()
+		var turn:=angle_difference(yaw,atan2(point.x,-point.z)) if Game.flat(point).length()>.01 else 0.
+		_ice_parallax=Vector2(turn,-Game.elevation(point)-pitch)
+	# Keep the release flash in first person. A tap skips the transition.
 	if not aiming and _ice_view>0. and not f.cast_pending and f.cast>0. and dt>0.:
 		return
+	var before:=smoothstep(0.,1.,_ice_view)
 	var goal:=1. if aiming else 0.
-	_ice_view=goal if dt==0. else move_toward(_ice_view,goal,dt/(.34 if aiming else .32))
+	if _ice_view==goal: return
+	_ice_view=goal if dt==0. else move_toward(_ice_view,goal,dt/(.30 if aiming else .32))
+	var shift:=_ice_parallax*(smoothstep(0.,1.,_ice_view)-before)
+	yaw=wrapf(yaw+shift.x,-PI,PI)
+	pitch=clampf(pitch+shift.y,-Game.MAX_ELEVATION,Game.MAX_ELEVATION)
 
 func _orbit_arm(frame:Basis) -> Vector3:
-	var regular:=_regular_arm(frame)
-	return regular+_ice_shoulder(frame,regular)
+	# The normal follow pivot is 8 cm higher than the ice ray.
+	return _regular_arm(frame).lerp(Vector3.DOWN*.08,smoothstep(0.,1.,_ice_view))
 
 func _regular_arm(frame:Basis) -> Vector3:
 	var distance:=arm+_melee*.78
@@ -836,8 +799,7 @@ func _sight_point() -> Vector3:
 	# player actually sees. Apply unsampled mouse changes before the next draw.
 	var eye:=_orbit_arm(frame)+Vector3.UP*.08
 	if not _reset_orbit:
-		var lens:=_ice_lens(sight)
-		eye+=_orbit_bias+lens.x*camera.h_offset+lens.y*camera.v_offset
+		eye+=_orbit_bias+sight.x*camera.h_offset+sight.y*camera.v_offset
 	# Keep a guest's beam sight distance while the first held snapshot is in flight.
 	var pressing:=(_keys & Game.SKILL)!=0 or (f.skin==3 and room.mode==Room.GUEST and controls.down("skill"))
 	var skill:=_preview_skin==f.skin or (pressing and f.skill_cd<=.15) or f.cast_pending or f.skill_buffer>0.
@@ -886,6 +848,10 @@ func _face_closest() -> void:
 	var offset:=game.players[target].p-f.p
 	var horizontal:=Game.flat(offset).length()
 	var bearing:=atan2(offset.x,-offset.z) if horizontal>.001 else yaw
+	if _ice_view>=1.:
+		yaw=bearing
+		pitch=-Game.elevation(offset)
+		return
 	# The sightline is offset .48 m to the side and 1.18 m above
 	# the pivot in camera space. Solve for both angular corrections.
 	var along:=horizontal
@@ -894,8 +860,6 @@ func _face_closest() -> void:
 		var shift:=asin(clampf(.48*cos(pitch)/maxf(.001,horizontal),0.,1.))
 		yaw=wrapf(bearing-shift,-PI,PI)
 		along=horizontal*cos(shift)
-	if _ice_view>0.:
-		_ice_depth=maxf(0.,offset.dot(-_sight_basis().z))
 
 func _save_bindings() -> void:
 	popup = "bindings"
@@ -946,7 +910,7 @@ func _look_scale() -> float:
 	if me<0 or me>=game.players.size() or _keys & Game.SKILL_UP:
 		return 1.
 	var f:=game.players[me]
-	if f.skin!=3 or f.dead>0.:
+	if f.skin!=3 or f.dead>0. or f.frozen>0. or f.ledge!=0:
 		return 1.
 	var starting:=f.skill_cd<=.15 and ((_keys & Game.SKILL)!=0 or (room.mode==Room.GUEST and controls.down("skill")))
 	return ICE_LOOK_SCALE if f.cast_pending or starting else 1.
@@ -1274,7 +1238,7 @@ func _cancel_preview() -> void:
 		actor.set_skill_highlight(false)
 
 func _can_preview(f:Game.Fighter) -> bool:
-	return f.active and f.dead<=0. and game.countdown<=.1 and game.winner<0 and f.carrying<0 and f.skill_cd<=.15 and (f.skin!=1 or f.stealth>0. or Game.vortex_dash(f))
+	return f.active and f.dead<=0. and f.frozen<=0. and f.ledge==0 and game.countdown<=.1 and game.winner<0 and f.carrying<0 and f.skill_cd<=.15 and (f.skin!=1 or f.stealth>0. or Game.vortex_dash(f))
 
 func _storm_input(event:InputEvent) -> void:
 	if event is InputEventMouseMotion or event is InputEventMouseButton:
@@ -1331,6 +1295,16 @@ func _commit_point() -> void:
 	_picked_skill=0
 
 func _skill_input(f:Game.Fighter) -> void:
+	if f.frozen>0. or f.ledge!=0:
+		# Drop both edges and any uncommitted map click. Releasing the
+		# original key after thaw must not fire a previously held preview.
+		_keys &= ~(Game.SKILL | Game.SKILL_UP)
+		_picked_skill=0
+		if _preview_skin>=0: _cancel_preview()
+		if choosing_storm:
+			choosing_storm=false
+			_mouse(true)
+		return
 	if _targeted_skill(f): return
 	# Ice already has authoritative hold/release edges. All other skills
 	# send one cast command, including when both edges arrive in one tick.
@@ -1352,7 +1326,7 @@ func _skill_input(f:Game.Fighter) -> void:
 		_cancel_preview()
 
 func _preview_direction(f:Game.Fighter) -> Vector3:
-	if popup!="" or game.winner>=0 or f.dead>0. or not f.active or finale>SweepCut.BANNER:
+	if popup!="" or game.winner>=0 or f.dead>0. or f.frozen>0. or f.ledge!=0 or not f.active or finale>SweepCut.BANNER:
 		return Vector3.ZERO
 	if f.skin==3 and f.cast_pending:
 		return Game.skill_axis(f)
@@ -1464,6 +1438,15 @@ func _begin_sweep(remaining:float) -> void:
 func _waiting_for_sweep() -> bool:
 	return room.mode==Room.GUEST and game.sweep_left>0. and game.sweep==null
 
+func _can_show_sweep() -> bool:
+	# The replay builds its own actors and camera. Keep the normal view
+	# during the same synchronized pause if a close-up would reveal a hit.
+	var viewer:=game.players[me]
+	if not game.visible_to(viewer,game.sweep.origin): return false
+	for hit in game.sweep.hits:
+		if not game.visible_to(viewer,hit.at): return false
+	return true
+
 func _process(dt: float) -> void:
 	t += dt
 	if _pending_motion!=Vector2.ZERO and _report_age>=POINTER_PAIR_WINDOW:
@@ -1494,7 +1477,7 @@ func _process(dt: float) -> void:
 		finale=SweepCut.advance(finale,dt,game.player_count-1)
 		if room.mode!=Room.GUEST:
 			game.sweep_left=finale
-		if finale>SweepCut.BANNER and game.sweep!=null:
+		if finale>SweepCut.BANNER and game.sweep!=null and _can_show_sweep():
 			vortex_view.reset()
 			if sweep_cut.play(self,finale,dt):
 				audio.play_cue("shock",.64)
@@ -1509,6 +1492,7 @@ func _process(dt: float) -> void:
 			if victory.winner < 0:
 				for actor in avatars:
 					actor.set_stealth(false)
+					actor._rig.show()
 					actor.set_aim_fade(0.)
 				_keys = 0
 				popup = ""
@@ -1572,7 +1556,7 @@ func _update_camera(dt: float) -> void:
 	_pivot_y = target_y if snap else lerpf(_pivot_y,target_y,1.0-exp(-dt*14.0))
 	_pivot_y = clampf(_pivot_y, target_y-0.68, target_y+0.68)
 	var pivot := Vector3(_camera_anchor.x,_pivot_y,_camera_anchor.z)
-	pivot=pivot.lerp(follow+Vector3.UP*1.08,maxf(smoothstep(.92,1.55,absf(pitch)),smoothstep(.0,1.,_ice_view)*.85))
+	pivot=pivot.lerp(follow+Vector3.UP*1.08,smoothstep(.92,1.55,absf(pitch)))
 	var frame:=_sight_basis()
 	_carry_camera=lerpf(_carry_camera,1.0 if f.carrying>=0 else 0.0,1-exp(-dt*12))
 	pivot+=Vector3.UP*_carry_camera*0.72
@@ -1580,6 +1564,23 @@ func _update_camera(dt: float) -> void:
 	var lag:= -Game.skill_axis(f)*minf(1.0,f.travel*0.32) if running else Vector3.ZERO
 	_devil_follow=_devil_follow.lerp(lag,1.0-exp(-dt*15.0))
 	pivot+=_devil_follow
+	var first_person:=smoothstep(0.,1.,_ice_view)
+	pivot=pivot.lerp(f.p+Vector3.UP*1.08,first_person)
+	var hanging:=0.
+	if f.ledge>0:
+		var depth:=(f.ledge_top-follow).dot(f.facing)
+		var across:=smoothstep(0.,Cover.LEDGE_STEP+Cover.LEDGE_OFFSET,depth)
+		_ledge_view=1. if snap else minf(1.,_ledge_view+dt*8.)
+		hanging=_ledge_view*across
+		# Only raise the orbit when it looks back across the lip. Keep the
+		# player's yaw and movement axes free, even at the edge of the island.
+		var over_lip:=-view_forward().dot(f.facing)
+		var clearance:=atan2(maxf(.6,f.ledge_top.y-follow.y)*over_lip,.36)
+		var tilt:=maxf(0.,maxf(-.16,clearance)-pitch)
+		frame=frame*Basis(Vector3.RIGHT,-tilt*hanging)
+		pivot=pivot.lerp(follow+Vector3.UP*1.08,hanging)
+	else:
+		_ledge_view=0.
 	# Keep the player low in the frame. Look over the near ridge even when
 	# backing into a hill, by raising the entire sight line, never clipping it.
 	var near := 0.0
@@ -1590,6 +1591,8 @@ func _update_camera(dt: float) -> void:
 		near = maxf(near,1.0-smoothstep(2.0,5.4,dist))
 	_melee = lerpf(_melee,near,1-exp(-dt*5.8))
 	var boom := _orbit_arm(frame)
+	if hanging>0.:
+		boom=boom.lerp(frame.z*arm+frame.y*.49,hanging)
 	# Sample the turning arc before the eye enters a slope or a wall.
 	# Use actual displacement, so a dash stopped by a wall has no residual lead.
 	var soon := velocity*0.06
@@ -1627,6 +1630,7 @@ func _update_camera(dt: float) -> void:
 		rise_speed = 8.0
 	var eased := lerpf(_rise,desired_lift,1.-exp(-dt*36.))
 	_rise = desired_lift if snap else maxf(floor_lift,move_toward(_rise,eased,dt*rise_speed))
+	_rise*=1.-first_person
 	boom.y += _rise
 	next_eye.y += _rise
 	far_eye.y += _rise
@@ -1636,16 +1640,24 @@ func _update_camera(dt: float) -> void:
 	var offset:=camera.position-follow-Vector3.UP
 	var gap:=(offset-sight_frame.z*offset.dot(sight_frame.z)).length()
 	var fade:=1.-smoothstep(.52,1.14,gap)*smoothstep(1.55,3.6,offset.length())
-	fade*=1.-smoothstep(.0,.75,_ice_view)
+	# Hide the local face and equipped props before the eye passes inside
+	# them. Other players still see the caster and the ice crystal.
+	var inside:=first_person>0. and (first_person>=.99 or offset.length()<1.55)
+	avatars[me]._rig.visible=not inside
+	if inside:
+		focus_ring.hide()
+		shadows[me].hide()
+		hammers[me].hide()
 	var ice_tip:=Vector3.INF
 	if f.skin==3 and f.cast_pending:
+		_ice_foci[me].hide()
 		# During a fast sweep the blue sight may trail across the caster
 		# even though the white cursor is clear of the body.
 		ice_tip=IceProjection.aim_point(game,f)
 		var head:=avatars[me]._head.global_position
 		var sight:=Geometry3D.get_closest_point_to_segment(head,camera.position,ice_tip)
 		fade=maxf(fade,.88*(1.-smoothstep(.74,1.42,head.distance_to(sight))))
-	avatars[me].set_aim_fade(fade)
+	avatars[me].set_aim_fade(fade*(1.-hanging))
 	# Check the rendered body, including when landing or carrying a rival
 	# shifts the camera target above it. Ignore the floor under our feet.
 	var skull:=avatars[me]._head.global_position if f.dead<=0. else pivot
@@ -1659,6 +1671,12 @@ func _update_camera(dt: float) -> void:
 		stage.reveal_player()
 	for i in Forts.BLOCKS.size():
 		var box: AABB = Forts.BLOCKS[i]
+		# Don't fade a platform just because the hands touch it. Keep
+		# checking for actual obstructions while the camera swings clear.
+		var support:=f.ledge>0 and absf(box.end.y-f.ledge_top.y)<.03 and Cover.within(box,f.ledge_top)
+		if first_person>=.99 or (support and box.intersects_segment(camera.position,skull)==null):
+			forts.set_obscured(i,false,dt,true)
+			continue
 		var obscures := box.grow(.74).intersects_segment(camera.position,cheek) != null or (
 			box.grow(.48).intersects_segment(camera.position,body) != null)
 		var ahead_box := box.grow(.38)
@@ -1676,19 +1694,26 @@ func _update_camera(dt: float) -> void:
 	_display_zoom=zoom if snap else lerpf(_display_zoom,zoom,1.0-exp(-dt*30.0))
 	var charged:=smoothstep(.68,1.,f.ice_charge/Game.ICE_CHARGE_FULL) if f.cast_pending else 0.
 	var kick:=_ice_burst*_ice_burst*_ice_power*_ice_view
-	camera.fov=56.5+_display_zoom+_ice_view*(charged*2.3+kick*9.)
-	camera.basis=_ice_lens(sight_frame)
+	camera.fov=56.5+_display_zoom+first_person*ICE_FOV_BONUS+_ice_view*(charged*2.3+kick*9.)
+	camera.basis=sight_frame
 	camera.h_offset = _kick_axis * sin(t * 82) * _kick * 0.36 + _wave_shake*0.10*sin(t*83)
 	camera.v_offset = cos(t * 74) * _kick * 0.31 + _wave_shake*0.17*cos(t*98)
+	camera.h_offset*=1.-first_person
+	camera.v_offset*=1.-first_person
 	camera.h_offset+=.063*sin(114.*t)*kick
 	camera.v_offset+=.085*cos(98.*t)*kick
 	_ice_burst=maxf(0.,_ice_burst-dt*4.)
 	_wave_shake=maxf(0.0,_wave_shake-dt*4.6)
 	_kick = maxf(0.0,_kick-dt*1.25)
 	_lens_kick *= exp(-dt*18.0)
-	guide.visible = (debug_mode or f.held==Game.BOMB) and f.dead<=0 and page=="game" and f.cast<=0.065 and not Game.hard_controlled(f) and f.carrying<0 and Game.flat(f.p).length() < Land.RADIUS
+	var playable:=page=="game" and f.active and f.dead<=0. and game.winner<0 and f.ledge==0 and not Game.hard_controlled(f) and f.carrying<0 and f.cast<=.065
+	guide.visible = playable and (debug_mode or f.held==Game.BOMB) and Game.flat(f.p).length()<Land.RADIUS
 	if guide.visible:
 		guide.update_guide(game,f,crosshair_axis(),throw_distance(),debug_mode)
+	elif playable and game.countdown<=0. and popup=="" and _preview_skin<0 and not choosing_storm and finale<=SweepCut.BANNER:
+		guide.predict_punch(game,f,crosshair_axis())
+	else:
+		guide.clear_prediction()
 	telegraph.visible=page=="game" and f.dead<=0
 	var preview:=_preview_direction(f) if telegraph.visible else Vector3.ZERO
 	_update_preview(f,preview)
@@ -1708,15 +1733,20 @@ func _update_camera(dt: float) -> void:
 		telegraph.update(game,me,debug_mode,preview)
 	step_spot=AbilityTarget.ice_point(camera,sight_pixel()) if f.ice_steps>0 and Game.can_ice_step(f) else Vector3.INF
 	if page=="game" and game.winner<0:
-		vortex_view.sample(game,me,camera,dt)
+		vortex_view.sample(game,me,camera,dt,follow)
 	for item in goodies:
 		if item.visible:
 			item.face_camera(camera)
 	for i in game.bombs.size():
-		projectiles[i].show_projectile(game.bombs[i],camera,minf(_snapshot_time,1./30.) if room.mode==Room.GUEST else .0)
+		var lead:=minf(_snapshot_time,1./30.) if room.mode==Room.GUEST else .0
+		var bomb:=game.bombs[i]
+		if game.visible_to(f,bomb.position(lead)):
+			projectiles[i].show_projectile(bomb,camera,lead)
+		else:
+			projectiles[i].hide()
 	for player in game.players:
 		var held:=held_bombs[player.id]
-		held.visible=player.active and player.dead<=0. and player.held==Game.BOMB and not _concealed(player) and game.visible_to(f,player.p)
+		held.visible=player.active and player.dead<=0. and player.held==Game.BOMB and not _concealed(player) and game.visible_to(f,player.p) and not (player==f and inside)
 		if held.visible:
 			held.show_held(avatars[player.id],player.bomb_age,camera)
 
@@ -1809,14 +1839,16 @@ func _concealed(f:Game.Fighter) -> bool:
 
 func _update_world(dt: float) -> void:
 	ui.update_health(game,dt)
+	var viewer:=game.players[me]
 	var first_snapshot:=room.mode==Room.GUEST and _snapshot_id<0 and room.updates>0
 	var subframe:=_pose_offset(dt)
 	for f in game.players:
 		var a := avatars[f.id]
-		if not f.active or f.dead>0. or f.skin!=3:
+		var hidden:=f!=viewer and not game.visible_to(viewer,f.p)
+		if not f.active or hidden or f.dead>0. or f.skin!=3:
 			_ice_foci[f.id].reset()
-		if not f.active or _concealed(f):
-			if not f.active:
+		if not f.active or hidden or _concealed(f):
+			if not f.active or hidden:
 				a.set_stealth(false)
 				a.visible=false
 			shadows[f.id].visible = false
@@ -1828,7 +1860,8 @@ func _update_world(dt: float) -> void:
 				smoke._wakes.erase(f.id)
 				_launch_handoff.erase(f.id)
 				_lifts.erase(f.id)
-				a.show_echo(f,subframe)
+				if not hidden:
+					a.show_echo(f,subframe)
 			continue
 		a.set_stealth(f.dead<=0. and f.stealth>0.)
 		a.set_invulnerability(f.hitstop,f.shield,f.dash)
@@ -1844,11 +1877,11 @@ func _update_world(dt: float) -> void:
 			_launch_handoff.erase(f.id)
 			a.reset_reaction()
 			_reaction_kind[f.id]=-1
+		shadows[f.id].visible = a.visible and f.ledge==0 and Game.flat(f.p).length() < Land.RADIUS
 		if f.id == me:
-			focus_ring.visible = a.visible and Game.flat(f.p).length() < Land.RADIUS
-		shadows[f.id].visible = a.visible and Game.flat(f.p).length() < Land.RADIUS
+			focus_ring.visible = shadows[f.id].visible
 		var tool := hammers[f.id]
-		tool.visible = f.hammer > 0 and a.visible and f.frozen<=0 and f.carrying<0
+		tool.visible = f.hammer > 0 and a.visible and f.ledge==0 and f.frozen<=0 and f.carrying<0
 		var streak:=exits[f.id]
 		streak.visible=false
 		if not a.visible:
@@ -1936,6 +1969,8 @@ func _update_world(dt: float) -> void:
 			false, f.diving, _recoil[f.id], dt, windup,f.impact_dir,progress,_glove_target(f,dt),f.punch_pending,
 			Game.armored(f),f.dive_windup,f.dive_recovery,f.hitstop>0,f.frozen>0.,f.attack_pitch)
 		_show_reaction(a,f,dt)
+		if f.ledge>0:
+			a.grip_ledge(f.ledge_top,f.facing,f.v)
 		if f.skin==3 and game.winner<0 and finale<=SweepCut.BANNER:
 			_ice_foci[f.id].sample(f,a,t)
 		a.scale = Vector3.ONE * smoke.flight_scale(f.id)
@@ -1966,30 +2001,22 @@ func _update_world(dt: float) -> void:
 	for i in goodies.size():
 		var d := game.drops[i]
 		var view := goodies[i]
-		if d.delay > 0 or not game.visible_to(game.players[me],d.p):
+		if d.delay > 0 or not game.visible_to(viewer,d.p):
 			view.visible = false
 		elif not view.visible or view.kind_id != d.kind or view.position.distance_squared_to(d.p) > 0.001:
 			view.visible = true
 			view.position = d.p
 			view.setup(d.kind, _normal(d.p))
 	for i in projectiles.size():
-		projectiles[i].visible = i < game.bombs.size()
-		hazards[i].visible = i < game.bombs.size()
-		if i < game.bombs.size():
-			var b := game.bombs[i]
-			if hazards[i].position.distance_squared_to(b.end) > 0.0001 or not hazards[i].mesh is ImmediateMesh:
-				_warning_ring(hazards[i], b.end)
-			var remaining := Game.BOMB_FUSE-b.age
-			hazards[i].visible = remaining>1. or cos(remaining*TAU*7.0)>-0.55
-	if game.blinded(game.players[me]):
-		for g in game.players:
-			if not g.active or game.visible_to(game.players[me],g.p): continue
-			avatars[g.id].hide()
-			shadows[g.id].hide()
-			hammers[g.id].hide()
-			exits[g.id].hide()
-			ices[g.id].hide()
-			_ice_foci[g.id].hide()
+		if i>=game.bombs.size():
+			projectiles[i].hide()
+			hazards[i].hide()
+			continue
+		var b:=game.bombs[i]
+		var remaining:=Game.BOMB_FUSE-b.age
+		hazards[i].visible=game.visible_to(viewer,b.end) and (remaining>1. or cos(remaining*TAU*7.0)>-0.55)
+		if hazards[i].visible and (hazards[i].position.distance_squared_to(b.end)>0.0001 or not hazards[i].mesh is ImmediateMesh):
+			_warning_ring(hazards[i],b.end)
 
 func _stop_punch(f:Game.Fighter, a:Face) -> void:
 	# Resolve only after every face has its final world transform. A defender
@@ -2034,7 +2061,7 @@ func _stop_punch(f:Game.Fighter, a:Face) -> void:
 
 func _finish_gloves(dt:float,subframe:float) -> void:
 	for f in game.players:
-		if not f.active or f.dead>0. or _concealed(f):
+		if not f.active or f.dead>0. or _concealed(f) or not avatars[f.id].visible:
 			continue
 		var a:=avatars[f.id]
 		var tool:=hammers[f.id]
@@ -2106,6 +2133,7 @@ func _effect(cue: int, at: Vector3, who: int, value: int, victim:int) -> void:
 	if cue in [Game.TOXIN,Game.ICE_FORM,Game.ICE_GRAB,Game.ICE_THROW] and victim>=0 and _concealed(game.players[victim]):
 		return
 	var close := at.distance_to(game.players[me].p) < 3.2
+	var seen:=game.visible_to(game.players[me],at)
 	var involved:=who==me or victim==me
 	var volume := 1.0 if involved else (0.32 if close else 0.075)
 	var sound:String=CUES[cue]
@@ -2125,9 +2153,9 @@ func _effect(cue: int, at: Vector3, who: int, value: int, victim:int) -> void:
 		contact -= (at-f.p-Vector3.UP).normalized()*.62
 		if force>=2:
 			sound="heavy"
-			if involved:
+			if involved and seen:
 				hit_frame.punch(contact,Face.tint(f.skin),1.0 if launch else .78,.32 if launch else .22)
-			if not Game.armored(target) and not _concealed(target):
+			if seen and not Game.armored(target) and not _concealed(target):
 				smoke.launch(victim,at,f.skin,false)
 	elif cue==Game.REFLECT:
 		contact-=(at-f.p-Vector3.UP).normalized()*Pickup.BOMB_SIZE
@@ -2137,11 +2165,11 @@ func _effect(cue: int, at: Vector3, who: int, value: int, victim:int) -> void:
 		sound="vortex"
 	if sound!="" and (involved or close or cue in [Game.BOOM,Game.SPECIAL,Game.KNOCKOUT]):
 		audio.play_cue(sound, volume)
-	if cue<=Game.ICE_FORM:
+	if seen and cue<=Game.ICE_FORM:
 		impact.burst(cue, contact, who, value, direction, victim, force)
-	if cue==Game.PIERCE and value>0 and involved:
+	if seen and cue==Game.PIERCE and value>0 and involved:
 		hit_frame.punch(at, Face.tint(1),.61,.17)
-	if involved or close:
+	if seen and (involved or close):
 		if cue==Game.STEP or cue==Game.SLAM:
 			smoke.plant(at,Vector3.ZERO,1.43 if cue==Game.SLAM else 0.83)
 			_air_time[who]=0
@@ -2149,7 +2177,7 @@ func _effect(cue: int, at: Vector3, who: int, value: int, victim:int) -> void:
 			smoke.plant(f.p,direction,1.16 if cue!=Game.SWING or value>0 else 0.64)
 	match cue:
 		Game.TOXIN:
-			if involved or close:
+			if seen and (involved or close):
 				ui.float_text("毒 +%d%%"%value,at+Vector3.UP*1.05+view_forward().cross(Vector3.UP)*1.18,Color("c2ff43"))
 		Game.ICE_GRAB:
 			_lifts[victim]={"age":0.0,"start":avatars[victim].position}
@@ -2195,7 +2223,7 @@ func _effect(cue: int, at: Vector3, who: int, value: int, victim:int) -> void:
 				if f.skin==1:
 					label="吸入%d人 · 伤到%d人"%[value,_core_hits]
 				if value==0:
-					label="被打断" if victim==who else "未命中"
+					label="被打断 · 冷却已重置" if victim==who else "未命中"
 				skill_report=Game.SKILL_NAMES[f.skin]+"   "+label
 				report_hits=value
 				report_time=1.05
@@ -2237,7 +2265,7 @@ func _effect(cue: int, at: Vector3, who: int, value: int, victim:int) -> void:
 			if who == me:
 				ui.float_text(ITEM_TEXT[value], at + Vector3.UP * 1.0, Color("fff992"))
 		Game.KNOCKOUT:
-			smoke.launch(who,at+Vector3.UP*0.20,f.skin,true)
+			if seen: smoke.launch(who,at+Vector3.UP*0.20,f.skin,true)
 			if value==me or who==me:
 				_launch_view=0.79
 			if value == me:

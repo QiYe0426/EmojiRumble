@@ -28,7 +28,7 @@ func reset() -> void:
 	_lag_ticks=5
 
 static func _free(f:Game.Fighter) -> bool:
-	return f.dead<=0. and f.carried_by<0 and f.carrying<0 and not Game.hard_controlled(f) and f.hitstop<=0. and f.dash<=0. and f.lunge<=0. and f.cast<=.065 and f.fist<=.103 and not f.diving and f.dive_windup<=0.
+	return f.ledge==0 and f.dead<=0. and f.carried_by<0 and f.carrying<0 and not Game.hard_controlled(f) and f.hitstop<=0. and f.dash<=0. and f.lunge<=0. and f.cast<=.065 and f.fist<=.103 and not f.diving and f.dive_windup<=0.
 
 static func _speed(f:Game.Fighter) -> float:
 	var speed:float=Game.RUN_SPEED[f.skin]
@@ -92,6 +92,10 @@ func _walking_lead(f:Game.Fighter,age:float) -> Vector3:
 	return travel if _windup_ticks>0 else travel+velocity*maxf(0.,age-extra*TICK)
 
 func sample(f:Game.Fighter,own:bool,current:Vector3,age:float,dt:float) -> Vector3:
+	# Snap to the grip and follow only confirmed points on the climb.
+	# Replaying steering or velocity here can push the body into the wall.
+	if f.ledge==1: return f.p
+	if f.ledge==2: return current.lerp(f.p,1.-exp(-dt*42.))
 	var offset:=Vector3.ZERO
 	if f.carried_by<0 and f.hitstop<=0.:
 		# Only local steering can fill a longer gap. Never extrapolate

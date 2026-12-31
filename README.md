@@ -12,11 +12,13 @@
 2. 客人选好角色后点「准备」。所有客人就绪后，房主点「开始乱斗」。房主免准备，仅在选人时可移出玩家。
 3. 每局结束有 10 秒投票。超过半数真人选择重选就返回选人界面，否则沿用当前阵容。
 
-**v1.7.1 使用协议 15。** 网页和 Windows 版可以一起玩。旧版玩家请更新 PlayDock 中的游戏或刷新网页。Windows 压缩包要完整解压，让 EXE 和同名 PCK 留在一起。单文件 HTML 可用桌面版 Chrome 或 Edge 打开。
+**当前正式版为 v1.7.1，仓库源码为 v1.7.2，均使用协议 15。** 网页和 Windows 版可以一起玩。旧版玩家请更新 PlayDock 中的游戏或刷新网页。Windows 压缩包要完整解压，让 EXE 和同名 PCK 留在一起。单文件 HTML 可用桌面版 Chrome 或 Edge 打开。
 
 <img src="docs/covers/island.webp" width="49%" alt="海岛竞技场俯瞰"> <img src="docs/covers/action.webp" width="49%" alt="冰冰蓄力瞄准">
 
 WASD 移动，空格跳跃，左键出拳或蓄力，右键冲刺，R 释放角色技能，G 抓投，E 扔炸弹，按住 Tab 查看排行。
+
+源码版新增抓边攀爬和出拳目标提示。下落时朝墙面或岛内移动抓住边缘，按空格上拉，反向移动松手。发光白圈标出下一拳预计命中的目标。体验新玩法可从源码运行单人模式，或使用同版本的客户端和自建房间服务器。
 
 [玩法与按键](docs/怎么玩.txt) · [六名英雄数据](docs/角色数据.md) · [版本更新](https://github.com/QiYe0426/EmojiRumble/releases) · [房间服务器](server/README.md)
 
