@@ -1329,7 +1329,7 @@ func _punch_ring(cam:Camera3D,at:Vector3,bomb:=false) -> bool:
 	const RIM:=RADIUS+OUTLINE_WIDTH*.5
 	const GLOW_WIDTH:=22.
 	const HALO:=RIM+GLOW_WIDTH
-	if not cam.is_position_in_frustum(at) or not Game._clear_line(cam.global_position,at):
+	if not cam.is_position_in_frustum(at) or not Game.clear_line_between(cam.global_position,at):
 		return false
 	var center:=cam.unproject_position(at)
 	# Cache a transparent-centred halo so the aim point and bomb stay crisp.

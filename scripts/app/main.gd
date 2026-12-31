@@ -820,7 +820,7 @@ func _sight_point() -> Vector3:
 		if along<.03 or along>max_depth:
 			continue
 		var miss:=(delta-lateral-ray*along).length_squared()
-		if miss<best and (skill and f.skin==1 or Game._clear_line(origin,g.p+Vector3.UP)):
+		if miss<best and (skill and f.skin==1 or Game.clear_line_between(origin,g.p+Vector3.UP)):
 			best=miss
 			depth=along
 	if skill and f.skin==3 and best==BODY_RADIUS_SQ:
@@ -842,7 +842,7 @@ func throw_distance() -> float:
 func _face_closest() -> void:
 	_reset_look()
 	var f:=game.players[me]
-	var target:=game._nearest(f,36.,.85)
+	var target:=game.nearest_enemy(f,36.,.85)
 	if target<0:
 		return
 	var offset:=game.players[target].p-f.p
