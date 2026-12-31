@@ -3,7 +3,9 @@ extends SceneTree
 ## godot --headless --audio-driver Dummy --path . --script res://server/authority.gd
 const Room = preload("res://scripts/net/room.gd")
 const Online = preload("res://scripts/net/online.gd")
+const Protocol = preload("res://scripts/net/protocol.gd")
 const Game = preload("res://scripts/sim/match.gd")
+const HeroRegistry = preload("res://scripts/sim/heroes/hero_registry.gd")
 const HELLO_MS := 5000
 const IDLE_MS := 600000
 const PLAY_IDLE_MS := 30000
@@ -39,8 +41,8 @@ class Client:
 		if queued > 49152:
 			reject("busy")
 			return
-		# Keep cues, round boundaries, sweep and victory frames reliable.
-		if queued > 8192 and data[1] == Online.STATE and data[6+8] == 0 and data[6+15] == 0:
+		# Keep cues, round boundaries, sweep, draft, and victory frames reliable.
+		if queued > 8192 and Protocol.is_droppable_state(data):
 			skipped += 1
 			return
 		if ws.send(data) != OK:
@@ -237,7 +239,7 @@ func _receive(client: Client, data: PackedByteArray) -> void:
 	# assigned by this server to this socket.
 	data[0] = client.id
 	var op := data[1]
-	if op == Online.HELLO and data.size() >= 3 and data.size() <= 27 and data[2] < Game.COUNT:
+	if op == Online.HELLO and data.size() >= 3 and data.size() <= 27 and HeroRegistry.valid_id(data[2]):
 		client.changes += 1
 		if client.changes > 24:
 			client.reject("rate")
