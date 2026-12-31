@@ -1,5 +1,9 @@
 # AGENTS.md
 
+## 开始工作前
+
+- **先同步远端**：每次开始工作前，先检查 `git status` 并与远端仓库同步（`git fetch` / `git pull`），确保基于最新代码开展工作；若本地有未提交改动或与远端分叉，先确认状态再处理。
+
 ## 架构与维护约定
 
 - **服务端依赖收敛**：保持 `server/authority.gd` 的传递依赖全部留在 `scripts/sim/` 与 `scripts/net/` 内；双端共用的规则与计时逻辑统一沉淀在 `scripts/sim/`。
