@@ -1,22 +1,24 @@
 extends RefCounted
 ## Each client connects directly to the authoritative game server.
 ## Only registration and errors use JSON. No remote Variant decoding.
+const Protocol = preload("res://scripts/net/protocol.gd")
 const ENDPOINT := "wss://62.234.188.16/emoji-rumble/arena"
-const HELLO := 1
-const WELCOME := 2
-const ROSTER := 3
-const BEGIN := 4
-const STATE := 5
-const INPUT := 6
-const CUE := 7
-const OWNER := 8
-const CHOICE := 10
-const POLL := 11
-const START_DENIED := 12
-const KICK := 13
-const KICK_BYTES := 11
-const INPUT_BYTES := 36
-const CUE_BYTES := 35
+const HELLO := Protocol.HELLO
+const WELCOME := Protocol.WELCOME
+const ROSTER := Protocol.ROSTER
+const BEGIN := Protocol.BEGIN
+const STATE := Protocol.STATE
+const INPUT := Protocol.INPUT
+const CUE := Protocol.CUE
+const OWNER := Protocol.OWNER
+const CHOICE := Protocol.CHOICE
+const POLL := Protocol.POLL
+const START_DENIED := Protocol.START_DENIED
+const KICK := Protocol.KICK
+const LOADOUT_SYNC := Protocol.LOADOUT_SYNC
+const KICK_BYTES := Protocol.KICK_BYTES
+const INPUT_BYTES := Protocol.INPUT_BYTES
+const CUE_BYTES := Protocol.CUE_BYTES
 const ERRORS := {
 	"kicked": "你已被房主移出房间",
 	"missing": "房间不存在或已关闭，请核对房间号",
@@ -91,7 +93,7 @@ func poll() -> void:
 		var data := _socket.get_packet()
 		if _socket.was_string_packet():
 			_control(data)
-		elif _ready and data.size() >= 2 and data.size() <= 1200:
+		elif _ready and data.size() >= 2 and data.size() <= Protocol.MAX_PACKET_BYTES:
 			received.emit(data)
 	if _active and (_write_error or state == WebSocketPeer.STATE_CLOSED):
 		var fallback := "网络连接已断开，请重新联机" if _ready else "连接房间服务失败，请检查网络"

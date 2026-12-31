@@ -3,7 +3,9 @@ extends SceneTree
 ## godot --headless --audio-driver Dummy --path . --script res://server/authority.gd
 const Room = preload("res://scripts/net/room.gd")
 const Online = preload("res://scripts/net/online.gd")
+const Protocol = preload("res://scripts/net/protocol.gd")
 const Game = preload("res://scripts/sim/match.gd")
+const HeroRegistry = preload("res://scripts/sim/heroes/hero_registry.gd")
 const HELLO_MS := 5000
 const IDLE_MS := 600000
 const PLAY_IDLE_MS := 30000
@@ -39,8 +41,8 @@ class Client:
 		if queued > 49152:
 			reject("busy")
 			return
-		# Keep cues, round boundaries, sweep and victory frames reliable.
-		if queued > 8192 and data[1] == Online.STATE and data[6+8] == 0 and data[6+15] == 0:
+		# Keep cues, round boundaries, sweep, draft, and victory frames reliable.
+		if queued > 8192 and Protocol.is_droppable_state(data):
 			skipped += 1
 			return
 		if ws.send(data) != OK:
@@ -68,7 +70,7 @@ class Arena:
 	func _init(capacity: int) -> void:
 		room.mode = Room.HOST
 		room.online = true
-		room._relay = relay
+		room.attach_relay(relay)
 		room.game = Game.new()
 		room.game.player_count = capacity
 		room.game.reset(0)
@@ -85,8 +87,8 @@ class Arena:
 			room.owner_peer = relay.clients.keys()[0]
 			permissions(relay.clients[room.owner_peer])
 			if not room.seats.has(id):
-				room._send_roster()
-		room._peer_left(id)
+				room.send_roster()
+		room.peer_left(id)
 
 	func start(id: int, number: int) -> void:
 		if id!=room.owner_peer or room.round_id!=number or not room.all_ready():
@@ -116,7 +118,7 @@ class Arena:
 		var finished := game.winner >= 0
 		# Reuse the normal 500 ms stuck-input release and its sweep exception.
 		if not finished:
-			room._process(dt)
+			room.step_host_timeouts(dt)
 		if game.sweep_left > Game.SWEEP_BANNER or finished:
 			game.sweep_left = Game.advance_sweep(game.sweep_left, dt, game.player_count - 1)
 		else:
@@ -237,14 +239,14 @@ func _receive(client: Client, data: PackedByteArray) -> void:
 	# assigned by this server to this socket.
 	data[0] = client.id
 	var op := data[1]
-	if op == Online.HELLO and data.size() >= 3 and data.size() <= 27 and data[2] < Game.COUNT:
+	if op == Online.HELLO and data.size() >= 3 and data.size() <= 27 and HeroRegistry.valid_id(data[2]):
 		client.changes += 1
 		if client.changes > 24:
 			client.reject("rate")
 			return
 		var first := not client.joined
 		client.joined = true
-		arena.room._receive_frame(data)
+		arena.room.receive_frame(data)
 		if first:
 			arena.permissions(client)
 	elif client.joined and op == Online.CHOICE and data.size()==8:
@@ -252,9 +254,9 @@ func _receive(client: Client, data: PackedByteArray) -> void:
 		if client.changes>24:
 			client.reject("rate")
 			return
-		arena.room._receive_frame(data)
+		arena.room.receive_frame(data)
 	elif client.joined and op == Online.INPUT and data.size() == Online.INPUT_BYTES:
-		arena.room._receive_frame(data)
+		arena.room.receive_frame(data)
 	elif client.joined and op == Online.BEGIN and data.size() == 6:
 		arena.start(client.id, data.decode_u32(2))
 	elif client.joined and op == Online.KICK and data.size()==Online.KICK_BYTES:

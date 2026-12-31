@@ -3,6 +3,7 @@ extends Node3D
 ## presentation clock advances. The authoritative fighters are never posed.
 const Game=preload("res://scripts/sim/match.gd")
 const Face=preload("res://scripts/fighter/fighter_view.gd")
+const PoseInput=preload("res://scripts/fighter/pose_input.gd")
 const Ice=preload("res://scripts/objects/ice_view.gd")
 const Effects=preload("res://scripts/replay/sweep_fx.gd")
 const APPROACH:=Game.SWEEP_APPROACH
@@ -80,26 +81,19 @@ func _continue_motion(w,hit:Game.Contact) -> bool:
 
 func resume(w) -> void:
 	w.impact.finish_sweep(caster)
-	w._launch_handoff.clear()
+	w.clear_launch_handoffs()
 	for i in count:
 		var hit:=hits[i]
 		var f:Game.Fighter=w.game.players[hit.id]
 		if not f.active or f.dead>0. or f.reaction_skin!=skin or hit.armored: continue
-		w._reaction_age[hit.id]=reaction_age(i)
-		w._reaction_kind[hit.id]=skin
-		w._reaction_remaining[hit.id]=f.reaction_left
+		w.set_reaction_handoff(hit.id,reaction_age(i),skin,f.reaction_left)
 		if _continue_motion(w,hit):
 			var pos:=actors[hit.id].position
 			var offset:=pos-hit.at
-			w._launch_handoff[hit.id]={"end":pos,"axis":offset.normalized(),"kind":skin,"time":0.}
-			if w.me==hit.id:
-				offset=pos-w._last_follow
-				w._camera_anchor+=offset
-				w._last_follow+=offset
-				w._pivot_y+=offset.y
+			w.register_launch_handoff(hit.id,pos,offset.normalized(),skin)
 		if hit.frozen and f.frozen>0.:
 			w.avatars[hit.id].adopt_frozen_pose(actors[hit.id])
-			w.ices[hit.id].update_ice(f.p,f.frozen,f.carried_by>=0,f.ice_flight>0,ices[hit.id]._age,f.ice_cracked)
+			w.ices[hit.id].update_ice(f.p,f.frozen,f.carried_by>=0,f.ice_flight>0,ices[hit.id].age,f.ice_cracked)
 
 static func advance(left:float,dt:float,n:int) -> float:
 	return Game.advance_sweep(left,dt,n)
@@ -129,7 +123,7 @@ func stop() -> void:
 	for node in _hidden:
 		if is_instance_valid(node): node.show()
 	_hidden.clear()
-	w.impact.set_process(not w.impact._cues.is_empty())
+	w.impact.set_process(w.impact.has_active_cues())
 	for ice in ices: ice.clear_all()
 	fx.clear_all()
 	hide()
@@ -169,10 +163,10 @@ func _start(w,shot:Game.Sweep) -> void:
 	_entry_lens=Vector3(w.camera.fov,w.camera.h_offset,w.camera.v_offset)
 	# The last physics step of a dash may land well past the previous
 	# render. Use the camera at the actual stop as the return destination.
-	w._update_camera(0.)
+	w.sync_camera_now()
 	_previous=w.camera.transform
 	_lens=Vector3(w.camera.fov,w.camera.h_offset,w.camera.v_offset)
-	for node in w.avatars+w.shadows+w.hammers+w.held_bombs+w.ices+w.exits+w.hazards+w.projectiles+w._other_clouds.values()+[w.poison,w.impact,w.ink,w.smoke,w.hit_frame,w.guide,w.telegraph,w.focus_ring]:
+	for node in w.replay_hide_nodes():
 		if node.visible:
 			node.hide()
 			_hidden.append(node)
@@ -308,7 +302,7 @@ func _clear_foreground(cam:Camera3D,anchor:Vector3) -> void:
 	for i in actors.size():
 		var a:=actors[i]
 		if not a.visible: continue
-		var center:=a._head.global_position
+		var center:=a.head_world_position()
 		var diff:=center-cam.position
 		var closest:=Geometry3D.get_closest_point_to_segment(center,cam.position,anchor)
 		var fade:=1.-smoothstep(1.15,2.44,diff.length())
@@ -317,14 +311,14 @@ func _clear_foreground(cam:Camera3D,anchor:Vector3) -> void:
 			fade=maxf(fade,foreground*(1.-smoothstep(1.45,2.10,center.distance_to(closest))))
 			# A raised glove can cross the subject while the attacker's
 			# head stays outside the ray, especially during a heart pull.
-			for hand in a._fists:
+			for hand in a.fists:
 				var q:Vector3=hand.global_position
 				var offset:=q.distance_to(Geometry3D.get_closest_point_to_segment(q,cam.position,anchor))
 				fade=maxf(fade,foreground*(1.-smoothstep(.80,1.57,offset)))
 		# A rift deliberately passes through the target. Let its violet
 		# trail show through the caster for the fraction inside a rival.
 		if skin==1 and i==caster and focus_id!=caster:
-			var gap:=center.distance_to(actors[focus_id]._head.global_position)
+			var gap:=center.distance_to(actors[focus_id].head_world_position())
 			fade=maxf(fade,.94*(1.-smoothstep(.72,1.6,gap)))
 		a.set_foreground_fade(fade)
 		if ices[i].visible: ices[i].set_foreground_fade(fade)
@@ -344,14 +338,22 @@ func _source() -> Vector3:
 func _actor_poses(w,dt:float) -> void:
 	var actor:=actors[caster]
 	actor.position=_source()
-	var delay:float=Game.CAST_DELAY[skin]
-	var length:float=Game.CAST_LENGTH[skin]
+	var hero_def=Game.hero(skin)
+	var delay:float=hero_def.cast_delay
+	var length:float=hero_def.cast_length
 	# The player already did the wind-up. Begin at the confirmed release.
 	var slow:=age/duration_for(count)
 	var progress:=lerpf(delay,length,.74*slow)
-	actor.animate_pose(dt*.24,Game.flat(record.facing).normalized(),0.,record.airborne,0.,record.hand,0.,0.,record.power,
-		2.35,false,false,0.,dt*.24,0.,Vector3.ZERO,progress/length,
-		Vector3.ZERO,false,false,0.,0.,false,false,Game.elevation(record.facing))
+	var caster_pose:=PoseInput.new()
+	caster_pose.delta=dt*.24
+	caster_pose.render_dt=dt*.24
+	caster_pose.facing=Game.flat(record.facing).normalized()
+	caster_pose.airborne=record.airborne
+	caster_pose.hand=record.hand
+	caster_pose.power=record.power
+	caster_pose.cast_progress=progress/length
+	caster_pose.cast_pitch=Game.elevation(record.facing)
+	actor.apply_pose(caster_pose)
 	for i in count:
 		var hit:=hits[i]
 		var a:=actors[hit.id]
@@ -376,11 +378,20 @@ func _actor_poses(w,dt:float) -> void:
 			var ice:=ices[hit.id]
 			var ice_age:=.35+age*.12 if hit.stuck_in_ice else (age-contact_time(i))*.49
 			var cracked:=hit.ice_cracked and (contact or skin==4 or (skin==1 and not hit.core))
-			ice.update_ice(a.position,Game.ICE_TIME,false,false,maxf(.0,ice_age-ice._age),cracked)
+			ice.update_ice(a.position,Game.ICE_TIME,false,false,maxf(.0,ice_age-ice.age),cracked)
 		var lifted:=a.position.y>Game.Cover.floor_at(a.position,a.position.y+.05)+.11
 		var player:Game.Fighter=w.game.players[hit.id]
-		a.animate_pose(dt*.12,hit.facing,0.,lifted,0.,player.hand,0.,flash,player.power,2.35,false,false,
-			0.,dt*.12,0.,hit.dir,-1.,Vector3.ZERO,false,false,0.,0.,false,frozen)
+		var hit_pose:=PoseInput.new()
+		hit_pose.delta=dt*.12
+		hit_pose.render_dt=dt*.12
+		hit_pose.facing=hit.facing
+		hit_pose.airborne=lifted
+		hit_pose.hand=player.hand
+		hit_pose.hurt=flash
+		hit_pose.power=player.power
+		hit_pose.impact_dir=hit.dir
+		hit_pose.frozen=frozen
+		a.apply_pose(hit_pose)
 		if hit.stuck_in_ice:
 			a.react_to_skill(3,hit.ice_dir,1.,0.)
 		elif contact:
@@ -388,7 +399,7 @@ func _actor_poses(w,dt:float) -> void:
 	for i in Game.COUNT:
 		if not actors[i].visible: continue
 		var p:=actors[i].position
-		w._ground(feet[i],p,.055)
+		w.ground_node(feet[i],p,.055)
 		feet[i].visible=Game.Cover.on_island(p) and p.y>=feet[i].position.y-.2
 		feet[i].scale=Vector3.ONE*clampf(.91-.14*(p.y-feet[i].position.y),.37,.91)
 
@@ -420,7 +431,7 @@ func _frame(w,dt:float) -> void:
 		if blend<=0.: break
 		if blend>.5: focus_id=hits[i].id
 		var subject:=actors[hits[i].id]
-		var aim:=subject.position.lerp(subject._head.global_position-Vector3.UP,.72)
+		var aim:=subject.position.lerp(subject.head_world_position()-Vector3.UP,.72)
 		aim+=Game.flat(hits[i].source-aim).limit_length(.31)
 		aim.y+=1.03
 		if Game.Cover.on_island(aim):
@@ -439,7 +450,7 @@ func _frame(w,dt:float) -> void:
 		var aim:=_previous.origin-back
 		for mark in hits:
 			if mark.id==w.me and _continue_motion(w,mark):
-				aim+=actors[mark.id].position-w._last_follow
+				aim+=actors[mark.id].position-w.get_camera_follow_pos()
 		anchor=anchor.lerp(aim,leave)
 		boom=_orbit(boom,back,leave)+Vector3.UP*sin(PI*leave)*.52
 		lens=lens.lerp(_lens,leave)
@@ -477,7 +488,7 @@ func _frame(w,dt:float) -> void:
 		var blocked:=box.intersects_segment(cam.position,foot+Vector3.UP)!=null or box.intersects_segment(cam.position,anchor)!=null
 		if push<1.:
 			for a in actors:
-				if a.visible and box.intersects_segment(cam.position,a._head.global_position)!=null:
+				if a.visible and box.intersects_segment(cam.position,a.head_world_position())!=null:
 					blocked=true
 					break
 		w.forts.set_obscured(j,blocked,dt,blocked or age<=dt)

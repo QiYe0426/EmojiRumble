@@ -110,15 +110,15 @@ func show_held(actor, age:float, cam:Camera3D) -> void:
 	visible=true
 	_shadow.visible=false
 	_previous=-1.
-	var head:MeshInstance3D=actor._head
+	var head:MeshInstance3D=actor.head
 	var extent:=head.global_basis.transposed().y.length()
 	var bob:=.036*sin(age*9.)+.042
 	var lift:=extent+radius(age)+bob
 	var offset:=Vector3.UP*lift
 	# At low ceilings or while lifting a frozen rival, use the back instead.
 	var cap:=Cover.ceiling(actor.global_position,actor.global_position.y+1.7)
-	if actor._lifting or head.global_position.y+lift+radius(age)>cap:
-		offset=-actor._rig.global_basis.z.normalized()*lift+Vector3.UP*.12
+	if actor.lifting or head.global_position.y+lift+radius(age)>cap:
+		offset=-actor.rig.global_basis.z.normalized()*lift+Vector3.UP*.12
 	global_position=head.global_position+offset
 	_spin=_toward(cam)*Basis(Vector3.BACK,.14*sin(age*5.))
 	_draw_fuse(cam,age,.12*cos(age*6.),0.)

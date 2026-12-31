@@ -125,7 +125,7 @@ static func _shore(at:Vector3,dir:Vector3,radius:float) -> float:
 func _build() -> void:
 	_paint.shader=Shader.new()
 	_paint.shader.code=MARK
-	_paint.set_shader_parameter("portrait",Face._portrait(3))
+	_paint.set_shader_parameter("portrait",Face.portrait(3))
 	_paint.set_shader_parameter("radius",RADIUS)
 	var stamp:=MeshInstance3D.new()
 	stamp.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

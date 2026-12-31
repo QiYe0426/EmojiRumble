@@ -2,24 +2,19 @@ extends Node
 ## LAN (ENet) and Internet (WSS) share the same host simulation and snapshots.
 ## Peer IDs own seats. Each seat chooses its fighter independently of the others.
 const Game = preload("res://scripts/sim/match.gd")
+const HeroRegistry = preload("res://scripts/sim/heroes/hero_registry.gd")
 const Online = preload("res://scripts/net/online.gd")
+const Protocol = preload("res://scripts/net/protocol.gd")
+const Codec = preload("res://scripts/net/snapshot_codec.gd")
 const PORT := 28426
 const SINGLE := 0
 const HOST := 1
 const GUEST := 2
-# v15 adds lobby voting, targeted skills and hero-specific combat state.
-const STATE_VERSION := 15
-const HEADER_BYTES := 18
-const SWEEP_CUE := 255
-const SWEEP_BYTES := 38
-const CONTACT_BYTES := 78
-# Six players and six drops. Store the static pickup coordinates to the
-# nearest millimetre, leaving six more bytes per player within 1200 bytes.
-const PLAYER_BYTES := 136
-const DROP_BYTES := 10
-const BOMB_BYTES := 30
-const CLOUD_BYTES := 20
-const MAX_PULL_SECONDS := 0.20
+# v16 relaxes 30 Hz state budget to 1600B with sequential ByteStream fields,
+# hero-agnostic capability state, MatchPhase, and Hextech loadout sync.
+const STATE_VERSION := Protocol.VERSION
+const HEADER_BYTES := Codec.HEADER_BYTES
+const SWEEP_CUE := Codec.SWEEP_CUE
 const ACTIONS := (Game.JUMP | Game.DASH | Game.DOWN | Game.UP | Game.USE |
 	Game.SKILL | Game.SKILL_UP | Game.THROW_BTN | Game.DIVE | Game.CANCEL)
 # Tags always accompany SKILL_UP. Standalone point actions use the same
@@ -143,6 +138,21 @@ func _physics_process(_dt: float) -> void:
 	if online:
 		_poll_online()
 
+func attach_relay(relay: Online) -> void:
+	_relay = relay
+
+func receive_frame(data: PackedByteArray) -> void:
+	_receive_frame(data)
+
+func peer_left(id: int) -> void:
+	_peer_left(id)
+
+func send_roster() -> void:
+	_send_roster()
+
+func step_host_timeouts(dt: float) -> void:
+	_process(dt)
+
 func _process(dt: float) -> void:
 	if online:
 		_poll_online()
@@ -259,7 +269,7 @@ func _removed() -> void:
 	_fail(Online.ERRORS["kicked"])
 
 func select_fighter(skin: int, label: String) -> void:
-	if not _can_select() or start_pending or mode == SINGLE or connecting or skin < 0 or skin >= Game.COUNT:
+	if not _can_select() or start_pending or mode == SINGLE or connecting or not HeroRegistry.valid_id(skin):
 		return
 	preferred = skin
 	nickname = clean_name(label)
@@ -325,7 +335,7 @@ func _receive_frame(data: PackedByteArray) -> void:
 	var sender := data[0]
 	var op := data[1]
 	if mode == HOST and sender >= 1 and sender <= Game.COUNT:
-		if op == Online.HELLO and data.size() >= 3 and data.size() <= 27 and data[2] < Game.COUNT:
+		if op == Online.HELLO and data.size() >= 3 and data.size() <= 27 and HeroRegistry.valid_id(data[2]):
 			_admit(sender, data[2],data.slice(3).get_string_from_utf8())
 		elif op == Online.CHOICE and data.size()==8:
 			_apply_choice(sender, data.decode_u32(2), data[6], data[7])
@@ -337,9 +347,8 @@ func _receive_frame(data: PackedByteArray) -> void:
 	if mode != GUEST or sender != 1:
 		return
 	# Only ordinary states in this round are replaceable. Preserve every
-	# winner, sweep, roster change, reliable event and round boundary.
-	if (joined and op == Online.STATE and data.size() >= 6 + HEADER_BYTES
-			and data.decode_u32(2) == round_id and data[6+8] == 0 and data[6+15] == 0):
+	# winner, sweep, draft, roster change, reliable event and round boundary.
+	if joined and Protocol.is_droppable_state(data) and data.decode_u32(2) == round_id:
 		_state_burst.append(data)
 		return
 	_flush_states()
@@ -372,10 +381,12 @@ func _receive_frame(data: PackedByteArray) -> void:
 				_begin(number)
 		Online.STATE:
 			_state(number, data.slice(6))
+		Online.LOADOUT_SYNC:
+			_receive_loadouts(number, data.slice(6))
 		Online.CUE:
 			if data.size() == Online.CUE_BYTES:
 				_receive_effect(data, number)
-			elif data.size() >= 6+SWEEP_BYTES and data[6] == SWEEP_CUE:
+			elif data.size() > 7 and data[6] == SWEEP_CUE:
 				_receive_sweep(number, data.slice(6))
 
 func _receive_effect(data: PackedByteArray, number: int) -> void:
@@ -383,7 +394,7 @@ func _receive_effect(data: PackedByteArray, number: int) -> void:
 	var who := data[7]
 	var victim := data[8] - 1
 	var value := data.decode_s16(9)
-	var at := _vector(data, 11)
+	var at := Vector3(data.decode_float(11), data.decode_float(15), data.decode_float(19))
 	var heading := Vector2(data.decode_float(23), data.decode_float(27))
 	var pitch := data.decode_float(31)
 	if not is_finite(pitch) or absf(pitch)>Game.MAX_ELEVATION+.0001:
@@ -392,7 +403,9 @@ func _receive_effect(data: PackedByteArray, number: int) -> void:
 		return
 	if not at.is_finite() or at.length_squared() > 65536 or not heading.is_finite() or heading.length_squared() > 1.1:
 		return
-	if cue in [Game.FROST_FAN, Game.REFLECT, Game.THROW, Game.SPECIAL, Game.WINDUP, Game.SKILL_RESULT] and (value < 0 or value >= Game.COUNT):
+	if cue in [Game.SPECIAL, Game.WINDUP] and not HeroRegistry.valid_id(value):
+		return
+	if cue in [Game.FROST_FAN, Game.REFLECT, Game.THROW, Game.SKILL_RESULT] and (value < 0 or value >= Game.COUNT):
 		return
 	if cue in [Game.TAKE, Game.USE_ITEM] and (value < 0 or value > Game.HAMMER):
 		return
@@ -484,7 +497,7 @@ func _hello(skin: int,version:int=0,label:String="") -> void:
 	_admit(id, skin, label)
 
 func _admit(id: int, skin: int, label: String) -> void:
-	if skin < 0 or skin >= Game.COUNT or _departing.has(id):
+	if not HeroRegistry.valid_id(skin) or _departing.has(id):
 		return
 	if seats.has(id):
 		if not _can_select():
@@ -546,7 +559,7 @@ func _roster(payload: PackedByteArray) -> void:
 			next_occupants.append(payload.decode_u32(i))
 			i+=4
 	for slot in Game.COUNT:
-		if i+2 > payload.size() or payload[i] >= Game.COUNT:
+		if i+2 > payload.size() or not HeroRegistry.valid_id(payload[i]):
 			return
 		var size := payload[i+1]
 		if size > 24 or i+2+size > payload.size():
@@ -881,91 +894,46 @@ func _send_sweep(to: int) -> void:
 		_receive_sweep.rpc(round_id, data)
 
 func _pack_sweep() -> PackedByteArray:
-	var shot := game.sweep
-	var data := PackedByteArray()
-	data.resize(SWEEP_BYTES + shot.hits.size()*CONTACT_BYTES)
-	data[0] = SWEEP_CUE
-	data[1] = shot.caster
-	data[2] = shot.skin
-	data[3] = int(shot.airborne) | int(shot.hand>0)<<1
-	data.encode_u16(4,_sweep_id)
-	data.encode_float(6,game.sweep_left)
-	data.encode_float(10,shot.power)
-	_put_vector(data,14,shot.origin)
-	_put_vector(data,26,shot.facing)
-	var i := SWEEP_BYTES
-	for hit in shot.hits:
-		data[i] = hit.id
-		data[i+1] = int(hit.frozen) | int(hit.armored)<<1 | int(hit.core)<<2 | int(hit.stuck_in_ice)<<3 | int(hit.ice_cracked)<<4
-		data.encode_float(i+2,hit.time)
-		_put_vector(data,i+6,hit.at)
-		_put_vector(data,i+18,hit.facing)
-		_put_vector(data,i+30,hit.source)
-		_put_vector(data,i+42,hit.dir)
-		_put_vector(data,i+54,hit.velocity)
-		_put_vector(data,i+66,hit.ice_dir)
-		i += CONTACT_BYTES
-	return data
+	return Codec.pack_sweep(game, _sweep_id)
 
 @rpc("authority", "call_remote", "reliable")
 func _receive_sweep(number: int, data: PackedByteArray) -> void:
-	if not joined or number!=round_id or data.size()!=SWEEP_BYTES+(game.player_count-1)*CONTACT_BYTES:
+	if not joined or number != round_id:
 		return
-	var serial := data.decode_u16(4)
-	if serial<=_sweep_id or serial<_snapshot_sweep_id:
+	var parsed := Codec.unpack_sweep(data, game.player_count)
+	if parsed.is_empty():
 		return
-	if data[0]!=SWEEP_CUE or data[1]>=game.player_count or data[2]>=Game.COUNT or data[3]>3:
+	var serial: int = parsed.serial
+	if serial <= _sweep_id or serial < _snapshot_sweep_id:
 		return
-	for offset in range(6,SWEEP_BYTES,4):
-		if not _sane(data.decode_float(offset)):
-			return
-	var remaining := data.decode_float(6)
-	var shot := Game.Sweep.new()
-	shot.caster = data[1]
-	shot.skin = data[2]
-	shot.airborne = bool(data[3]&1)
-	shot.hand = 1 if data[3]&2 else -1
-	shot.power = data.decode_float(10)
-	shot.origin = _vector(data,14)
-	shot.facing = _vector(data,26)
-	if remaining<=0. or remaining>Game.SWEEP_DURATION+.0001 or shot.power<0. or shot.power>1.:
-		return
-	var seen := 1<<shot.caster
-	for i in range(SWEEP_BYTES,data.size(),CONTACT_BYTES):
-		if data[i]>=game.player_count or seen&(1<<data[i]) or data[i+1]>31:
-			return
-		seen |= 1<<data[i]
-		for offset in range(i+2,i+CONTACT_BYTES,4):
-			if not _sane(data.decode_float(offset)):
-				return
-		var hit := Game.Contact.new()
-		hit.id = data[i]
-		hit.frozen = bool(data[i+1]&1)
-		hit.armored = bool(data[i+1]&2)
-		hit.core = bool(data[i+1]&4)
-		hit.stuck_in_ice = bool(data[i+1]&8)
-		hit.ice_cracked = bool(data[i+1]&16)
-		if (hit.stuck_in_ice and hit.frozen) or (hit.ice_cracked and not hit.stuck_in_ice):
-			return
-		hit.time = data.decode_float(i+2)
-		if hit.time<0. or hit.time>8.:
-			return
-		hit.at = _vector(data,i+6)
-		hit.facing = _vector(data,i+18)
-		hit.source = _vector(data,i+30)
-		hit.dir = _vector(data,i+42)
-		hit.velocity = _vector(data,i+54)
-		hit.ice_dir = _vector(data,i+66)
-		shot.hits.append(hit)
-	# Commit only a complete set. A final snapshot may already have arrived.
-	if serial==_snapshot_sweep_id:
-		remaining = minf(remaining,game.sweep_left)
+	var remaining: float = parsed.remaining
+	if serial == _snapshot_sweep_id:
+		remaining = minf(remaining, game.sweep_left)
 	_sweep_id = serial
-	game.sweep = shot
-	game.sweep_owner = shot.caster
+	game.sweep = parsed.shot
+	game.sweep_owner = parsed.shot.caster
 	game.sweep_left = remaining
-	if remaining>0.:
+	if remaining > 0.0:
 		sweep_ready.emit(remaining)
+
+func send_loadouts(to: int = 0) -> void:
+	if mode != HOST or not _has_clients():
+		return
+	var payload := Codec.pack_loadouts(game)
+	if online:
+		var packet := Online.frame(to, Online.LOADOUT_SYNC, round_id, 6)
+		packet.append_array(payload)
+		_relay.send(packet)
+	elif to:
+		_receive_loadouts.rpc_id(to, round_id, payload)
+	else:
+		_receive_loadouts.rpc(round_id, payload)
+
+@rpc("authority", "call_remote", "reliable")
+func _receive_loadouts(number: int, payload: PackedByteArray) -> void:
+	if not joined or number != round_id:
+		return
+	Codec.apply_loadouts(game, payload)
 
 # Use the same reliable channel as round changes. The HUD counts contacts
 # before skill results and receives each KO before its score announcement.
@@ -1004,7 +972,7 @@ func _send_state(to: int) -> void:
 	for id in seats:
 		if (to and to!=id) or (not online and id==1): continue
 		var f:=game.players[seats[id]]
-		if f.skin!=3 or not f.cast_pending or not f.ice_held: continue
+		if f.skin!=HeroRegistry.Id.ICE or not f.cast_pending or not f.ice_held: continue
 		if not f.ice_frames.is_empty() and f.ice_frames.back().clock==game.clock: continue
 		f.ice_frames.append(game.ice_snapshot(f))
 		if f.ice_frames.size()>Game.ICE_WINDOW: f.ice_frames.pop_front()
@@ -1017,454 +985,21 @@ func _send_state(to: int) -> void:
 	else:
 		_state.rpc(round_id, pack())
 
-static func _put_vector(data: PackedByteArray, i: int, p: Vector3) -> void:
-	data.encode_float(i, p.x)
-	data.encode_float(i+4, p.y)
-	data.encode_float(i+8, p.z)
-
-static func _vector(data: PackedByteArray, i: int) -> Vector3:
-	return Vector3(data.decode_float(i), data.decode_float(i+4), data.decode_float(i+8))
-
-static func _put_half_vector(data: PackedByteArray, i: int, v: Vector3) -> void:
-	data.encode_half(i, v.x)
-	data.encode_half(i+2, v.y)
-	data.encode_half(i+4, v.z)
-
-static func _half_vector(data: PackedByteArray, i: int) -> Vector3:
-	return Vector3(data.decode_half(i), data.decode_half(i+2), data.decode_half(i+4))
-
-# Keep positions and aim at full precision. Velocity for visual interpolation,
-# KO animation vectors and timers use half precision only on the guest.
-static func _put_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> void:
-	_put_vector(data, i, f.p)
-	_put_half_vector(data, i+12, f.v)
-	# KO and skill reactions are mutually exclusive. Use the dormant
-	# vector during a live reaction, even if a rift moves a frozen body.
-	_put_half_vector(data, i+18, f.reaction_dir if f.reaction_skin>=0 else f.ko_dir)
-	data.encode_float(i+24, f.facing.x)
-	data.encode_float(i+28, f.facing.z)
-	data.encode_half(i+32, f.throw_range)
-	data.encode_float(i+36, f.strike_reach)
-	data.encode_u16(i+40, f.damage)
-	data.encode_half(i+42, f.ice_flight)
-	data[i+44] = int(f.active) | ((f.reaction_skin+1)<<1)
-	var pulling := f.pull_left > 0.0
-	data[i+45] = clampi(roundi(f.pull_left * 255.0 / MAX_PULL_SECONDS), 1, 255) if pulling else 0
-	# Five 3-bit fields and the foot/contact animation bit.
-	var links := ((f.held + 1) | f.score << 3 | (f.carried_by + 1) << 6 |
-		(f.carrying + 1) << 9 | (f.ice_thrower + 1) << 12 | int(f.strike_kick) << 15)
-	data.encode_u16(i+46, links)
-	var flags := (int(f.grounded) | int(f.human) << 1 | int(f.hand > 0) << 2 |
-		int(f.diving) << 3 | int(f.charging) << 4 | int(f.ice_held) << 5 | int(f.dash_followup>0.0) << 6 |
-		int(f.punch_pending) << 7 | f.strike_kind << 8 | f.cast_hits << 10 |
-		int(f.cast_pending) << 13 | f.combo << 14)
-	data.encode_u16(i+48, flags)
-	data.encode_half(i+50, f.strike_angle)
-	data.encode_half(i+52, f.dead)
-	data.encode_half(i+54, f.shield)
-	data.encode_half(i+56, f.dash)
-	data.encode_half(i+58, f.cooldown)
-	data.encode_half(i+60, f.flash)
-	data.encode_half(i+62, f.power)
-	data.encode_half(i+64, f.fist)
-	data.encode_half(i+66, f.hammer)
-	# One byte each replaces the old speed timer. Quarter-tick units
-	# preserve all 30 physics steps without changing the snapshot size.
-	data[i+68] = int(f.bolt>0.) | (int(f.strike_bomb)<<1) | (clampi(roundi(f.wall_stun*60.),0,63)<<2)
-	data[i+69] = clampi(roundi(f.paralysis*240.),1,120) if f.paralysis>0. else 0
-	data[i+69] |= int(f.ice_cracked)<<7
-	data.encode_half(i+70, f.skill_cd)
-	data.encode_half(i+72, f.frozen)
-	data.encode_half(i+74, f.cast)
-	data.encode_half(i+76, f.stun)
-	data.encode_half(i+78, f.combo_left)
-	# These timers belong to different heroes. Keep the 1200-byte ceiling
-	# for a full roster, including the longest victory replay.
-	if f.skin==1:
-		data.encode_u16(i+80,roundi(f.stealth*60.) | f.devil_energy<<9 | (roundi(f.vortex_left*60.)>>8)<<12)
-	elif f.skin==2:
-		data.encode_u16(i+80,roundi(f.hunt*60.))
-	else:
-		data.encode_half(i+80, f.ice_charge)
-	data.encode_half(i+82, f.slowed)
-	data.encode_s16(i+84,roundi(clampf(f.attack_pitch/Game.MAX_ELEVATION,-1.,1.)*32767.))
-	data.encode_half(i+86, f.throw_cd)
-	data.encode_half(i+88, f.hitstop)
-	data.encode_half(i+90, f.lunge)
-	data.encode_half(i+92, f.strike_delay)
-	data.encode_half(i+94, f.cast_length)
-	# The pull doubles as the hit direction but also preserves distance to the lane.
-	var impact := f.pull_vector if pulling else f.impact_dir
-	data.encode_half(i+34, impact.y)
-	data.encode_float(i+96, impact.x)
-	data.encode_float(i+100, impact.z)
-	# Rift distance is nonnegative. While hanging or climbing, a negative
-	# tag and the unused KO origin preserve the v15 snapshot layout.
-	data.encode_float(i+104, -float(f.ledge) if f.ledge else f.travel)
-	_put_half_vector(data, i+108, f.ledge_top if f.ledge else f.ko_start)
-	data.encode_half(i+114, f.poisoned)
-	data[i+116] = f.skin
-	data[i+117] = clampi(roundi(255.0*f.dive_windup/Game.DIVE_WINDUP),0,255)
-	data.encode_half(i+118,f.dive_recovery)
-	data.encode_u16(i+120,f.hp)
-	_put_half_vector(data,i+122,f.strike_offset)
-	data.encode_u16(i+128,roundi(f.bomb_age*60.))
-	data[i+130]=clampi(roundi(f.bleeding*60.),0,180)
-	if f.skin==1:
-		data.encode_s16(i+131,roundi(f.vortex_center.x*1000.))
-		data.encode_s16(i+133,roundi(f.vortex_center.z*1000.))
-		data[i+135]=roundi(f.vortex_left*60.)&255
-	elif f.skin==2:
-		for index in Game.COUNT:
-			if index!=f.id:
-				data[i+131+index-int(index>f.id)]=f.hunt_damage[index]
-	elif f.skin==3:
-		data[i+131]=f.ice_steps
-		data[i+132]=f.blink_serial
-
-static func _read_fighter(data: PackedByteArray, i: int, f: Game.Fighter) -> void:
-	f.p = _vector(data, i)
-	f.v = _half_vector(data, i+12)
-	f.reaction_skin = (data[i+44]>>1)-1
-	f.ko_dir = _half_vector(data,i+18) if f.reaction_skin<0 else Vector3.ZERO
-	f.reaction_dir = _half_vector(data,i+18) if f.reaction_skin>=0 else Vector3.ZERO
-	f.facing = Vector3(data.decode_float(i+24), 0, data.decode_float(i+28))
-	f.throw_range = data.decode_half(i+32)
-	f.strike_reach = data.decode_float(i+36)
-	f.damage = data.decode_u16(i+40)
-	f.ice_flight = data.decode_half(i+42)
-	f.active = bool(data[i+44]&1)
-	f.pull_left = data[i+45] * MAX_PULL_SECONDS / 255.0
-	var links := data.decode_u16(i+46)
-	f.held = (links & 7) - 1
-	f.score = (links >> 3) & 7
-	f.carried_by = ((links >> 6) & 7) - 1
-	f.carrying = ((links >> 9) & 7) - 1
-	f.ice_thrower = ((links >> 12) & 7) - 1
-	var flags := data.decode_u16(i+48)
-	f.grounded = bool(flags & 1)
-	f.human = bool(flags & 2)
-	f.hand = 1 if flags & 4 else -1
-	f.diving = bool(flags & 8)
-	f.charging = bool(flags & 16)
-	f.ice_held = bool(flags & 32)
-	f.dash_followup = 0.085 if flags & 64 else 0.0
-	f.punch_pending = bool(flags & 128)
-	f.strike_kind = (flags >> 8) & 3
-	f.cast_hits = (flags >> 10) & 7
-	f.cast_pending = bool(flags & 8192)
-	f.combo = flags >> 14
-	f.strike_angle = data.decode_half(i+50)
-	f.dead = data.decode_half(i+52)
-	f.shield = data.decode_half(i+54)
-	f.dash = data.decode_half(i+56)
-	f.cooldown = data.decode_half(i+58)
-	f.flash = data.decode_half(i+60)
-	f.power = data.decode_half(i+62)
-	f.fist = data.decode_half(i+64)
-	f.hammer = data.decode_half(i+66)
-	f.bolt = float(data[i+68]&1)
-	f.strike_bomb = bool(data[i+68]&2)
-	f.paralysis = (data[i+69]&127)/240.
-	f.ice_cracked=bool(data[i+69]&128)
-	f.skill_cd = data.decode_half(i+70)
-	f.frozen = data.decode_half(i+72)
-	f.cast = data.decode_half(i+74)
-	f.stun = data.decode_half(i+76)
-	f.wall_stun = (data[i+68]>>2)/60.
-	f.strike_kick = bool(links & 32768)
-	f.combo_left = data.decode_half(i+78)
-	f.skin = data[i+116]
-	var hero:=data.decode_u16(i+80)
-	f.stealth = (hero&511)/60. if f.skin==1 else 0.
-	f.devil_energy=(hero>>9)&7 if f.skin==1 else 0
-	f.vortex_left=(((hero>>12)<<8)|data[i+135])/60. if f.skin==1 else 0.
-	if f.vortex_left>0.:
-		f.vortex_center=Vector3(data.decode_s16(i+131)*.001,0.,data.decode_s16(i+133)*.001)
-		f.vortex_center.y=Game.level(f.vortex_center)
-	else:
-		f.vortex_center=Vector3.ZERO
-	f.bleeding=data[i+130]/60.
-	f.reset_hunt(hero/60. if f.skin==2 else 0.)
-	if f.skin==2:
-		for index in Game.COUNT:
-			if index!=f.id:
-				f.hunt_damage[index]=data[i+131+index-int(index>f.id)]
-	f.ice_steps=data[i+131] if f.skin==3 else 0
-	f.blink_serial=data[i+132] if f.skin==3 else 0
-	f.ice_charge = roundi(data.decode_half(i+80)*60.)/60. if f.skin==3 else 0.
-	f.slowed = data.decode_half(i+82)
-	f.attack_pitch = data.decode_s16(i+84)*Game.MAX_ELEVATION/32767.
-	f.throw_cd = data.decode_half(i+86)
-	f.hitstop = data.decode_half(i+88)
-	f.lunge = data.decode_half(i+90)
-	f.strike_delay = data.decode_half(i+92)
-	f.cast_length = data.decode_half(i+94)
-	var impact := Vector3(data.decode_float(i+96), data.decode_half(i+34), data.decode_float(i+100))
-	f.pull_vector = impact if f.pull_left > 0.0 else Vector3.ZERO
-	f.impact_dir = impact.normalized() if f.pull_left > 0.0 else impact
-	var travel:=data.decode_float(i+104)
-	var anchor:=_half_vector(data,i+108)
-	f.ledge=-int(travel) if travel<0. else 0
-	f.ledge_top=anchor if f.ledge else Vector3.ZERO
-	f.travel=0. if f.ledge else travel
-	f.ko_start=Vector3.ZERO if f.ledge else anchor
-	f.poisoned = data.decode_half(i+114)
-	f.dive_windup = data[i+117] * Game.DIVE_WINDUP / 255.0
-	f.dive_recovery = data.decode_half(i+118)
-	f.hp = data.decode_u16(i+120)
-	f.strike_offset = _half_vector(data,i+122)
-	f.bomb_age = data.decode_u16(i+128)/60.
-
-func _state_size(bombs: int, clouds: int) -> int:
-	return (HEADER_BYTES + game.players.size() * PLAYER_BYTES + game.drops.size() * DROP_BYTES +
-		bombs * BOMB_BYTES + clouds * CLOUD_BYTES)
-
 func pack() -> PackedByteArray:
-	var data := PackedByteArray()
-	# After the deciding KO no projectile can act. Use its packet budget for
-	# the strike origin, launch direction and up to 23 real trajectory samples.
-	var replay:=game.winning_victim>=0
-	var size:=_state_size(0,0)+12*(2+game.winning_path.size()) if replay else _state_size(game.bombs.size(), game.clouds.size())
-	data.resize(size)
-	data.encode_float(0, game.clock)
-	data.encode_float(4, game.countdown)
-	data[8] = game.winner + 1
-	data[9] = 0 if replay else game.bombs.size()
-	data[10] = 0 if replay else game.clouds.size()
-	data[11] = STATE_VERSION
-	data[12] = game.player_count
-	data[13] = game.winning_victim + 1
-	# The final snapshot can precede the ordered skill announcement on LAN.
-	data[14] = game.sweep_owner+1
-	data[15] = roundi(game.sweep_left*60.)
-	data.encode_u16(16,_sweep_id)
-	var i := HEADER_BYTES
-	for f in game.players:
-		_put_fighter(data, i, f)
-		i += PLAYER_BYTES
-	for d in game.drops:
-		for axis in 3:
-			data.encode_s16(i+2*axis,roundi(d.p[axis]*1000.))
-		data.encode_half(i+6, d.delay)
-		data[i+8] = d.kind
-		data[i+9] = d.swapped_by + 1
-		i += DROP_BYTES
-	if replay:
-		_put_vector(data,i,game.winning_origin)
-		_put_vector(data,i+12,game.players[game.winning_victim].ko_dir)
-		i+=24
-		for p in game.winning_path:
-			_put_vector(data,i,p)
-			i+=12
-		return data
-	for b in game.bombs:
-		_put_vector(data, i, b.start)
-		_put_vector(data, i+12, b.velocity)
-		data[i+24] = b.owner
-		data[i+25] = b.mode
-		data.encode_u16(i+26,roundi(b.thrown_at*60.))
-		data.encode_u16(i+28,roundi(b.age*60.))
-		i += BOMB_BYTES
-	for c in game.clouds:
-		_put_vector(data, i, c.p)
-		data[i+12] = c.owner
-		data[i+13] = int(c.airborne)
-		data.encode_half(i+14, c.pulse)
-		data.encode_float(i+16, c.left)
-		i += CLOUD_BYTES
-	return data
-
-# The relay authenticates the sender's seat, but the host is another player.
-# Check the entire snapshot before mutating the scene, including indices used
-# for items, carried ice, bombs and the result screen.
-static func _sane(value: float) -> bool:
-	return is_finite(value) and absf(value) <= 1024.0
+	return Codec.pack_snapshot(game, _sweep_id)
 
 static func _valid_snapshot(data: PackedByteArray) -> bool:
-	if data.size()<HEADER_BYTES or data[11]!=STATE_VERSION or data[12]<2 or data[12]>Game.COUNT or data[8]>data[12]:
-		return false
-	if data[13]>data[12] or (data[13]!=0 and (data[8]==0 or data[8]==data[13])):
-		return false
-	var base:=HEADER_BYTES+Game.COUNT*PLAYER_BYTES+Game.DROP_COUNT*DROP_BYTES
-	if data[13]!=0:
-		var tail:=data.size()-base
-		if data[9]!=0 or data[10]!=0 or tail<36 or tail>12*(2+Game.REPLAY_POINTS) or tail%12!=0:
-			return false
-		for offset in range(base,data.size(),4):
-			if not _sane(data.decode_float(offset)):
-				return false
-	elif data.size()!=base+data[9]*BOMB_BYTES+data[10]*CLOUD_BYTES:
-		return false
-	if data[14]>data[12] or data[15]>roundi(Game.SWEEP_DURATION*60.) or (data[15]>0 and data[14]==0):
-		return false
-	if not _sane(data.decode_float(0)) or not _sane(data.decode_float(4)):
-		return false
-	var i := HEADER_BYTES
-	for player in Game.COUNT:
-		var links := data.decode_u16(i+46)
-		var flags := data.decode_u16(i+48)
-		if data[i+116] >= Game.COUNT or not _sane(data.decode_half(i+118)):
-			return false
-		var active:=player<data[12]
-		if data.decode_s16(i+84)==-32768:
-			return false
-		var hero:=data.decode_u16(i+80)
-		if data[i+130]>180: return false
-		if data[i+116]==1:
-			var stealth_ticks:=hero&511
-			var storm:=((hero>>12)<<8)|data[i+135]
-			if storm>600 or ((hero>>9)&7)>Game.VORTEX_COST:
-				return false
-			if storm>0 and Vector2(data.decode_s16(i+131),data.decode_s16(i+133)).length()>Game.Terrain.RADIUS*1000.+1.:
-				return false
-			if stealth_ticks>roundi(Game.STEALTH_TIME*60.) or (stealth_ticks>0 and (not active or data.decode_half(i+52)>0. or data.decode_half(i+70)>0.)):
-				return false
-		elif data[i+116]==2:
-			if hero>roundi(Game.HUNT_TIME*60.): return false
-			for slot in 5:
-				if data[i+131+slot]>Game.HUNT_FINISH: return false
-		elif data[i+116]==3 and data[i+131]>=Game.COUNT:
-			return false
-		var reaction:=data[i+44]>>1
-		if bool(data[i+44]&1)!=active or reaction>Game.COUNT:
-			return false
-		if reaction>0 and (not active or data.decode_half(i+52)>0.):
-			return false
-		if (links & 7) > Game.HAMMER+1 or ((flags >> 8) & 3) > 2:
-			return false
-		for shift in [6,9,12]:
-			if ((links >> shift) & 7) > Game.COUNT:
-				return false
-		if ((links >> 6) & 7) == player+1 or ((links >> 9) & 7) == player+1:
-			return false
-		for offset in [0,4,8,24,28,36,96,100,104]:
-			if not _sane(data.decode_float(i+offset)):
-				return false
-		for offset in [12,14,16,18,20,22,32,34,42,108,110,112,114,122,124,126]:
-			if not _sane(data.decode_half(i+offset)):
-				return false
-		if (data[i+68]>>2)>roundi(Game.WALL_STUN_BONUS*60.) or (data[i+69]&127)>120 or data.decode_u16(i+128)>roundi(Game.BOMB_FUSE*60.):
-			return false
-		for offset in range(50,96,2):
-			if offset!=68 and offset!=84 and not _sane(data.decode_half(i+offset)):
-				return false
-		var travel:=data.decode_float(i+104)
-		if travel<0.:
-			if travel not in [-1.,-2.] or not active or (flags&1) or ((links>>6)&63):
-				return false
-			if data.decode_half(i+52)>0. or data.decode_half(i+72)>0.:
-				return false
-			# The landing can be higher than the lip on a sloping shore.
-			# Also allow for rounding the anchor to half precision.
-			var top:=_half_vector(data,i+108)
-			var delta:=top-_vector(data,i)
-			if Game.flat(top).length()>Game.Terrain.RADIUS+.025 or Game.flat(delta).length()>2.5 or delta.y<-.35 or delta.y>3.5:
-				return false
-		i += PLAYER_BYTES
-	for drop in Game.DROP_COUNT:
-		if data[i+8] > Game.HAMMER or data[i+9] > Game.COUNT or not _sane(data.decode_half(i+6)):
-			return false
-		i += DROP_BYTES
-	for bomb in data[9]:
-		var age := data.decode_u16(i+28)
-		if data[i+24] >= data[12] or age>roundi(Game.BOMB_FUSE*60.):
-			return false
-		if data[i+25]>3 or data.decode_u16(i+26)>age:
-			return false
-		for offset in [0,4,8,12,16,20]:
-			if not _sane(data.decode_float(i+offset)):
-				return false
-		i += BOMB_BYTES
-	for cloud in data[10]:
-		if data[i+12] >= data[12] or data[i+13] > 1 or not _sane(data.decode_half(i+14)):
-			return false
-		for offset in [0,4,8,16]:
-			if not _sane(data.decode_float(i+offset)):
-				return false
-		i += CLOUD_BYTES
-	return true
+	return Codec.validate_snapshot(data)
 
 @rpc("authority", "call_remote", "unreliable_ordered", 4)
 func _state(number: int, data: PackedByteArray) -> void:
 	if not joined or number != round_id or not game.active:
 		return
-	if data.size() < HEADER_BYTES or data[11] != STATE_VERSION or data[12] != game.player_count:
-		return
-	var bomb_count := data[9]
-	var cloud_count := data[10]
-	if bomb_count > Game.DROP_COUNT or cloud_count > Game.COUNT:
-		return
-	if game.players.size() != Game.COUNT or game.drops.size() != Game.DROP_COUNT or not _valid_snapshot(data):
+	var res := Codec.apply_snapshot(game, data, _sweep_id, _snapshot_sweep_id)
+	if not res.ok:
 		return
 	updates += 1
-	game.clock = data.decode_float(0)
-	game.countdown = data.decode_float(4)
-	game.winner = data[8] - 1
-	game.winning_victim = data[13] - 1
-	# The unreliable state and reliable cut-in use independent ENet channels.
-	# Neither a late old snapshot nor a second cast by the same fighter may
-	# pair a timer with the previous cast's contact positions.
-	var sweep_id := data.decode_u16(16)
-	if sweep_id>=_sweep_id and sweep_id>=_snapshot_sweep_id:
-		_snapshot_sweep_id = sweep_id
-		if sweep_id>_sweep_id:
-			game.sweep = null
-		game.sweep_owner = data[14]-1
-		game.sweep_left = data[15]/60.
-	var i := HEADER_BYTES
-	for f in game.players:
-		_read_fighter(data, i, f)
-		i += PLAYER_BYTES
-	# A glove ends on the aim ray, not necessarily at the opponent's centre.
-	# All positions and stealth timers must be current before selecting depth.
-	for f in game.players:
-		if f.punch_pending and f.strike_angle>0. and not f.strike_bomb:
-			var target:=Game.strike_target(f,f.strike_kind,Game.attack_axis(f),game.players,f.strike_lock)
-			f.strike_lock=target.id if target else -1
-		else:
-			f.strike_lock=-1
-	for d in game.drops:
-		d.p = Vector3(data.decode_s16(i),data.decode_s16(i+2),data.decode_s16(i+4))*.001
-		d.delay = data.decode_half(i+6)
-		d.kind = data[i+8]
-		d.swapped_by = data[i+9] - 1
-		i += DROP_BYTES
-	if game.winning_victim>=0:
-		game.winning_origin=_vector(data,i)
-		game.players[game.winning_victim].ko_dir=_vector(data,i+12)
-		game.winning_path.clear()
-		for offset in range(i+24,data.size(),12):
-			game.winning_path.append(_vector(data,offset))
-	# A reflected bomb can change owner and trajectory without changing its slot.
-	while game.bombs.size() < bomb_count:
-		game.bombs.append(Game.Bomb.new())
-	game.bombs.resize(bomb_count)
-	for b in game.bombs:
-		var launch:=_vector(data,i)
-		var velocity:=_vector(data,i+12)
-		var thrown_at:=data.decode_u16(i+26)/60.
-		var changed:=b.start!=launch or b.velocity!=velocity or b.thrown_at!=thrown_at or b.mode!=data[i+25] or b.flight_time()<=0.
-		b.start = launch
-		b.velocity = velocity
-		b.owner = data[i+24]
-		b.mode = data[i+25]
-		b.thrown_at = thrown_at
-		b.reflected_at = thrown_at if b.mode>=2 else -1.
-		b.age = data.decode_u16(i+28)/60.
-		if changed:
-			b.rebuild()
-		i += BOMB_BYTES
-	while game.clouds.size() < cloud_count:
-		game.clouds.append(Game.Cloud.new())
-	game.clouds.resize(cloud_count)
-	for c in game.clouds:
-		c.p = _vector(data, i)
-		c.owner = data[i+12]
-		c.airborne = bool(data[i+13])
-		c.pulse = data.decode_half(i+14)
-		c.left = data.decode_float(i+16)
-		i += CLOUD_BYTES
+	_snapshot_sweep_id = res.snapshot_sweep_id
 
 static func addresses() -> String:
 	var ips := PackedStringArray()

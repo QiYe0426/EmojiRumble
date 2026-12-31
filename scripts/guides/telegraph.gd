@@ -3,7 +3,7 @@ extends MeshInstance3D
 ## visual clock is reconstructed from timers replicated to both peers.
 const Rules = preload("res://scripts/sim/match.gd")
 const Cover = preload("res://scripts/sim/cover.gd")
-const Land = preload("res://scripts/sim/island.gd")
+const Land = preload("res://scripts/sim/island_geo.gd")
 const VolumeGuide = preload("res://scripts/guides/volume_guide.gd")
 var _wire := VolumeGuide.new()
 const FRIEND := Color("#28eaff")
@@ -157,7 +157,7 @@ func update(game: Rules, me: int, show_attacks:=true,preview_axis:=Vector3.ZERO)
 					continue
 				at=f.p+Vector3.UP+Rules.straight_offset(f,attack,Rules.attack_axis(f),game.players)
 			var chest := player.p+Vector3.UP
-			if at.distance_to(chest)>Rules.contact_radius(attack) or not Rules._clear_line(at,chest) or not Rules._clear_line(f.p+Vector3.UP,chest):
+			if at.distance_to(chest)>Rules.contact_radius(attack) or not Rules.clear_line_between(at,chest) or not Rules.clear_line_between(f.p+Vector3.UP,chest):
 				continue
 		soonest = eta
 		threat = f

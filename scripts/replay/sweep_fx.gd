@@ -30,11 +30,12 @@ func sample(cut,cam:Camera3D) -> void:
 	else:
 		# The opening is the impact itself. Keep a single wavefront and
 		# let it dissipate behind the bodies instead of firing anew per cut.
-		var start:float=[.28,.0,.24,.147,.32,.17][skin]
-		var end:float=[.62,.0,.52,.48,.78,.63][skin]
+		var visual_idx := posmod(skin, HUES.size())
+		var start:float=[.28,.0,.24,.147,.32,.17][visual_idx]
+		var end:float=[.62,.0,.52,.48,.78,.63][visual_idx]
 		var phase:=lerpf(start,end,clampf(age/last,0.,1.))
 		phase=lerpf(phase,.94,tail)
-		var strength:float=[.68,1.,.20,.12,.56,.20][skin]
+		var strength:float=[.68,1.,.20,.12,.56,.20][visual_idx]
 		_weight*=lerpf(.81,strength,smoothstep(.07,.46,age))
 		Skills.draw(self,skin,p,shot.facing,cut.extent,phase)
 	for i in cut.count:
@@ -48,7 +49,8 @@ func sample(cut,cam:Camera3D) -> void:
 
 func _contact_fx(shot:Rules.Sweep,hit:Rules.Contact,center:Vector3,t:float) -> void:
 	var skin:=shot.skin
-	var hue:Color=HUES[skin]
+	var visual_idx:=posmod(skin,HUES.size())
+	var hue:Color=HUES[visual_idx]
 	var a:=hit.source+Vector3.UP
 	var b:=hit.at+Vector3.UP
 	var ray:=b-a
@@ -100,6 +102,6 @@ func _contact_fx(shot:Rules.Sweep,hit:Rules.Contact,center:Vector3,t:float) -> v
 		elif skin==1:
 			_stamp(WEDGE,at,_eye.cross(side)*r*1.9,side*r*.68,Skills.VIOLET,alpha)
 		else:
-			_stamp(MOTIFS[skin],at,_right*r,_up*r,hue,alpha)
+			_stamp(MOTIFS[visual_idx],at,_right*r,_up*r,hue,alpha)
 		if i%2==0:
 			_stamp(TWINKLE,at+side*.23,_right*r*.69,_up*r*1.24,WHITE,alpha)

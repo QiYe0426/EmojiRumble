@@ -2,7 +2,7 @@ extends MeshInstance3D
 ## The fan shows acquisition reach. The much smaller contact sphere at the
 ## end of the dotted track is the area ultimately tested for damage.
 const Rules = preload("res://scripts/sim/match.gd")
-const Land = preload("res://scripts/sim/island.gd")
+const Land = preload("res://scripts/sim/island_geo.gd")
 const HEIGHT_SIZE := 193
 const VolumeGuide = preload("res://scripts/guides/volume_guide.gd")
 var _wire := VolumeGuide.new()
@@ -320,7 +320,7 @@ func predict_punch(game: Rules, user: Rules.Fighter, facing: Vector3) -> void:
 			lead=maxi(0,ticks-1)*Rules.Bomb.DT
 		var bomb:=game.first_bomb(user,line,lead)
 		if bomb:
-			if Rules._clear_line(start,bomb.position()):
+			if Rules.clear_line_between(start,bomb.position()):
 				bomb_target=bomb
 				_contact=bomb.position(lead)
 			return
@@ -332,7 +332,7 @@ func predict_punch(game: Rules, user: Rules.Fighter, facing: Vector3) -> void:
 		var chest:=other.p+Vector3.UP
 		if _contact.distance_squared_to(chest)>radius*radius or not game.visible_to(user,other.p):
 			continue
-		if not Rules._clear_line(start,chest) or not Rules._clear_line(_contact,chest):
+		if not Rules.clear_line_between(start,chest) or not Rules.clear_line_between(_contact,chest):
 			continue
 		if other==focus:
 			locked_id=other.id

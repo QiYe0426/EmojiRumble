@@ -1,0 +1,1054 @@
+extends RefCounted
+## In-match HUD renderer: battle roster, personal damage ring, radar/storm map,
+## live standings table, crosshair & punch rings, action meters, sweep replay,
+## and victory banner.
+
+const Game = preload("res://scripts/sim/match.gd")
+const Face = preload("res://scripts/fighter/fighter_view.gd")
+const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
+const IceProjection = preload("res://scripts/guides/ice_projection.gd")
+const Pick = preload("res://scripts/sim/ability_target.gd")
+const Room = preload("res://scripts/net/room.gd")
+const LocalControls = preload("res://scripts/app/local_controls.gd")
+
+const INK := Color("142b51")
+const PAPER := Color("fcfeff")
+const LEMON := Color("ffe054")
+const AQUA := Color("62e9f9")
+const CORAL := Color("ff6371")
+const SHADE := Color(0.018, 0.053, 0.16, 0.26)
+const NIGHT := Color("0e1940")
+const ICE := Color("addefa")
+const SLOT_SHADOW := Color("080f30")
+const C := Vector2(720, 405)
+const MAP_CENTER := Vector2(1286, 153)
+const MAP_RADIUS := 118.0
+const RANK_BANNER_X := 864.0
+const ACTION_Y := 740.0
+
+var _stealth_edge: ImageTexture
+var _punch_glow: GradientTexture2D
+
+
+func draw_storm_map(ui, game: Game, id: int) -> void:
+	var root = ui.root
+	var center := Pick.CENTER
+	var r := Pick.RADIUS
+	var angle: float = root.storm_angle
+	var cursor: Vector2 = root.storm_cursor
+	var valid := Pick.map_point(cursor, angle).is_finite()
+	var violet := Color("ca9bff")
+	var projection := Transform2D(angle, center).scaled_local(Vector2.ONE * r / Game.Terrain.RADIUS)
+	ui.draw_rect(Rect2(Vector2.ZERO, C * 2.), Color(.028, .019, .107, .88))
+	ui.draw_circle(center, r + 12., Color("38255c"), true, -1, true)
+	ui.draw_circle(center, r + 6., violet, false, 2.5, true)
+	ui.draw_set_transform(center, angle)
+	ui.draw_texture_rect(ui.map_texture, Rect2(-Vector2.ONE * r, Vector2.ONE * r * 2.), false)
+	ui.draw_set_transform(Vector2.ZERO, 0.)
+	var reach := r * Game.VORTEX_RADIUS / Game.Terrain.RADIUS
+	for g in game.players:
+		if g.active and g.vortex_left > 0.:
+			ui.draw_circle(projection * Vector2(g.vortex_center.x, g.vortex_center.z), reach, Color(.16, .04, .28, .5), true, -1, true)
+	if valid:
+		ui.draw_circle(cursor, reach, Color(.19, .04, .37, .53), true, -1, true)
+		ui.draw_circle(cursor, reach, Color("562b83"), false, 6., true)
+		ui.draw_circle(cursor, reach, Color("efdeff"), false, 2., true)
+		for i in 24:
+			var a: float = i * TAU / 24. + root.t * .18
+			ui.draw_arc(cursor, reach - 8., a, a + .16, 8, violet, 3., true)
+	for g in game.players:
+		if not g.active or g.dead > 0. or g.id == id or g.stealth > 0. or not game.visible_to(game.players[id], g.p):
+			continue
+		var at := projection * Vector2(g.p.x, g.p.z).limit_length(Game.Terrain.RADIUS)
+		ui.face(at, 13., g.skin, INK, 3.)
+	var own := game.players[id].p
+	var marker := projection * Vector2(own.x, own.z).limit_length(Game.Terrain.RADIUS)
+	ui.face(marker, 17., game.players[id].skin, LEMON, 3.)
+	ui.text("我", marker + Vector2(0, 33), 18, LEMON, 4)
+	if valid:
+		ui.draw_circle(cursor, 7., PAPER, false, 2., true)
+		for v: Vector2 in [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]:
+			ui.draw_line(cursor + v * 10., cursor + v * 19., PAPER, 2.5, true)
+	ui.text("黑色龙卷风", Vector2(720, 48), 38, PAPER, 5, Color("361d62"), true)
+	ui.text("持续 %d 秒    ·    风暴内视野 %d 米    ·    小恶魔免疫" % [Game.VORTEX_DURATION, Game.VORTEX_SIGHT], Vector2(720, 88), 19, violet, 3)
+	ui.box(Vector2(720, 757), Vector2(464, 54), Color("271943"), 26, 2, violet)
+	ui.text("左键放置" if valid else "请选择岛内位置", Vector2(615, 756), 21, LEMON if valid else CORAL)
+	ui.text("右键 / Esc 取消", Vector2(816, 756), 21, PAPER)
+
+
+func _radar_storm(ui, eye: Vector2, reach: float, immune: bool) -> void:
+	var fill := Color(.1, .024, .22, .54 if immune else 1.)
+	var edge := Color("d7a3ff")
+	var d := eye.distance_to(MAP_CENTER)
+	if d + reach <= MAP_RADIUS:
+		ui.draw_circle(eye, reach, fill, true, -1, true)
+		ui.draw_circle(eye, reach, edge, false, 2., true)
+		return
+	var direction := (eye - MAP_CENTER).angle()
+	var arc := acos(clampf((d * d + reach * reach - MAP_RADIUS * MAP_RADIUS) / (2. * d * reach), -1., 1.))
+	var coast := acos(clampf((d * d + MAP_RADIUS * MAP_RADIUS - reach * reach) / (2. * d * MAP_RADIUS), -1., 1.))
+	var points := PackedVector2Array()
+	for i in 49:
+		points.append(eye - Vector2.from_angle(direction + arc * (i / 24. - 1.)) * reach)
+	for i in range(1, 24):
+		points.append(MAP_CENTER + Vector2.from_angle(direction + coast * (i / 12. - 1.)) * MAP_RADIUS)
+	ui.draw_colored_polygon(points, fill)
+	ui.draw_arc(eye, reach, direction + PI - arc, direction + PI + arc, 49, edge, 2., true)
+
+
+func _landing_map(ui, foot: Vector3, angle: float) -> void:
+	const R := 75.
+	const REACH := Game.VORTEX_LANDING_SIGHT
+	const ISLAND := Game.Terrain.RADIUS
+	var here := Vector2(foot.x, foot.z)
+	var patch: PackedVector2Array = Transform2D.IDENTITY.scaled(Vector2.ONE * REACH) * ui.circle
+	if here.length() + REACH > ISLAND:
+		var island: PackedVector2Array = Transform2D(0., -here).scaled_local(Vector2.ONE * ISLAND) * ui.circle
+		var coast := Geometry2D.intersect_polygons(patch, island)
+		patch = coast[0] if not coast.is_empty() else PackedVector2Array()
+	ui.draw_circle(MAP_CENTER, R + 5., Color("271943"), true, -1, true)
+	ui.draw_circle(MAP_CENTER, R, Color("1f6cbd"), true, -1, true)
+	if patch.size() >= 3:
+		var projection := Transform2D(angle, MAP_CENTER).scaled_local(Vector2.ONE * (R / REACH))
+		var uv := Transform2D(0., Vector2.ONE * .5 + here / (2. * ISLAND)).scaled_local(Vector2.ONE / (2. * ISLAND))
+		ui.draw_colored_polygon(projection * patch, Color(1., 1., .76), uv * patch, ui.map_texture)
+	ui.draw_circle(MAP_CENTER, R + 1., Color("ca9bff"), false, 2., true)
+	for i in range(1, int(REACH)):
+		ui.draw_circle(MAP_CENTER, R * i / REACH, Color(1., 1., 1., .28), false, 1.2, true)
+	ui.draw_colored_polygon(PackedVector2Array([MAP_CENTER + Vector2(0, -20), MAP_CENTER + Vector2(-6, -11), MAP_CENTER + Vector2(6, -11)]), LEMON)
+	ui.draw_circle(MAP_CENTER, 9., INK, true, -1, true)
+	ui.draw_circle(MAP_CENTER, 6., LEMON, true, -1, true)
+	ui.text("脚下半径 %d 米" % REACH, MAP_CENTER + Vector2(0, 97), 18, PAPER, 3)
+
+
+func _radar(ui, game: Game, id: int) -> void:
+	var viewer := game.players[id]
+	var ahead: Vector3 = ui.root.view_forward()
+	var angle := -atan2(ahead.x, -ahead.z)
+	if game.blinded(viewer):
+		var label := MAP_CENTER + Vector2.UP * 108.
+		ui.box(label, Vector2(220, 42), Color("271943"), 18, 2, Color("ca9bff"))
+		ui.text("风暴中  ·  视野 %d 米" % Game.VORTEX_SIGHT, label, 20, PAPER)
+		if not viewer.grounded:
+			_landing_map(ui, viewer.p, angle)
+		return
+	var projection := Transform2D(angle, MAP_CENTER).scaled_local(Vector2.ONE * (MAP_RADIUS / Game.Terrain.RADIUS))
+	var half := Vector2.ONE * MAP_RADIUS
+	ui.draw_circle(MAP_CENTER + Vector2(0, 3), MAP_RADIUS + 8, INK, true, -1, true)
+	ui.draw_circle(MAP_CENTER, MAP_RADIUS + 8, INK, true, -1, true)
+	ui.draw_circle(MAP_CENTER, MAP_RADIUS + 4, Color("b4efff"), true, -1, true)
+	ui.draw_circle(MAP_CENTER, MAP_RADIUS + 2, Color("268ba6"), true, -1, true)
+	ui.draw_set_transform(MAP_CENTER, angle)
+	ui.draw_texture_rect(ui.map_texture, Rect2(-half, half * 2), false)
+	ui.draw_set_transform(Vector2.ZERO, 0)
+	for g in game.players:
+		if not g.active or g.vortex_left <= 0.:
+			continue
+		var eye := projection * Vector2(g.vortex_center.x, g.vortex_center.z)
+		var reach := MAP_RADIUS * Game.VORTEX_RADIUS / Game.Terrain.RADIUS
+		_radar_storm(ui, eye, reach, viewer.skin == 1)
+	for pad: Vector2 in Game.Terrain.PADS:
+		if not game.visible_to(viewer, Vector3(pad.x, 0., pad.y)):
+			continue
+		var at := projection * pad
+		ui.draw_circle(at, 7, INK, true, -1, true)
+		ui.draw_circle(at, 5.8, AQUA, false, 1.9, true)
+		ui.draw_polyline(PackedVector2Array([at + Vector2(-3, 1.6), at - Vector2(0, 1.8), at + Vector2(3, 1.6)]), AQUA, 1.9, true)
+	for d in game.drops:
+		if d.delay <= 0 and game.visible_to(viewer, d.p):
+			ui.map_item(projection * Vector2(d.p.x, d.p.z), d.kind)
+	var p := game.players[id].p
+	var origin := projection * Vector2(p.x, p.z).limit_length(Game.Terrain.RADIUS)
+	for g in game.players:
+		if not g.active or g.dead > 0 or g.id == id or g.stealth > 0. or not game.visible_to(viewer, g.p):
+			continue
+		var pos := projection * Vector2(g.p.x, g.p.z).limit_length(Game.Terrain.RADIUS)
+		var face := Vector2(g.facing.x, g.facing.z).rotated(angle).normalized()
+		if face.is_zero_approx():
+			face = Vector2.UP
+		var wing := face.orthogonal() * 5.2
+		var base := pos + face * 3.1
+		var accent := Face.tint(g.skin)
+		ui.draw_colored_polygon(PackedVector2Array([base - wing, pos + face * 13.1, base + wing]), INK)
+		ui.draw_circle(pos, 7.1, INK, true, -1, true)
+		ui.draw_colored_polygon(PackedVector2Array([base - wing * .63, pos + face * 11.1, base + wing * .63]), PAPER)
+		ui.draw_circle(pos, 5.1, accent, true, -1, true)
+		if g.p.distance_to(p) < 4.4 and ahead.dot(g.p - p) < -0.35:
+			var direction := Vector2(g.p.x - p.x, g.p.z - p.z).rotated(angle).normalized()
+			var marker := Vector2(720, 515) + direction * 146
+			var edge := direction.orthogonal() * 11
+			ui.draw_colored_polygon(PackedVector2Array([marker + direction * 18, marker - edge, marker + edge]), INK)
+			ui.draw_colored_polygon(PackedVector2Array([marker + direction * 13, marker - edge * 0.69 + direction * 2, marker + edge * 0.69 + direction * 2]), accent)
+	var tip := PackedVector2Array([origin + Vector2(0, -12), origin + Vector2(9, 9), origin + Vector2(0, 5), origin + Vector2(-9, 9)])
+	ui.draw_colored_polygon(tip, LEMON)
+	tip.append(tip[0])
+	ui.draw_polyline(tip, INK, 2.6, true)
+	ui.draw_line(origin + Vector2(0, -7), origin + Vector2(0, 1), PAPER, 2.2, true)
+
+
+func _overhead(ui, f: Game.Fighter, at: Vector2, occupied: Array[Rect2], valid: bool, locked: bool, finish: bool, highlighted: bool = false) -> void:
+	var root = ui.root
+	var status: String = ui.control_status(f)
+	var tone := LEMON
+	if status != "":
+		tone = ui.control_tint(f)
+	elif Game.armored(f):
+		status = "霸体"
+	elif f.skin == 3 and f.cast_pending:
+		status = "蓄力"
+		tone = AQUA
+	elif f.poisoned > 0:
+		status = "中毒"
+		tone = Color("cdff50")
+	var title: String = root.player_name(f.id) if f.human else ""
+	var percent := "%d%%" % f.hp
+	var flash := smoothstep(0.18, 0.44, ui.pulse[f.id])
+	var fs := 21 + roundi(flash * 5)
+	var pct_width := maxf(61, -2.0 * ui.text_offset(percent, fs, true).x + 18) + (60 if finish else 0)
+	var width := maxf(pct_width, minf(136, -2.0 * ui.text_offset(title, 17).x))
+	if status != "":
+		width = maxf(width, 90)
+	var size_px := Vector2(width + 12, 36 + 23 * int(title != "") + 23 * int(status != ""))
+	var plate := Rect2(at - Vector2(size_px.x * 0.5, size_px.y - 8), size_px)
+	plate.position.x = clampf(plate.position.x, 6, 1434 - size_px.x)
+	for i in occupied.size():
+		var moved := false
+		for prev in occupied:
+			if plate.intersects(prev):
+				plate.position.y = prev.position.y - size_px.y - 1
+				moved = true
+		if not moved:
+			break
+	if plate.position.y < 0:
+		plate.position.y = maxf(0, at.y - size_px.y + 8)
+	occupied.append(plate)
+	var p := Vector2(plate.get_center().x, plate.end.y - 18)
+	if plate.end.y < at.y - 5:
+		ui.draw_line(at - Vector2(0, 5), Vector2(at.x, plate.end.y), Color(PAPER, .68), 1.5, true)
+	ui.box(p, Vector2(pct_width, 32), INK, 15, 3 if highlighted else (2 if valid else 0), AQUA if highlighted else (LEMON if locked else CORAL))
+	ui.text(percent, p - Vector2(30 if finish else 0, 1), fs, ui.percent_color(f), 0, INK, true)
+	if finish:
+		var chip := p + Vector2(pct_width * .5 - 33, 0)
+		ui.box(chip, Vector2(58, 24), Color("ff8b81"), 11)
+		ui.text("%d/100" % root.game.players[root.me].hunt_damage[f.id], chip - Vector2(0, 1), 15, NIGHT, 0, INK, true)
+	if title != "":
+		ui.fitted(title, p - Vector2(0, 29), 136, 17, PAPER, 5)
+	if status != "":
+		ui.text(status, Vector2(p.x, plate.position.y + 11), 18, tone, 5)
+	if f.power > 0.14:
+		ui.box(p + Vector2(0, 17), Vector2((pct_width - 12) * f.power, 4), Color("ff9b24"), 2)
+	if f.bolt > 0:
+		ui.map_item(p + Vector2(pct_width * 0.5 + 9, -15), Game.BOLT)
+	if locked:
+		for sign_x in [-1, 1]:
+			var side := p + Vector2((pct_width * 0.5 + 11) * sign_x, 0)
+			ui.draw_colored_polygon(PackedVector2Array([side + Vector2(0, -8), side + Vector2(0, 8), side - Vector2(9 * sign_x, 0)]), INK)
+			ui.draw_colored_polygon(PackedVector2Array([side + Vector2(0, -5), side + Vector2(0, 5), side - Vector2(6 * sign_x, 0)]), LEMON)
+
+
+func _slot(ui, game: Game, f: Game.Fighter, status: String) -> void:
+	var root = ui.root
+	var special := Vector2(C.x, ACTION_Y)
+	if f.held == Game.BOMB and f.dead <= 0:
+		var spot := Vector2(1266, ACTION_Y)
+		var hint := "高抛 · 二次弹跳" if root.throw_distance() >= Game.HIGH_THROW else "低抛 · 贴地滚动"
+		ui.box(spot, Vector2(282, 86), INK, 24)
+		ui.box(spot + Vector2(-90, 0), Vector2(56, 54), LEMON, 15)
+		ui.fitted(root.controls.primary("use"), spot + Vector2(-90, 0), 48, 28, INK, 0, true)
+		var remaining := maxf(.0, Game.BOMB_FUSE - f.bomb_age)
+		ui.text("投掷  %.1f 秒" % maxf(.1, remaining), spot + Vector2(32, -16), 23, CORAL if remaining < 1.5 else PAPER)
+		var width := 238. * remaining / Game.BOMB_FUSE
+		ui.draw_line(spot + Vector2(-119, 35), spot + Vector2(-119 + width, 35), CORAL if remaining < 1.5 else LEMON, 4., true)
+		ui.fitted(hint, spot + Vector2(32, 15), 185, 17, Color("b6e4ff"))
+	var cloaked := f.stealth > 0. and f.dead <= 0.
+	var blink := f.ice_steps > 0
+	var storm := Game.vortex_ready(f)
+	var in_wind := Game.vortex_dash(f)
+	var ready := f.ledge == 0 and f.frozen <= 0. and ((f.skill_cd <= 0 and (f.vortex_left <= 0 or in_wind)) or storm or blink)
+	var aiming: bool = root.preview_skin == f.skin or (f.skin == 3 and f.cast_pending)
+	var rim := Color("d3a1ff") if cloaked or storm or f.vortex_left > 0. else (AQUA if aiming or blink else Color("43648c"))
+	ui.box(special + Vector2(0, 4), Vector2(282, 86), SLOT_SHADOW, 23)
+	ui.box(special, Vector2(282, 86), Color("361d62") if cloaked else INK, 23, 2, rim)
+	ui.box(special + Vector2(-90, 0), Vector2(56, 54), Face.tint(f.skin).lightened(0.23) if ready else Color("365573"), 15)
+	ui.fitted(root.controls.primary("skill"), special + Vector2(-90, 0), 48, 28, INK if ready else PAPER, 0, true)
+	if f.skin == 1 and f.vortex_left <= 0.:
+		for i in Game.VORTEX_COST:
+			var pip := special + Vector2(-88 + i * 44, -43)
+			ui.box(pip, Vector2(39, 11), Color("eca9ff") if i < f.devil_energy else Color("53628f"), 5, 2, INK)
+	var hero_def = Game.hero(f.skin)
+	if f.frozen > 0. or f.ledge != 0:
+		var title: String = "黑色龙卷风" if storm else ("冰闪  ×%d" % f.ice_steps if blink else hero_def.skill_name)
+		ui.text(title, special + Vector2(30, -12), 23, PAPER)
+		ui.fitted("抓边中 · 不能使用" if f.ledge != 0 else "冻结中 · 不能使用", special + Vector2(30, 16), 186, 17, ICE)
+		_slot_status(ui, game, f, status)
+		return
+	if storm or f.vortex_left > 0. or blink:
+		var title := "黑色龙卷风"
+		var caption := "能量已满  ·  打开地图"
+		if blink:
+			title = "冰闪  ×%d" % f.ice_steps
+			caption = ("准星落地" if root.step_spot.is_finite() else "请瞄准岛内") + "  ·  %.1f 秒" % f.skill_cd
+		elif not storm:
+			title = "风暴  %.1f 秒" % f.vortex_left
+			caption = "返回风暴内冲刺" if not in_wind else ("松开穿墙冲刺" if aiming else ("穿墙冲刺  ·  就绪" if ready else "穿墙冲刺  ·  %.1f 秒" % f.skill_cd))
+		ui.text(title, special + Vector2(30, -12), 23, LEMON if ready else PAPER)
+		ui.fitted(caption, special + Vector2(30, 16), 186, 17, rim)
+		_slot_status(ui, game, f, status)
+		return
+	if cloaked:
+		ui.text("隐身  %.1f 秒" % maxf(.1, f.stealth), special + Vector2(30, -15), 23, PAPER, 0, INK, true)
+		var prompt := "松开 %s · 穿墙冲刺" if root.preview_skin == 1 else "按住 %s · 查看范围"
+		ui.fitted(prompt % root.controls.primary("skill"), special + Vector2(30, 13), 184, 18, Color("e5caff"))
+		var extent := 238. * clampf(f.stealth / Game.STEALTH_TIME, 0., 1.)
+		ui.draw_line(special + Vector2(-119, 33), special + Vector2(-119 + extent, 33), Color("d6a1ff"), 4., true)
+		_slot_status(ui, game, f, status)
+		return
+	ui.text(hero_def.skill_name, special + Vector2(30, -12), 23, LEMON if ready else PAPER)
+	if f.skin == 3 and f.cast_pending:
+		var freeze := Game.ice_duration(f.ice_charge)
+		var hint_ice := "松开减速 50%" if freeze <= 0. else "松开冻结 %.1f 秒" % freeze
+		ui.fitted(hint_ice, special + Vector2(30, 16), 186, 18, AQUA)
+	elif root.preview_skin == f.skin:
+		ui.fitted("松开 %s 释放" % root.controls.primary("skill"), special + Vector2(30, 16), 186, 18, AQUA)
+	elif f.cast_pending:
+		var progress := clampf((f.cast_length - f.cast) / maxf(hero_def.cast_delay, 0.001), 0., 1.)
+		ui.box(special + Vector2(30, 16), Vector2(130, 8), Color("365573"), 4)
+		if progress > 0:
+			ui.box(special + Vector2(-35 + 65 * progress, 16), Vector2(130 * progress, 8), LEMON, 4)
+	else:
+		var detail := "就绪" if ready else "%.1f 秒" % maxf(.1, f.skill_cd)
+		if f.skin == 0:
+			detail += "  ·  撞墙晕眩 1 秒"
+		elif f.hunt > 0.:
+			detail = "斩杀窗口 %.1f 秒" % f.hunt
+		elif ready and f.skin == 1:
+			detail = "隐身 %d 秒 · 再按穿墙" % Game.STEALTH_TIME
+		elif ready and f.skin == 3:
+			detail = "点按减速 · 长按冻结"
+		elif ready and f.skin == 2 and (Game.hard_controlled(f) or f.hitstop > 0.):
+			detail = "可反击"
+		ui.fitted(detail, special + Vector2(30, 16), 186, 17, Color("b6e4ff"))
+	_slot_status(ui, game, f, status)
+
+
+func _slot_status(ui, game: Game, f: Game.Fighter, status: String) -> void:
+	var root = ui.root
+	if f.dead > 0:
+		return
+	if f.combo_left > 0 and f.combo >= 2:
+		ui.text("%d 连击！" % f.combo, Vector2(138, 343), 32, LEMON, 8, INK, true)
+	if f.poisoned > 0:
+		ui.text("中毒  +7%", Vector2(166, 303), 24, Color("c6ff34"), 6, INK, true)
+	if f.ledge != 0:
+		if f.ledge == 1:
+			ui.box(Vector2(720, 650), Vector2(294, 46), INK, 20, 2, AQUA)
+			ui.fitted("%s 上拉  ·  反向松手" % root.controls.primary("jump"), Vector2(720, 650), 266, 22, AQUA)
+		return
+	if status != "" or f.stun > 0 or f.cast > 0.065 or f.cast_pending or f.diving or f.dive_recovery > 0:
+		return
+	if f.carrying >= 0 or game.nearby_ice(f, true):
+		var throw_key: String = root.controls.primary("throw")
+		var text_ice := throw_key + "   举起冰块"
+		if f.carrying >= 0:
+			text_ice = throw_key + "   投出冰块   %.1f s" % maxf(.1, game.players[f.carrying].frozen)
+			_ice_path(ui, f)
+		ui.box(Vector2(720, 650), Vector2(250, 46), INK, 20, 2, AQUA)
+		ui.fitted(text_ice, Vector2(720, 650), 226, 22, AQUA)
+
+
+func _ice_path(ui, f: Game.Fighter) -> void:
+	var root = ui.root
+	var aim: Vector3 = root.view_forward()
+	var start := f.p + Vector3.UP * 1.90 + aim * 0.16
+	var previous := start
+	var v := Game.ice_velocity(aim)
+	for i in range(2, 47, 2):
+		var t := i / 60.0
+		var pos := start + v * t - Vector3.UP * (Game.GRAVITY * 0.5 * t * (t + 1.0 / 60.0))
+		if Game.Cover.occupied(pos) or pos.y < Game.Cover.floor_at(pos, previous.y + 0.08, 0.24):
+			break
+		previous = pos
+		var center := pos + Vector3.UP
+		if i > 4 and root.camera.is_position_in_frustum(center):
+			var s: Vector2 = root.camera.unproject_position(center)
+			ui.draw_circle(s, 5.0, INK, true, -1, true)
+			ui.draw_circle(s, 3.3, AQUA, true, -1, true)
+
+
+func _action_meter(ui, x: int, key: String, label: String, cooldown: float, duration: float,
+		color: Color, active: bool = false) -> void:
+	var center := Vector2(x, ACTION_Y + 5)
+	var fill := 1.0 - clampf(cooldown / duration, 0., 1.)
+	var key_size := 38 if key.length() > 1 else 27
+	ui.box(center + Vector2(0, 4), Vector2(146, 74), SLOT_SHADOW, 20)
+	ui.box(center, Vector2(146, 74), INK, 20, 2, color if active else Color("43648c"))
+	ui.box(center + Vector2(-34, -6), Vector2(key_size + 6, 31), color if active or fill >= 1. else Color("355374"), 9)
+	ui.fitted(key, center + Vector2(-34, -7), key_size + 2, 17, INK if active or fill >= 1. else PAPER, 0, true)
+	ui.text(label, center + Vector2(25, -6), 20, color if active else PAPER)
+	ui.box(center + Vector2(0, 21), Vector2(112, 5), Color("355374"), 3)
+	if fill > 0.:
+		ui.box(center + Vector2(56 * (fill - 1), 21), Vector2(112 * fill, 5), color, 3)
+
+
+func _match_point_stars(ui, p: Vector2, age: float) -> void:
+	var at := p + Vector2(-35, -1)
+	var pulse := sin(age * TAU / 2.1)
+	ui.star_sprite(at + Vector2(5, -17), 7.2 + .9 * pulse, .28)
+	ui.star_sprite(at + Vector2(-10, 13), 6.4 - .8 * pulse, -.28)
+	ui.star_sprite(at + Vector2(8, 14), 5.6 + .65 * pulse, .15)
+	ui.star_sprite(at, 14.5 + pulse, -.18 + .08 * pulse)
+	ui.star(at + Vector2(-12, -12), 4. + 1.3 * sin(age * 7.), PAPER, -PI * .5, 4)
+	ui.star(at + Vector2(14, -21), 3.3 + sin(age * 8.), PAPER, -PI * .5, 4)
+
+
+func _roster_name(ui, s: String, p: Vector2, own: bool) -> void:
+	const WIDTH := 103.
+	var size_px := 17
+	var width: float = -2. * ui.text_offset(s, size_px).x
+	if width > WIDTH:
+		size_px = maxi(14, floori(size_px * WIDTH / width))
+		width = -2. * ui.text_offset(s, size_px).x
+	ui.draw_set_transform(p, 0, Vector2(minf(1., WIDTH / maxf(1., width)), 1.))
+	ui.text(s, Vector2.ZERO, size_px, LEMON if own else PAPER)
+	ui.draw_set_transform(Vector2.ZERO, 0)
+
+
+func _battle_roster(ui, game: Game, me: int) -> void:
+	var root = ui.root
+	var left := ceili(game.player_count * .5)
+	const STEP := 112.
+	for side: int in [-1, 1]:
+		var n := left if side < 0 else game.player_count - left
+		if n <= 0:
+			continue
+		var length := STEP * n
+		var at := Vector2(C.x + side * (99. + length * .5), 61)
+		ui.box(at, Vector2(length, 108), Color(INK, .88), 19)
+		for i in n:
+			var f := game.players[left - 1 - i if side < 0 else left + i]
+			if not f.active:
+				continue
+			var p := Vector2(C.x + side * (155. + i * STEP), 37)
+			if i > 0:
+				var divider := p.x - side * STEP * .5
+				ui.draw_line(Vector2(divider, 22), Vector2(divider, 100), Color(PAPER, .15), 1.)
+			var own := f.id == me
+			var out := f.dead > 0.
+			var point := Game.match_point(f)
+			var rim := LEMON if own or point else (CORAL if out else Color("ccedff"))
+			if point:
+				ui.draw_circle(p, 30., Color(LEMON, .24 + .07 * sin(root.t * 4.)), true, -1, true)
+			ui.face(p, 24., f.skin, rim, 3. if own or point else 2.)
+			if point:
+				ui.portrait_glint(p, 24., ui.point_age[f.id])
+			if out:
+				ui.draw_circle(p, 24., Color(INK, .74), true, -1, true)
+				var elapsed := 1. - clampf(f.dead / Game.KO_TIME, 0., 1.)
+				ui.draw_arc(p, 25., -PI * .5, -PI * .5 + TAU * elapsed, 44, AQUA, 3., true)
+				ui.text("%.1f" % maxf(.1, f.dead), p, 21, PAPER, 3, INK, true)
+			if point:
+				_match_point_stars(ui, p, ui.point_age[f.id])
+			if own:
+				var tag := p + Vector2(23, -17)
+				ui.draw_circle(tag, 12., INK, true, -1, true)
+				ui.draw_circle(tag, 10., LEMON, true, -1, true)
+				ui.text("我", tag, 13, INK, 0, INK, true)
+			_roster_name(ui, root.player_name(f.id), p + Vector2(0, 37), own)
+			var badge := p + Vector2(0, 61)
+			ui.box(badge, Vector2(100 if point else 78, 24), SLOT_SHADOW, 12, 2 if own else 0, rim)
+			if point:
+				var label := badge - Vector2(29, 0)
+				ui.box(label, Vector2(42, 24), LEMON, 11)
+				ui.text("赛点", label, 15, INK, 0, INK, true)
+				badge.x += 20.
+			if out:
+				ui.text("复活中", badge, 15, Color("ffaaa6"), 0, INK, true)
+			else:
+				ui.fitted("%d%%" % f.hp, badge, 53. if point else 68., 19, ui.percent_color(f), 0, true)
+	var timer := Vector2(C.x, 50)
+	var remaining := ceili(game.clock)
+	ui.box(timer + Vector2(0, 4), Vector2(188, 72), SLOT_SHADOW, 28)
+	ui.box(timer, Vector2(188, 72), INK, 28, 2, Color("527498"))
+	ui.text("%02d:%02d" % [floori(remaining / 60.), remaining % 60], timer - Vector2(0, 1), 38, LEMON if remaining <= 15 else PAPER, 0, INK, true)
+
+
+func _ranking_hint(ui, game: Game) -> void:
+	var root = ui.root
+	var p := MAP_CENTER + Vector2(0, MAP_RADIUS + 39.)
+	var active: bool = root.ranking_open
+	ui.box(p, Vector2(158, 42), INK, 21, 2 if active else 0, AQUA)
+	ui.box(p - Vector2(43, 0), Vector2(46, 25), AQUA if active else PAPER, 7)
+	ui.text("Tab", p - Vector2(43, 0), 16, INK, 0, INK, true)
+	ui.text("松开收起" if active else "实时排行", p + Vector2(27, 0), 18, PAPER)
+	if root.room.mode != Room.SINGLE:
+		var total := 0
+		for g in game.players:
+			total += int(g.active and g.human)
+		ui.text("联机  %d / %d" % [total, game.player_count], p + Vector2(0, 39), 18, PAPER, 5)
+
+
+func draw_live_table(ui, game: Game, me: int) -> void:
+	var root = ui.root
+	var ordered := game.ranking()
+	const ROW_STEP := 51.
+	var height := 108. + ordered.size() * ROW_STEP
+	var x := 297.
+	var y := 330. - height * .5
+	var center := Vector2(x, y + height * .5)
+	ui.box(center + Vector2(0, 6), Vector2(542, height), SHADE, 25)
+	ui.box(center, Vector2(542, height), Color("0e2244f2"), 25, 2, Color("59799c"))
+	for i in 3:
+		var h: float = [13., 24., 19.][i]
+		ui.box(Vector2(57 + 10 * i, y + 44 - h * .5), Vector2(7, h), LEMON, 3)
+	ui.text("实时排行", Vector2(153, y + 32), 26, PAPER, 0, INK, true)
+	ui.text("先得 %d 分获胜" % Game.LIMIT, Vector2(477, y + 32), 17, AQUA)
+	var header := y + 77.
+	ui.draw_line(Vector2(46, y + 58), Vector2(548, y + 58), Color("365579"), 1.5)
+	var muted := Color("b3cce8")
+	ui.text("名次", Vector2(70, header), 16, muted)
+	ui.text("玩家", Vector2(191, header), 16, muted)
+	ui.text("得分", Vector2(329, header), 16, LEMON)
+	ui.text("总伤害", Vector2(414, header), 16, muted)
+	ui.text("受击", Vector2(508, header), 16, muted)
+	const MEDALS := [LEMON, Color("e2edff"), Color("ffa573")]
+	for i in ordered.size():
+		var f := ordered[i]
+		var own := f.id == me
+		var row := y + 120. + ROW_STEP * i
+		ui.box(Vector2(x, row), Vector2(514, 46), Color("25476a") if own else Color("1a3455"), 13, 2 if own else 0, AQUA)
+		var rank_color: Color = MEDALS[i] if i < 3 else muted
+		ui.text(str(i + 1), Vector2(70, row), 23, rank_color, 0, INK, true)
+		ui.face(Vector2(117, row), 18., f.skin, LEMON if own else Color("95b4d4"), 2.)
+		var name_text: String = root.player_name(f.id)
+		ui.fitted(name_text, Vector2(205 if own else 218, row), 117 if own else 143, 19, PAPER)
+		if own:
+			ui.box(Vector2(277, row), Vector2(23, 23), AQUA, 8)
+			ui.text("我", Vector2(277, row), 15, INK, 0, INK, true)
+		if Game.match_point(f):
+			ui.box(Vector2(329, row), Vector2(65, 28), LEMON, 10)
+			ui.text("%d 赛点" % f.score, Vector2(329, row), 16, INK, 0, INK, true)
+		else:
+			ui.text(str(f.score), Vector2(329, row), 23, LEMON, 0, INK, true)
+		ui.fitted("%d%%" % f.damage, Vector2(414, row), 86, 20, PAPER, 0, true)
+		if f.dead > 0.:
+			ui.text("复活 %.1f" % maxf(.1, f.dead), Vector2(508, row), 16, CORAL)
+		else:
+			ui.fitted("%d%%" % f.hp, Vector2(508, row), 79, 19, ui.percent_color(f), 0, true)
+
+
+func _personal_score(ui, f: Game.Fighter, danger: bool) -> void:
+	var at := Vector2(198, 734)
+	ui.box(at + Vector2(0, 4), Vector2(350, 104), SLOT_SHADOW, 36)
+	ui.box(at, Vector2(350, 104), INK, 36, 3 if danger else 0, CORAL)
+	ui.percent_ring(f, at - Vector2(119, 0))
+	var punch := smoothstep(.18, .42, ui.pulse[f.id])
+	ui.fitted("%d%%" % f.hp, at + Vector2(-15, -2. - punch * 3), 104, 43 + roundi(8 * punch), ui.percent_color(f), 0, true)
+	ui.draw_line(at + Vector2(46, -26), at + Vector2(46, 26), Color("3f5b80"), 2., true)
+	ui.fitted(ui.root.player_name(f.id), at + Vector2(108, -16), 108., 19, PAPER)
+	for i in Game.LIMIT:
+		ui.star(at + Vector2(66 + i * 21, 15), 10.8, LEMON if i < f.score else Color("506e94"))
+	if danger:
+		ui.box(Vector2(96, 566), Vector2(142, 39), INK, 18, 2, CORAL)
+		ui.face(Vector2(47, 566), 12, 2, LEMON, 1)
+		ui.text("斩杀危险", Vector2(109, 565), 19, Color("ff958a"), 0, INK, true)
+
+
+func _announcement(ui) -> void:
+	var root = ui.root
+	var who: int = root.announcement_actor
+	var score: int = root.announcement_points
+	var elapsed: float = root.announcement_duration - root.announcement_time
+	var entry := smoothstep(0.0, 0.13, elapsed)
+	var exit := smoothstep(0.0, 0.13, root.announcement_time)
+	var reveal := minf(entry, exit)
+	var x := RANK_BANNER_X if root.ranking_open else C.x + (1 - entry) * 74
+	var center := Vector2(x, 155. - (1 - reveal) * 190.)
+	var win := score == Game.LIMIT
+	var tint := LEMON if win or score == 1 else Color("ff9060")
+	var size_px := 33 if win else 29
+	var width: float = -2.0 * ui.text_offset(root.announcement, size_px, true).x
+	var extra := clampf((width - 228) * .5, 0, 68 if root.ranking_open else 118)
+	var p := PackedVector2Array([center + Vector2(-188 - extra, -31), center + Vector2(198 + extra, -31), center + Vector2(169 + extra, 31), center + Vector2(-216 - extra, 31)])
+	ui.draw_colored_polygon(p, INK)
+	ui.draw_line(center + Vector2(-214 - extra, 31), center + Vector2(169 + extra, 31), tint, 5, true)
+	ui.face(center + Vector2(-158 - extra, 0), 28, root.game.players[who].skin, tint, 3)
+	ui.fitted(root.announcement, center + Vector2(0, -1), 228 + extra * 2, size_px, tint, 0, true)
+	ui.star(center + Vector2(143 + extra, 0), 16 + 5 * sin(PI * entry), tint, -PI / 2 + 0.4 * (1 - entry))
+	for side in [-1, 1]:
+		var flare := 1 - smoothstep(0.17, 0.51, elapsed)
+		if flare > 0.01:
+			ui.star(center + Vector2(side * (204 + extra + 29 * (1 - flare)), -13 * side), 14 * flare, PAPER, 0, 4)
+
+
+func _crosshair(ui, f: Game.Fighter, compact: bool) -> void:
+	var root = ui.root
+	var charging := f.skin == 3 and f.cast_pending
+	var sight: Vector2 = root.sight_pixel()
+	var tint := AQUA if charging else PAPER
+	var marker: Vector2 = ui.ice_reticle(f) if charging else sight
+	if f.ice_steps > 0 and Game.can_ice_step(f):
+		var valid: bool = root.step_spot.is_finite()
+		ui.draw_circle(sight, 19., AQUA if valid else Color(.8, .85, 1., .5), false, 2., true)
+		if valid:
+			ui.text("%.1f m" % f.p.distance_to(root.step_spot), sight + Vector2(0, 36), 16, AQUA, 3)
+	var radius := 19.
+	if charging and root.ice_projection.visible:
+		var ground: Vector3 = root.ice_projection.global_position
+		var cam: Camera3D = root.camera
+		if not cam.is_position_behind(ground):
+			var foot := cam.unproject_position(ground)
+			var rim := cam.unproject_position(ground + cam.basis.x * (IceProjection.RADIUS * .85))
+			var size_px := clampf(foot.distance_to(rim), radius, 92.)
+			radius = lerpf(radius, size_px, 1. - smoothstep(.17, .48, marker.distance_to(foot) / size_px))
+	if marker.distance_squared_to(sight) > 100.:
+		if marker.distance_to(sight) > 39.:
+			for d: Vector2 in [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]:
+				ui.draw_line(sight + d * 4., sight + d * 11., INK, 4., true)
+				ui.draw_line(sight + d * 4., sight + d * 10., PAPER, 2., true)
+			if marker.distance_to(sight) > radius + 40.:
+				var dir := marker.direction_to(sight)
+				var a := marker + dir * (radius + 10.)
+				var b := sight - dir * 16.
+				ui.draw_dashed_line(a, b, Color(INK, .7), 3., 6., true, true)
+				ui.draw_dashed_line(a, b, Color(AQUA, .85), 1.5, 6., true, true)
+		ui.draw_circle(sight, 3.3, INK, true, -1, true)
+		ui.draw_circle(sight, 2., PAPER, true, -1, true)
+	if not compact or charging:
+		var ticks := maxf(0., radius - 19.)
+		for direction: Vector2 in [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]:
+			ui.draw_line(marker + direction * (5. + ticks), marker + direction * (15. + ticks), INK, 4.5, true)
+			ui.draw_line(marker + direction * (6. + ticks), marker + direction * (14. + ticks), tint, 2.3, true)
+	ui.draw_circle(marker, 3.1, INK, true, -1, true)
+	ui.draw_circle(marker, 1.8, tint, true, -1, true)
+	if not charging:
+		return
+	var progress := clampf(f.ice_charge / Game.ICE_CHARGE_FULL, 0., 1.)
+	var threshold := TAU * Game.ICE_CHARGE_MIN / Game.ICE_CHARGE_FULL - PI * .5
+	var tone := LEMON if progress >= .999 else AQUA
+	ui.draw_arc(marker, radius, 0, TAU, 80, Color(INK, .62), 3.6, true)
+	ui.draw_arc(marker, radius, -PI * .5, progress * TAU - PI * .5, 80, tone, 2.4, true)
+	ui.draw_line(marker + Vector2.from_angle(threshold) * (radius - 3), marker + Vector2.from_angle(threshold) * (radius + 3), PAPER, 2.2, true)
+	var freeze := Game.ice_duration(f.ice_charge)
+	var hint := "减速" if freeze <= 0. else "%.1f s" % freeze
+	var side := -1. if marker.x > C.x * 2. - radius - 65. else 1.
+	ui.text(hint, marker + Vector2(side * (radius + 28.), -18.), 17, tone, 4, INK, true)
+
+
+func _draw_stealth(ui, seconds: float) -> void:
+	if not _stealth_edge:
+		var img := Image.create(192, 108, false, Image.FORMAT_RGBA8)
+		for y in 108:
+			for x in 192:
+				var u := absf(2. * x / 191. - 1.)
+				var v := absf(2. * y / 107. - 1.)
+				var mask := 1. - (1. - pow(u, 10.)) * (1. - pow(v, 8.))
+				img.set_pixel(x, y, Color(.47, .08, .91, .61 * mask))
+		_stealth_edge = ImageTexture.create_from_image(img)
+	var pulse := .89 + .11 * cos(TAU * seconds * (2. if seconds <= 1. else 1.))
+	ui.draw_texture_rect(_stealth_edge, Rect2(Vector2.ZERO, C * 2.), false, Color(1., 1., 1., pulse))
+
+
+func _punch_ring(ui, cam: Camera3D, at: Vector3, bomb: bool = false) -> bool:
+	const RADIUS := 10.5
+	const OUTLINE_WIDTH := 10.
+	const RIM := RADIUS + OUTLINE_WIDTH * .5
+	const GLOW_WIDTH := 22.
+	const HALO := RIM + GLOW_WIDTH
+	if not cam.is_position_in_frustum(at) or not Game.clear_line_between(cam.global_position, at):
+		return false
+	var center := cam.unproject_position(at)
+	if not _punch_glow:
+		_punch_glow = GradientTexture2D.new()
+		_punch_glow.width = 112
+		_punch_glow.height = 112
+		_punch_glow.fill = GradientTexture2D.FILL_RADIAL
+		_punch_glow.fill_from = Vector2(.5, .5)
+		_punch_glow.fill_to = Vector2(1., .5)
+		var fade := Gradient.new()
+		fade.set_color(0, Color(Color.WHITE, 0.))
+		fade.set_color(1, Color(Color.WHITE, 0.))
+		for stop in [[RIM - 3., 0.], [RIM, .8], [RIM + GLOW_WIDTH * .18, .65], [RIM + GLOW_WIDTH * .42, .29], [RIM + GLOW_WIDTH * .68, .08]]:
+			fade.add_point(stop[0] / HALO, Color(Color.WHITE, stop[1]))
+		_punch_glow.gradient = fade
+	ui.draw_texture_rect(_punch_glow, Rect2(center - Vector2.ONE * HALO, Vector2.ONE * HALO * 2.), false)
+	if bomb:
+		ui.map_item(center, Game.BOMB)
+	ui.draw_circle(center, RADIUS, INK, false, OUTLINE_WIDTH, true)
+	ui.draw_circle(center, RADIUS, Color.WHITE, false, 6.5, true)
+	return center.distance_to(ui.root.sight_pixel()) < RIM + 12. + 16.
+
+
+func _draw_punch_targets(ui, game: Game, viewer: Game.Fighter, cam: Camera3D) -> bool:
+	var root = ui.root
+	if game.countdown > 0. or root.popup != "" or root.choosing_storm or root.preview_skin >= 0 or root.finale > 0.:
+		return false
+	var guide = root.guide
+	if guide.bomb_target:
+		var slot := game.bombs.find(guide.bomb_target)
+		if slot >= 0 and root.projectiles[slot].visible:
+			return _punch_ring(ui, cam, root.projectiles[slot].global_position, true)
+		return false
+	var compact := false
+	for id: int in guide.targets:
+		var target := game.players[id]
+		var actor: Face = root.avatars[id]
+		if target == viewer or not actor.visible or target.stealth > 0. or not game.visible_to(viewer, target.p):
+			continue
+		if _punch_ring(ui, cam, actor.head_world_position()):
+			compact = true
+	return compact
+
+
+func draw_play_hud(ui) -> void:
+	var root = ui.root
+	var game: Game = root.game
+	var id: int = root.me
+	var f := game.players[id]
+	var cam: Camera3D = root.camera
+	var guide: Node3D = root.guide
+	if root.victory.winner >= 0:
+		_victory(ui)
+		return
+	if root.sweep_cut.age >= 0.:
+		_sweep_replay(ui)
+		return
+	if f.stealth > 0. and f.dead <= 0.:
+		_draw_stealth(ui, f.stealth)
+	var compact_sight := _draw_punch_targets(ui, game, f, cam)
+	var labels_shown: Array[Rect2] = []
+	var danger := false
+	for g in game.players:
+		if not g.active or g.dead > 0 or g.id == id or g.stealth > 0. or not game.visible_to(f, g.p):
+			continue
+		danger = danger or ui.finish_threat(g, f)
+		var pos: Vector3 = root.avatars[g.id].position
+		var head := pos + Vector3.UP * (2.18 if g.skin == 1 else 1.98)
+		if g.frozen > 0:
+			head = pos + Vector3.UP * 2.44
+		elif g.dive_windup > 0 or g.cast_pending:
+			head = pos + Vector3.UP * 2.84
+		elif g.dive_recovery > 0 or g.wall_stun > 0 or g.paralysis > 0:
+			head = pos + Vector3.UP * 2.52
+		if g.held == Game.BOMB:
+			head.y = maxf(head.y, pos.y + 3.23)
+		if not cam.is_position_in_frustum(head):
+			continue
+		if head.distance_to(cam.position) < 1.5:
+			continue
+		var hidden := false
+		for i in 9:
+			var at := head.lerp(cam.position, (i + 1) / 10.0)
+			if Game.flat(at).length() < Game.Terrain.RADIUS and Game.level(at) > at.y:
+				hidden = true
+				break
+		if hidden or Game.Cover.blocked(head, cam.position):
+			continue
+		var s := cam.unproject_position(head)
+		var jolt := smoothstep(0.22, 0.44, ui.pulse[g.id])
+		s += Vector2(4.0 * sin(119 * ui.pulse[g.id]), -7.0) * jolt
+		var valid: bool = root.debug_mode and guide.visible and g.id in guide.targets
+		var highlighted: bool = (root.preview_targets & (1 << g.id)) != 0
+		_overhead(ui, g, s, labels_shown, valid, valid and guide.locked_id == g.id, ui.finish_threat(f, g), highlighted)
+		if g.shield > 0:
+			var middle := cam.unproject_position(pos + Vector3.UP)
+			var size_px := minf(135.0, middle.distance_to(s) * 1.09)
+			ui.draw_arc(middle, size_px, 0, TAU, 48, Color(0.7, 1, 1, 0.75), 3, true)
+	if guide.visible:
+		for point: Vector3 in guide.arc_points:
+			if cam.is_position_in_frustum(point):
+				var dot := cam.unproject_position(point)
+				var covered := false
+				for plate in labels_shown:
+					if plate.grow(5).has_point(dot):
+						covered = true
+						break
+				if covered:
+					continue
+				ui.draw_circle(dot, 4.6, INK, true, -1, true)
+				ui.draw_circle(dot, 3.1, LEMON, true, -1, true)
+	if f.charging and f.dead <= 0 and not f.diving and f.dive_windup <= 0 and f.dive_recovery <= 0:
+		var full := f.power >= 0.999
+		ui.box(Vector2(720, 646), Vector2(282, 55), INK, 17, 2 if full else 0, LEMON)
+		var release := "蓄满  ·  向前冲拳" if f.dash > 0 or f.dash_followup > 0 else "蓄满  ·  向前重拳"
+		ui.text(release if full else "向前蓄力  %d%%" % floori(100 * f.power), Vector2(720, 638), 19, LEMON if full else PAPER)
+		ui.box(Vector2(720, 661), Vector2(246, 8), Color("365573"), 4)
+		if f.power > 0.0:
+			ui.box(Vector2(597 + 123 * f.power, 661), Vector2(246 * f.power, 8), LEMON if full else CORAL, 4)
+	_radar(ui, game, id)
+	var status: String = ui.control_status(f)
+	_slot(ui, game, f, status)
+	_personal_score(ui, f, danger)
+	var blocked := f.ledge != 0 or f.frozen > 0.
+	_action_meter(ui, 493, root.controls.primary("dash"), "冲刺", f.cooldown, Game.DASH_WAIT, Color("7492ad") if blocked else AQUA, f.dash > 0)
+	_action_meter(ui, 947, root.controls.primary("throw"), "投冰" if f.carrying >= 0 else "抓投", f.throw_cd, Game.THROW_CD, Color("7492ad") if blocked else LEMON)
+	_draw_status_and_badges(ui, game, f, guide, status)
+	_draw_banners_and_pops(ui, game, f, id, cam, compact_sight)
+
+
+func _draw_status_and_badges(ui, game: Game, f: Game.Fighter, guide: Node3D, status: String) -> void:
+	var root = ui.root
+	if status != "":
+		var tint: Color = ui.control_tint(f)
+		var message := "眩晕   %.1f 秒" % maxf(.1, f.wall_stun) if status == "眩晕" else status
+		if status.begins_with("减速"):
+			message = "减速 50%%   %.1f 秒" % maxf(.1, f.slowed)
+		ui.box(Vector2(198, 651), Vector2(348, 37), INK, 16, 2, tint)
+		ui.text(message, Vector2(198, 650), 21, tint, 0, INK, true)
+	elif guide.visible and guide.display_reach > 0.0:
+		var hit_ready: bool = not guide.targets.is_empty()
+		var accent: Color = CORAL if hit_ready else (AQUA if guide.kind == 0 else LEMON)
+		var action: String = ["快拳", "重拳", "重锤"][guide.kind]
+		var opening := roundi(Game.angle_for(f.skin, guide.kind) * 2.0)
+		var grabbing := is_equal_approx(guide.display_reach, Game.THROW_RANGE)
+		if grabbing:
+			action = "抓投"
+			opening = roundi(2 * minf(rad_to_deg(acos(Game.THROW_DOT)), Game.angle_for(f.skin, 1)))
+		elif guide.kind == 1 and (f.dash > 0 or f.lunge > 0 or f.dash_followup > 0):
+			action = "冲拳"
+		if not f.grounded and action != "抓投":
+			action = ["空拳", "空重拳", "空锤"][guide.kind]
+		ui.box(Vector2(198, 651), Vector2(348, 37), INK, 16)
+		ui.text(action, Vector2(79, 651), 18, accent)
+		ui.text("%.2f m" % guide.display_reach, Vector2(166, 651), 18, PAPER)
+		var mode := "%d°" % opening if grabbing or Game.follows_target(f) else "直击"
+		ui.text(mode, Vector2(251, 651), 18, Color("bddbef"))
+		ui.text("%d 人" % guide.targets.size(), Vector2(325, 651), 17, accent)
+	if f.dead <= 0 and f.bolt > 0:
+		ui.box(Vector2(108, 608), Vector2(166, 34), INK, 17)
+		ui.map_item(Vector2(50, 608), Game.BOLT)
+		ui.text("下一击麻痹", Vector2(121, 607), 18, LEMON)
+	if f.dead <= 0 and f.hammer > 0:
+		var badge := Vector2(288, 608)
+		ui.box(badge, Vector2(166, 34), INK, 17)
+		ui.map_item(badge - Vector2(52, 0), Game.HAMMER)
+		ui.text("重锤 %.1f s" % maxf(.1, f.hammer), badge + Vector2(10, 0), 18, LEMON)
+	if root.debug_mode:
+		var debug_pos := Vector2(126, 43)
+		ui.box(debug_pos, Vector2(196, 34), INK, 16)
+		ui.text("F3 调试  ·  %d FPS" % Engine.get_frames_per_second(), debug_pos, 18, AQUA)
+
+
+func _draw_banners_and_pops(ui, game: Game, f: Game.Fighter, id: int, cam: Camera3D, compact_sight: bool) -> void:
+	var root = ui.root
+	if root.finale <= 0.:
+		_battle_roster(ui, game, id)
+	var banner_x := RANK_BANNER_X if root.ranking_open else C.x
+	if root.announcement_time <= 0 and root.report_time <= 0 and root.notice_time <= 0 and (game.countdown > 0 or game.clock > Game.DURATION - 2.0):
+		ui.text("百分比越高，越容易被击飞  ·  先得 %d 分获胜" % Game.LIMIT, Vector2(banner_x, 138), 19, PAPER, 6)
+	_ranking_hint(ui, game)
+	if root.finale > 0.:
+		_show_sweep(ui, root.finale, root.finale_owner)
+	elif root.announcement_time > 0:
+		_announcement(ui)
+	elif root.report_time > 0:
+		var tone := LEMON if root.report_hits > 0 else Color("bbcddd")
+		var y: float = 148 + 13 * maxf(0, root.report_time - 0.86) * 5.0
+		ui.box(Vector2(banner_x, y), Vector2(364 if root.report_hits > 0 and id == 1 else 322, 46), INK, 23, 2, tone)
+		ui.fitted(root.skill_report, Vector2(banner_x, y), 304, 23, tone, 0, true)
+	elif root.notice_time > 0:
+		ui.text(root.notice, Vector2(banner_x, 151), 28, LEMON, 7, INK, true)
+	if game.countdown > 0:
+		ui.text(str(ceili(game.countdown)), C, 106, LEMON, 17, INK, true)
+	elif game.clock > Game.DURATION - 0.54:
+		ui.text("开打！", C - Vector2(0, 95), 73, LEMON, 16, INK, true)
+	elif f.dead > 0 and game.winner < 0:
+		ui.text("%.1f 秒后回场" % maxf(.1, f.dead), Vector2(720, 602), 32, PAPER, 8, INK, true)
+	var shown: Array[Vector2] = []
+	for i in range(ui.pops.size() - 1, -1, -1):
+		var b: Dictionary = ui.pops[i]
+		var age: float = root.t - b.born
+		if age >= 0.56:
+			ui.pops.remove_at(i)
+			continue
+		if not game.visible_to(f, b.where) or not cam.is_position_in_frustum(b.where):
+			continue
+		var col: Color = b.color
+		col.a = minf(1, (0.56 - age) * 6)
+		var anchor := cam.unproject_position(b.where) + Vector2(12, -age * 92)
+		if shown.size() >= 4 or anchor.y < 166 or anchor.y > 715:
+			continue
+		for prev in shown:
+			if absf(anchor.x - prev.x) < 72 and absf(anchor.y - prev.y) < 33:
+				anchor.y = prev.y - 34
+		shown.append(anchor)
+		ui.text(b.text, anchor, 21 + roundi(10 * exp(-age * 11)), col, 5, Color(INK, col.a), true)
+	if f.dead <= 0. and game.winner < 0 and game.countdown <= 0. and root.popup == "":
+		_crosshair(ui, f, compact_sight)
+	if game.clock < Game.DURATION - 4.5 or f.ledge != 0 or f.charging or f.carrying >= 0 or f.cast_pending or f.dead > 0 or game.nearby_ice(f, true):
+		return
+	ui.box(Vector2(720, 646), Vector2(668, 42), Color(0.04, 0.11, 0.23, 0.87), 20)
+	var controls: LocalControls = root.controls
+	var keys := [ui.movement_keys(), controls.primary("jump"), controls.primary("punch"), controls.primary("dive"), controls.primary("focus"), "Esc"]
+	var hints := ["移动", "二段跳", "蓄力拳", "下砸", "转向", "菜单"]
+	var xx := [448, 561, 676, 785, 875, 970]
+	var hint_x := [518, 619, 733, 831, 921, 1019]
+	for i in keys.size():
+		var w := [93, 44, 44, 40, 40, 42][i] as int
+		ui.box(Vector2(xx[i], 646), Vector2(w, 25), PAPER, 7)
+		ui.fitted(keys[i], Vector2(xx[i], 646), w - 4, 15, INK)
+		ui.text(hints[i], Vector2(hint_x[i], 646), 16, PAPER)
+
+
+func _sweep_replay(ui) -> void:
+	var root = ui.root
+	var shot = root.sweep_cut
+	var hue: Color = shot.fx.HUES[posmod(shot.skin, shot.fx.HUES.size())].lightened(.27)
+	var bar := Color(INK, .96)
+	var done := 0
+	for i in shot.count:
+		if shot.age >= shot.contact_time(i):
+			done += 1
+	ui.draw_rect(Rect2(0, 0, 1440, 63), bar)
+	ui.draw_rect(Rect2(0, 749, 1440, 61), bar)
+	ui.draw_rect(Rect2(0, 61, 1440 * shot.age / shot.duration_for(shot.count), 3), hue)
+	ui.face(Vector2(45, 31), 22, shot.skin, hue, 2)
+	ui.fitted(root.player_name(shot.caster), Vector2(159, 31), 162, 22, PAPER)
+	ui.draw_line(Vector2(259, 19), Vector2(259, 43), Color(PAPER, .38), 2)
+	ui.text(Game.hero(shot.skin).skill_name, Vector2(348, 31), 24, hue, 0, INK, true)
+	ui.text("全员命中" if done == shot.count else "命中", Vector2(1212, 31), 29, LEMON, 0, INK, true)
+	ui.text("%d / %d" % [done, shot.count], Vector2(1355, 31), 29, PAPER, 0, INK, true)
+	var grow := smoothstep(0., .16, shot.age)
+	var center := Vector2(720., 711. + 13. * (1. - grow))
+	var width := 134. + 24. * grow
+	var plaque := PackedVector2Array([center + Vector2(-width + 24., -34.), center + Vector2(width + 24., -34.),
+		center + Vector2(width - 14., 37.), center + Vector2(-width - 14., 37.)])
+	ui.draw_colored_polygon(plaque, bar)
+	ui.draw_line(plaque[2], plaque[3], hue, 4., true)
+	for side: float in [-1., 1.]:
+		var point := center + Vector2(side * (width - 17.), 0.)
+		ui.star(point, 9., hue, -PI / 2., 4)
+		ui.draw_line(point + Vector2(side * 22., 0.), point + Vector2(side * (35. + 60. * grow), 0.), hue, 3., true)
+	ui.text(Visuals.sweep_title(shot.skin), center, 44, hue, 2, INK, true)
+	var step := minf(243., 1280. / shot.count)
+	for i in shot.count:
+		var id: int = shot.hits[i].id
+		var pos := Vector2(720. + (i - (shot.count - 1) * .5) * step, 780.)
+		var pulse := 1. - smoothstep(.0, .24, absf(shot.age - shot.hit_time(i)))
+		var tone := hue if i < done else Color("8598bb")
+		var radius := 18. + pulse * 4.
+		if shot.focus_id == id:
+			ui.draw_line(pos + Vector2(-98, 27), pos + Vector2(104, 27), hue, 3., true)
+		ui.face(pos + Vector2(-77, 0), radius, root.game.players[id].skin, tone, 3)
+		ui.fitted(root.player_name(id), pos + Vector2(14, 0), 125, 20, PAPER if i < done else tone)
+		if i < done:
+			var mark := pos + Vector2(94, 0)
+			ui.draw_circle(mark, 10, hue)
+			ui.draw_polyline(PackedVector2Array([mark + Vector2(-5, 0), mark + Vector2(-1, 4), mark + Vector2(5, -4)]), INK, 2.5, true)
+
+
+func _show_sweep(ui, left: float, owner: int) -> void:
+	var root = ui.root
+	var age: float = root.SWEEP_DURATION - left
+	var k := smoothstep(0., .18, age) * smoothstep(0., .27, left)
+	var skin: int = root.game.players[owner].skin
+	var tone := Face.tint(skin).lightened(.25)
+	var count: int = root.game.player_count - 1
+	var flash := smoothstep(.0, .16, age) * (1. - smoothstep(.19, .84, age))
+	if flash > .065:
+		for i in 36:
+			var phi := TAU * i / 36.0
+			var ray := Vector2(cos(phi), sin(phi))
+			var normal := ray.orthogonal()
+			var length := minf(742. / maxf(absf(ray.x), .01), 424. / maxf(absf(ray.y), .01))
+			var base := C + ray * length
+			var tail := base - ray * length * flash * (.13 + .15 * absf(sin(i * 11.2)))
+			var w := flash * (2. + 3. * absf(cos(i * 5.71)))
+			ui.draw_colored_polygon(PackedVector2Array([base + normal * w, tail, base - normal * w]), Color(tone if i % 4 == 0 else PAPER, .55 * flash))
+	var origin := Vector2(720, 63. - 182. * (1. - k))
+	var poly := PackedVector2Array([origin + Vector2(-245, -45), origin + Vector2(273, -45), origin + Vector2(245, 45), origin + Vector2(-273, 45)])
+	ui.draw_colored_polygon(poly, INK)
+	ui.draw_line(poly[2], poly[3], tone, 5, true)
+	ui.face(origin + Vector2(-195, 0), 34, skin, LEMON, 3)
+	ui.text("全员命中！", origin + Vector2(-34, -14), 37, LEMON, 0, INK, true)
+	ui.fitted(root.player_name(owner) + "  ·  " + Game.hero(skin).skill_name, origin + Vector2(-28, 21), 281, 19, PAPER)
+	ui.text("%d / %d" % [count, count], origin + Vector2(165, 0), 34, tone, 0, INK, true)
+	var index := 0
+	for g in root.game.players:
+		if not g.active or g.id == owner:
+			continue
+		var pop := smoothstep(.16 + index * .075, .32 + index * .075, age) * smoothstep(.12, .32, left)
+		var point := origin + Vector2((index - (count - 1) * .5) * 60, 77. - 24. * (1. - pop))
+		if pop > .01:
+			ui.face(point, 22. * pop, g.skin, INK, 3)
+			var mark := point + Vector2(16., 14.)
+			ui.draw_circle(mark, 9. * pop, AQUA)
+			ui.draw_polyline(PackedVector2Array([mark + Vector2(-5, 0), mark + Vector2(-1, 4), mark + Vector2(5, -4)]), INK, 2.5, true)
+		index += 1
+
+
+func draw_round_actions(ui, y: float) -> void:
+	var root = ui.root
+	var room: Room = root.room
+	if room.vote_left <= 0.:
+		return
+	var solo := room.mode == Room.SINGLE
+	var change := Room.count_seats(room.votes_change)
+	var keep := Room.count_seats(room.votes_cast) - change
+	var chosen := bool(room.votes_cast & (1 << root.me))
+	var mine := bool(room.votes_change & (1 << root.me))
+	var center := Vector2(720, y)
+	var change_label := "重选角色" if solo else "重选角色   %d 票" % change
+	var keep_label := "继续下一局" if solo else "继续下一局   %d 票" % keep
+	for option in 2:
+		var selected := chosen and mine == (option == 0)
+		var at := center + Vector2(-176 if option == 0 else 176, 0)
+		var tint := AQUA if option == 0 else LEMON
+		if selected:
+			ui.box(at + Vector2(0, 2), Vector2(260, 78), PAPER, 32, 3, tint)
+		var label := change_label if option == 0 else keep_label
+		ui.button("reselect" if option == 0 else "play", at, Vector2(246, 60), label, tint if not chosen or selected else ICE, 23)
+		if selected:
+			var mark := at + Vector2(-105, -25)
+			ui.draw_circle(mark, 15, INK, true, -1, true)
+			ui.draw_polyline(PackedVector2Array([mark + Vector2(-7, 0), mark + Vector2(-2, 5), mark + Vector2(7, -5)]), tint, 4, true)
+	ui.draw_circle(center, 35, INK, true, -1, true)
+	var dial := CORAL if room.vote_left <= 3. else LEMON
+	ui.draw_arc(center, 30, -PI * .5, -PI * .5 + TAU * room.vote_left / Room.VOTE_SECONDS, 64, dial, 4, true)
+	ui.text("%d 秒" % ceili(room.vote_left), center - Vector2(0, 1), 18, PAPER, 0, INK, true)
+
+
+func _victory(ui) -> void:
+	var root = ui.root
+	var shot = root.victory
+	var t: float = shot.elapsed
+	var hero: Game.Fighter = root.game.players[shot.winner]
+	var k := smoothstep(.0, .38, t)
+	var reveal := smoothstep(.31, .68, t)
+	var shade := Color(INK, .95)
+	ui.draw_rect(Rect2(0, 0, 1440, 36 * k), shade)
+	ui.draw_rect(Rect2(0, 810. - 36 * k, 1440, 36 * k), shade)
+	for side in [-1, 1]:
+		var x: float = 720. + side * 720. * k
+		ui.draw_line(Vector2(720, 36 * k), Vector2(x, 36 * k), LEMON, 3., true)
+		ui.draw_line(Vector2(720, 810 - 36 * k), Vector2(x, 810 - 36 * k), LEMON, 3., true)
+	for i in 44:
+		var phase := fposmod(.31 * i + t * (.22 + .05 * cos(i * 1.63)), 1.)
+		var x := fposmod(i * 347. + 46. * sin(t * 2.1 + i), 1490.) - 25.
+		if x > 380. and x < 1080.:
+			continue
+		var at := Vector2(x, 36. + phase * 736.)
+		var tilt := Vector2.from_angle(t * 4.7 + i * 3.)
+		var color: Color = [LEMON, PAPER, AQUA, CORAL][i % 4]
+		ui.draw_line(at - tilt * 8., at + tilt * 8., Color(color, k * .85), 3. + 3. * absf(cos(t * 4. + i)), true)
+	if reveal <= .001:
+		return
+	var y := 590. + 250. * (1. - reveal)
+	var title: String = root.player_name(hero.id) + "  获胜！"
+	var half: float = clampf(-ui.text_offset(title, 63, true).x + 75., 277., 505.)
+	var p := PackedVector2Array([Vector2(720. - half + 35., y - 54.), Vector2(720. + half, y - 54.), Vector2(720. + half - 35., y + 54.), Vector2(720. - half, y + 54.)])
+	ui.draw_colored_polygon(p, shade)
+	ui.draw_line(p[2], p[3], LEMON, 6., true)
+	for side in [-1, 1]:
+		for i in 3:
+			var pos := Vector2(720. + side * (half + 3. + i * 16.), y)
+			ui.draw_line(pos + Vector2(13, -41), pos + Vector2(-13, 41), Color(LEMON, 1. - i * .24), 9., true)
+	ui.fitted(title, Vector2(720, y - 1), half * 2. - 72., 63, LEMON, 0, true)
+	for i in hero.score:
+		var u := smoothstep(.34 + i * .078, .57 + i * .078, t)
+		if u > .01:
+			var size := u * (19. + 6. * sin(PI * u))
+			ui.star(Vector2(720 + (i - (hero.score - 1) * .5) * 49, y - 61.), size, LEMON, -PI * .5 + (1. - u), 5, 4)
+	var detail: String = "决胜击飞   " + root.player_name(shot.rival) if shot.rival >= 0 else "时间到"
+	ui.fitted("%s     ·     %d 分     ·     %d%% 伤害" % [detail, hero.score, hero.damage], Vector2(720, y + 79.), 765., 24, PAPER, 7, true)
+	if reveal >= 1.:
+		draw_round_actions(ui, 732)

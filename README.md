@@ -12,7 +12,7 @@
 2. 客人选好角色后点「准备」。所有客人就绪后，房主点「开始乱斗」。房主免准备，仅在选人时可移出玩家。
 3. 每局结束有 10 秒投票。超过半数真人选择重选就返回选人界面，否则沿用当前阵容。
 
-**当前正式版为 v1.7.1，仓库源码为 v1.7.2，均使用协议 15。** 网页和 Windows 版可以一起玩。旧版玩家请更新 PlayDock 中的游戏或刷新网页。Windows 压缩包要完整解压，让 EXE 和同名 PCK 留在一起。单文件 HTML 可用桌面版 Chrome 或 Edge 打开。
+**当前正式版为 v1.7.1（协议 15）；当前架构重构分支源码已升级至协议 16。** 网页和 Windows 版需使用同协议版本联机。旧版玩家请更新 PlayDock 中的游戏或刷新网页。Windows 压缩包要完整解压，让 EXE 和同名 PCK 留在一起。单文件 HTML 可用桌面版 Chrome 或 Edge 打开。
 
 <img src="docs/covers/island.webp" width="49%" alt="海岛竞技场俯瞰"> <img src="docs/covers/action.webp" width="49%" alt="冰冰蓄力瞄准">
 

@@ -1,6 +1,6 @@
 extends MeshInstance3D
 ## A single ribbon mesh per active elimination, also recoverable from a snapshot.
-const COLORS := [Color("ffb532"),Color("ac65ff"),Color("ff4b46"),Color("51eaff"),Color("90e440"),Color("ff67bc")]
+const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
 const DURATION := 1.10
 const WIDTH := [.39,.29,.17,.055]
 const OPACITY := [.23,.82,.76,.95]
@@ -80,7 +80,7 @@ func draw_flight(actor:Node3D,cam:Camera3D,at:Vector3,dir:Vector3,skin:int,age:f
 	if right.is_zero_approx():
 		right=cam.global_basis.x
 	var up:=right.cross(normal).normalized()
-	var color:Color=COLORS[skin]
+	var color:Color=Visuals.get_visual(skin).trail_color
 	var fade:=1.0-smoothstep(.69,.98,age)
 	var distance:=minf(.30,q)
 	var growth:=smoothstep(0.0,0.12,q)

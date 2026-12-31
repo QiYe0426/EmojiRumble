@@ -3,7 +3,7 @@ extends Node3D
 ## and upper dome. In the air the emitter fills both halves of the sphere.
 const Rules = preload("res://scripts/sim/match.gd")
 const Cover = preload("res://scripts/sim/cover.gd")
-const Land = preload("res://scripts/sim/island.gd")
+const Land = preload("res://scripts/sim/island_geo.gd")
 const RAYS := 88
 const RINGS := 15
 const BUBBLES := 40

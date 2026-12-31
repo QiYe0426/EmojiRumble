@@ -379,7 +379,7 @@ func sample(game:Game,me:int,camera:Camera3D,dt:float,body:=Vector3.INF) -> void
 		var wind:=_funnel[owner.id]
 		wind.visible=owner.active and owner.vortex_left>0.
 		var wall:=_walls[owner.id]
-		wall.visible=wind.visible and local.skin!=1 and not Game._in_vortex(owner,local.p)
+		wall.visible=wind.visible and local.skin!=1 and not Game.in_vortex(owner,local.p)
 		if not wind.visible: continue
 		var age:=Game.VORTEX_DURATION-owner.vortex_left
 		var power:=(.12+.88*smoothstep(0.,.28,age))*smoothstep(0.,.45,owner.vortex_left)

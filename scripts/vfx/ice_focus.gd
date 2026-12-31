@@ -103,7 +103,7 @@ func sample(f:Rules.Fighter,actor:Node3D,clock:float) -> void:
 	# the brow. Keep a loaded punch in its existing pose.
 	for i in 2:
 		if f.charging and i!=(1 if f.hand>0 else 0): continue
-		var hand:MeshInstance3D=actor._fists[i]
+		var hand:MeshInstance3D=actor.fists[i]
 		var upper:=i==1
 		var vertical:=.66+radius*.61-.13*smoothstep(.05,.55,-axis.y) if upper else -minf(.44,.20+radius*.36)
 		var lateral:=-.32 if upper else .60
