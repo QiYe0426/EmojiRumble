@@ -31,7 +31,7 @@ static func _free(f:Game.Fighter) -> bool:
 	return f.ledge==0 and f.dead<=0. and f.carried_by<0 and f.carrying<0 and not Game.hard_controlled(f) and f.hitstop<=0. and f.dash<=0. and f.lunge<=0. and f.cast<=.065 and f.fist<=.103 and not f.diving and f.dive_windup<=0.
 
 static func _speed(f:Game.Fighter) -> float:
-	return f.stats.effective_run_speed(true, f.charging, f.slowed > 0.0, false)
+	return f.stats.effective_run_speed(true, f.charging, f.slowed > 0.0, false, f.hp)
 
 func _confirmed_steps(f:Game.Fighter) -> int:
 	# A burst may skip several samples during acceleration. Find the

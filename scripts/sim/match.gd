@@ -125,6 +125,7 @@ const CAST_DELAY := [16.0 / 60.0, DEVIL_START, 17.0 / 60.0, ICE_CHARGE_MIN, 10.0
 const ASSIST_DISTANCE := [1.05, 0.78, 0.95]
 const JAB_PLANT := 4.0 / 9.0
 const DROP_COUNT := 6
+const MAX_BOMBS := 96
 const OUTER_ROUTES := [
 	[Vector2(-14.0, -2.3), Vector2(-13.2, -4.6), Vector2(-14.7, 3.2)],
 	[Vector2(14.0, 0.0), Vector2(14.0, 4.5), Vector2(14.0, -4.5)],
@@ -250,6 +251,8 @@ var phase: int:
 		return Phase.FIGHT
 var draft_left: float = 0.0
 var draft_tier: int = 0
+var active_mask: int = 0
+var arena_id: int = 0
 var player_count: int = MAX_SEATS:
 	set(value):
 		player_count = clampi(value, 2, MAX_SEATS)
@@ -303,6 +306,14 @@ func emit_cue(kind: int, at: Vector3, who: int, value: int, victim: int = -1) ->
 	effect.emit(kind, at, who, value, victim)
 
 
+func active_count() -> int:
+	var n := 0
+	for i in MAX_SEATS:
+		if i < players.size() and players[i].active:
+			n += 1
+	return maxi(2, n) if active else player_count
+
+
 func reset(my_slot: int) -> void:
 	rng.randomize()
 	players.clear()
@@ -318,6 +329,8 @@ func reset(my_slot: int) -> void:
 	sweep = null
 	sweep_owner = -1
 	sweep_left = 0.0
+	arena_id = 0
+	active_mask = (1 << player_count) - 1
 	active = true
 	for i in MAX_SEATS:
 		var f := Fighter.new()
@@ -329,6 +342,65 @@ func reset(my_slot: int) -> void:
 		if f.active:
 			_spawn(f, (i - my_slot) * TAU / player_count)
 			f.shield = 0.0
+	var kinds := [0, 1, 2, 3, rng.randi_range(0, 3), rng.randi_range(0, 3)]
+	kinds.shuffle()
+	for i in DROP_COUNT:
+		var drop := Drop.new()
+		if i < OUTER_ROUTES.size():
+			drop.route = i
+		drops.append(drop)
+		_scatter(drop, true)
+		drop.kind = kinds[i]
+	sync_phase()
+
+
+func reset_arena(mask: int, initial_scores: PackedInt32Array, skins_in: PackedByteArray,
+		human_mask: int, loadouts: Array, round_rules: Ruleset, arena_idx: int = 0,
+		seed_val: int = 0) -> void:
+	if seed_val != 0:
+		rng.seed = seed_val
+	else:
+		rng.randomize()
+	ruleset = round_rules.duplicate_ruleset()
+	arena_id = arena_idx
+	active_mask = mask
+	players.clear()
+	drops.clear()
+	bombs.clear()
+	clouds.clear()
+	clock = ruleset.match_duration
+	countdown = 1.3
+	draft_left = 0.0
+	winner = -1
+	winning_victim = -1
+	winning_path.clear()
+	sweep = null
+	sweep_owner = -1
+	sweep_left = 0.0
+	active = true
+	var seats_active: Array[int] = []
+	for i in MAX_SEATS:
+		if mask & (1 << i):
+			seats_active.append(i)
+	var seat_total := maxi(1, seats_active.size())
+	for i in MAX_SEATS:
+		var f := Fighter.new()
+		f.id = i
+		f.active = bool(mask & (1 << i))
+		f.human = f.active and bool(human_mask & (1 << i))
+		if i < skins_in.size():
+			f.skin = skins_in[i]
+		if i < loadouts.size() and loadouts[i] != null:
+			f.augments.set_picked(loadouts[i].picked)
+		f.recompute_stats()
+		f.reset_augment_runtime()
+		if i < initial_scores.size():
+			f.score = initial_scores[i]
+		players.append(f)
+	for idx in seats_active.size():
+		var f := players[seats_active[idx]]
+		_spawn(f, idx * TAU / float(seat_total))
+		f.shield = 0.0
 	var kinds := [0, 1, 2, 3, rng.randi_range(0, 3), rng.randi_range(0, 3)]
 	kinds.shuffle()
 	for i in DROP_COUNT:
@@ -545,9 +617,12 @@ static func follows_target(f: Fighter) -> bool:
 
 static func punch_delay(f: Fighter) -> float:
 	var heavy := smoothstep(0.12, 1.0, f.power) > 0.36
+	var base: float
 	if f.dash > 0.0 or f.dash_followup > 0.0:
-		return (12.0 if heavy else 8.0) / 60.0
-	return (16.0 if attack_type(f) == 2 or heavy else 9.0) / 60.0
+		base = (12.0 if heavy else 8.0) / 60.0
+	else:
+		base = (16.0 if attack_type(f) == 2 or heavy else 9.0) / 60.0
+	return maxf(2.0 / 60.0, base / maxf(0.1, f.stats.punch_speed_scale))
 
 
 static func punch_pose(f: Fighter, elapsed: float = 0.0) -> Vector2:
@@ -726,7 +801,7 @@ static func step_floor(point: Vector3, upper: bool) -> Vector3:
 
 
 func ice_step(id: int, point: Vector3, upper: bool) -> bool:
-	if not active or id < 0 or id >= player_count or winner >= 0 or countdown > 0.0 or sweep_left > SWEEP_BANNER or draft_left > 0.0:
+	if not active or id < 0 or id >= MAX_SEATS or not players[id].active or winner >= 0 or countdown > 0.0 or sweep_left > SWEEP_BANNER or draft_left > 0.0:
 		return false
 	var f := players[id]
 	if not can_ice_step(f):
@@ -754,7 +829,7 @@ static func can_place_vortex(f: Fighter) -> bool:
 
 
 func place_vortex(id: int, point: Vector3) -> bool:
-	if not active or id < 0 or id >= player_count or winner >= 0 or countdown > 0.0 or sweep_left > SWEEP_BANNER or draft_left > 0.0:
+	if not active or id < 0 or id >= MAX_SEATS or not players[id].active or winner >= 0 or countdown > 0.0 or sweep_left > SWEEP_BANNER or draft_left > 0.0:
 		return false
 	var f := players[id]
 	if not can_place_vortex(f) or not point.is_finite() or flat(point).length() > Terrain.RADIUS + 0.00001:
@@ -772,7 +847,7 @@ func place_vortex(id: int, point: Vector3) -> bool:
 
 
 func nearby_ice(f: Fighter, preview: bool = false) -> Fighter:
-	var best := ICE_RANGE + 0.001
+	var best := ICE_RANGE * (f.stats.throw_range / FighterStats.BASE_THROW_RANGE) + 0.001
 	var closest: Fighter
 	if not f.active or f.frozen > 0.0 or f.dead > 0.0 or f.carrying >= 0 or Cover.occupied(lift_at(f), 0.22):
 		return null
@@ -842,7 +917,7 @@ static func make_contact(g: Fighter, source: Vector3, time: float, dir: Vector3,
 func finish_skill_result(f: Fighter, record: Sweep = null) -> void:
 	if record:
 		f.cast_hits = record.hits.size()
-	if f.cast_hits == player_count - 1:
+	if ruleset.sweep_enabled and f.cast_hits == active_count() - 1:
 		sweep = record
 		sweep_owner = f.id
 		sweep_left = SWEEP_DURATION
@@ -899,8 +974,12 @@ func knock_out(g: Fighter, finisher: bool = false) -> void:
 		combat.fire_ko_hooks(players[killer], g)
 		if players[killer].score >= ruleset.target_score:
 			winner = killer
-			winning_victim = g.id
-			_save_finish(players[killer], g)
+			if ruleset.victory_replay_enabled:
+				winning_victim = g.id
+				_save_finish(players[killer], g)
+			else:
+				winning_victim = -1
+				winning_path.clear()
 			sync_phase()
 	emit_cue(KNOCKOUT, g.p + Vector3.UP * 0.8, g.id, killer, g.id if finisher else -1)
 	if killer >= 0:
@@ -1090,11 +1169,12 @@ static func _remaining(seconds: float, dt: float) -> float:
 
 
 static func _build_charge(f: Fighter, dt: float) -> void:
-	var limit := f.stats.charge_time
+	var window := maxf(0.01, (f.stats.charge_time - 0.135) / maxf(0.1, f.stats.charge_speed_scale))
+	var limit := 0.135 + window
 	f.hold_time = minf(limit, f.hold_time + dt)
 	if f.hold_time >= 0.135:
 		f.charging = true
-		f.power = clampf((f.hold_time - 0.135) / maxf(0.01, limit - 0.135), 0.0, 1.0)
+		f.power = clampf((f.hold_time - 0.135) / window, 0.0, 1.0)
 
 
 func _punch_input(f: Fighter, dt: float) -> void:
@@ -1182,7 +1262,7 @@ func _grab_ledge(f: Fighter) -> void:
 	f.v = Vector3.ZERO
 	f.recoil_velocity = Vector3.ZERO
 	f.grace = 0.0
-	f.jumps = mini(1, f.jumps)
+	f.jumps = mini(maxi(1, f.stats.max_jumps - 1), f.jumps)
 	f.ledge = 1
 	f.p = grip.hang
 	f.ledge_start = grip.hang
@@ -1334,7 +1414,7 @@ func _walk(f: Fighter, dt: float) -> void:
 				f.dash_dir = f.dash_dir.lerp(f.desired.normalized(), 0.24).normalized()
 			f.v = f.dash_dir * f.stats.dash_speed + Vector3.UP * f.v.y
 		else:
-			var speed := f.stats.effective_run_speed(f.human, f.charging, f.slowed > 0.0, f.carrying >= 0)
+			var speed := f.stats.effective_run_speed(f.human, f.charging, f.slowed > 0.0, f.carrying >= 0, f.hp)
 			var desired := f.desired * speed
 			var horizontal := flat(f.v)
 			if f.dash_followup > 0.0:
@@ -1370,7 +1450,7 @@ func _walk(f: Fighter, dt: float) -> void:
 	if f.stun > 0.0 and f.v.dot(motion.wall_normal) < -0.25:
 		if f.wall_armed:
 			f.wall_armed = false
-			f.wall_stun = maxf(f.wall_stun, WALL_STUN_BONUS)
+			f.wall_stun = maxf(f.wall_stun, WALL_STUN_BONUS * f.stats.cc_duration_scale)
 			f.v = Vector3.UP * minf(0.0, f.v.y)
 		elif not pulled and f.ice_flight <= 0.0:
 			f.v = f.v.slide(motion.wall_normal)
@@ -1386,7 +1466,7 @@ func _walk(f: Fighter, dt: float) -> void:
 			f.pad_ready = false
 			f.grounded = false
 			f.grace = 0.0
-			f.jumps = mini(1, f.stats.max_jumps)
+			f.jumps = mini(maxi(1, f.stats.max_jumps - 1), f.stats.max_jumps)
 			f.v.y = 18.1
 			emit_cue(PAD, f.p, f.id, 0)
 	else:
@@ -1423,7 +1503,8 @@ func _separate() -> void:
 				continue
 			var d := flat(g.p - f.p)
 			var dist := d.length()
-			var spacing := 1.34 + (0.31 if g.frozen > 0.0 else 0.0) + (0.31 if f.frozen > 0.0 else 0.0)
+			var body_pair := (f.stats.body_scale + g.stats.body_scale) * 0.5
+			var spacing := 1.34 * body_pair + (0.31 if g.frozen > 0.0 else 0.0) + (0.31 if f.frozen > 0.0 else 0.0)
 			if dist >= spacing:
 				continue
 			var n := d / dist if dist > 0.001 else Vector3.RIGHT
@@ -1484,9 +1565,9 @@ func _tick_zones(dt: float) -> void:
 			if not (cloud.hit_mask & (1 << g.id)):
 				cloud.hit_mask |= 1 << g.id
 				owner.cast_hits = 0
-				for id in player_count:
+				for id in MAX_SEATS:
 					owner.cast_hits += int(bool(cloud.hit_mask & (1 << id)))
-				if owner.cast_hits == player_count - 1:
+				if owner.cast_hits == active_count() - 1:
 					finish_skill_result(owner, cloud.record)
 
 
@@ -1559,7 +1640,10 @@ func available_drop(f: Fighter, kind: int) -> bool:
 		return false
 	if kind != BOMB:
 		return true
-	var reserved := bombs.size()
+	var reserved := 0
+	for b in bombs:
+		if not b.safe_owner:
+			reserved += 1
 	for holder in players:
 		if holder.active and holder.held == BOMB:
 			reserved += 1
@@ -1606,8 +1690,26 @@ static func bomb_for(f: Fighter, dir: Vector3, length: float, launch: Vector3 = 
 	return b
 
 
+func spawn_dash_bomb(f: Fighter) -> void:
+	if not Cover.on_island(f.p) or f.p.y <= Terrain.SEA_LEVEL:
+		return
+	var b := Bomb.new()
+	b.owner = f.id
+	b.mode = Bomb.LOW
+	b.safe_owner = true
+	b.start = f.p + Vector3.UP * 0.45
+	b.velocity = Vector3.ZERO
+	b.age = 0.0
+	b.thrown_at = 0.0
+	b.rebuild()
+	if bombs.size() >= MAX_BOMBS:
+		bombs.pop_front()
+	bombs.append(b)
+	emit_cue(USE_ITEM, f.p + Vector3.UP, f.id, BOMB)
+
+
 func _drop_bomb(f: Fighter) -> void:
-	if Cover.on_island(f.p) and f.p.y > Terrain.SEA_LEVEL and bombs.size() < DROP_COUNT:
+	if Cover.on_island(f.p) and f.p.y > Terrain.SEA_LEVEL and bombs.size() < MAX_BOMBS:
 		var b := Bomb.new()
 		b.owner = f.id
 		b.mode = Bomb.LOW
@@ -1620,23 +1722,27 @@ func _drop_bomb(f: Fighter) -> void:
 	f.bomb_age = 0.0
 
 
-func _explode(owner: Fighter, center: Vector3) -> void:
+func _explode(owner: Fighter, center: Vector3, safe_owner: bool = false) -> void:
 	emit_cue(BOOM, center, owner.id, 0)
 	owner.shadow_strike = owner.stealth > 0.0
+	var blast_r := BLAST_RADIUS * owner.stats.bomb_radius_mult
+	var blast_f := BLAST_FORCE * owner.stats.bomb_force_mult
 	for g in players:
 		if winner >= 0:
 			break
 		if not g.active or g.dead > 0.0:
 			continue
+		if safe_owner and g == owner:
+			continue
 		var chest := g.p + Vector3.UP
-		if chest.distance_squared_to(center) > BLAST_RADIUS * BLAST_RADIUS:
+		if chest.distance_squared_to(center) > blast_r * blast_r:
 			continue
 		if chest != center and not clear_line_between(chest, center):
 			continue
 		var dir := flat(g.p - center)
 		if dir.length_squared() < 0.01:
 			dir = -g.facing if g == owner else flat(g.p - owner.p)
-		combat.apply_hit(owner, g, dir.normalized(), BLAST_DAMAGE, BLAST_FORCE, 0.0, false, false, 0.0, TraitHook.HitSource.BOMB)
+		combat.apply_hit(owner, g, dir.normalized(), BLAST_DAMAGE, blast_f, 0.0, false, false, 0.0, TraitHook.HitSource.BOMB)
 	owner.shadow_strike = false
 
 
@@ -1648,7 +1754,7 @@ func _tick_bombs(dt: float) -> void:
 		if f.bomb_age >= BOMB_FUSE - 0.00001:
 			f.bomb_age = 0.0
 			f.held = -1
-			_explode(f, f.p + Vector3.UP)
+			_explode(f, f.p + Vector3.UP, false)
 			if winner >= 0:
 				return
 	for i in range(bombs.size() - 1, -1, -1):
@@ -1656,7 +1762,7 @@ func _tick_bombs(dt: float) -> void:
 		b.age += dt
 		if b.age >= BOMB_FUSE - 0.00001:
 			bombs.remove_at(i)
-			_explode(players[b.owner], b.position())
+			_explode(players[b.owner], b.position(), b.safe_owner)
 			if winner >= 0:
 				return
 
@@ -1673,7 +1779,7 @@ func _use_item(f: Fighter, pickup: int = -1) -> void:
 		HAMMER:
 			f.hammer = HAMMER_TIME
 		BOMB:
-			if bombs.size() >= DROP_COUNT:
+			if bombs.size() >= MAX_BOMBS:
 				return
 			bombs.append(bomb_for(f, f.aim, f.throw_range))
 			f.bomb_age = 0.0
@@ -1897,8 +2003,12 @@ func tick(dt: float) -> void:
 
 # --- Standings & helpers ---
 
-static func match_point(f: Fighter) -> bool:
-	return f.active and f.score == LIMIT - 1
+static func match_point(f: Fighter, limit: int = LIMIT) -> bool:
+	return f.active and f.score == limit - 1
+
+
+func is_match_point(f: Fighter) -> bool:
+	return f.active and f.score == ruleset.target_score - 1
 
 
 static func _ranks_before(a: Fighter, b: Fighter) -> bool:

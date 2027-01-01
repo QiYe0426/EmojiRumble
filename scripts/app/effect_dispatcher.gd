@@ -51,25 +51,26 @@ func tick_notice(dt: float) -> void:
 	notice_time = maxf(0.0, notice_time - dt)
 
 
-func tick_reports(dt: float, victory_active: bool, victory_elapsed: float) -> void:
+func tick_reports(dt: float, victory_active: bool, victory_elapsed: float, target_score: int = Game.LIMIT) -> void:
 	report_time = maxf(0.0, report_time - dt)
 	if victory_active:
 		announcement_time = maxf(0.0, Victory.DURATION - victory_elapsed)
-	elif announcement_points != Game.LIMIT:
+	elif announcement_points < target_score:
 		announcement_time = maxf(0.0, announcement_time - dt)
 
 
 func announce(w, id: int, points: int) -> void:
-	if announcement_points == Game.LIMIT or w.page != "game":
+	var limit: int = w.game.ruleset.target_score
+	if announcement_points >= limit or w.page != "game":
 		return
 	announcement_actor = id
 	announcement_points = points
 	announcement_duration = 1.75
-	if points == Game.LIMIT:
+	if points >= limit:
 		w.input_ctrl.ranking_open = false
 		announcement = w.player_name(id) + "  获胜！"
-		announcement_duration = Victory.DURATION
-	elif points == Game.LIMIT - 1:
+		announcement_duration = Victory.DURATION if w.game.ruleset.victory_replay_enabled else 1.75
+	elif points == limit - 1:
 		announcement = w.player_name(id) + "  进入赛点！"
 		w.audio.play_cue("go", 0.84)
 	else:
@@ -91,10 +92,10 @@ func dispatch(w, cue: int, at: Vector3, who: int, value: int, victim: int) -> vo
 		return
 	if cue in [Game.TOXIN, Game.ICE_FORM, Game.ICE_GRAB, Game.ICE_THROW] and victim >= 0 and w.world_sync.concealed(w, game.players[victim]):
 		return
-	var me: int = w.me
+	var me: int = w.view_slot()
 	var close := at.distance_to(game.players[me].p) < 3.2
 	var seen := game.visible_to(game.players[me], at)
-	var involved := who == me or victim == me
+	var involved: bool = not w.is_spectating() and (who == me or victim == me)
 	var volume := 1.0 if involved else (0.32 if close else 0.075)
 	var sound: String = CUES[cue]
 	var force := 0
@@ -194,11 +195,11 @@ func _handle_cue_feedback(w, cue: int, f: Game.Fighter, at: Vector3, who: int, v
 				skill_report = Game.hero(f.skin).skill_name + "   " + label
 				report_hits = value
 				report_time = 1.05
-				if value > 0 and value < w.game.player_count - 1:
+				if value > 0 and value < w.game.active_count() - 1:
 					cam.lens_kick = 2.8 if f.skin == 0 else maxf(1.6, cam.lens_kick)
 					if f.skin == 0:
 						cam.wave_shake = 1.0
-			if value == w.game.player_count - 1 and not w.winner_seen and w.room.mode != Room.GUEST:
+			if w.game.ruleset.sweep_enabled and value == w.game.active_count() - 1 and not w.winner_seen and w.room.mode != Room.GUEST:
 				w.begin_sweep(Game.SWEEP_DURATION)
 		Game.HIT:
 			if involved or close:

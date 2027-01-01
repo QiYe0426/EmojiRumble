@@ -87,13 +87,16 @@ func _arcade_stage(ui) -> void:
 func _room_ticket(ui, host: bool) -> void:
 	var root = ui.root
 	var p := Vector2(639, 64)
+	var hex: bool = root.room.is_hextech()
+	var mode_tag := "海克斯 · " if hex else ""
+	var border := Color("c78bff") if hex else AQUA
 	if not root.room.online:
-		ui.box(p, Vector2(267, 77), NIGHT, 19, 2, AQUA)
-		ui.text("局域网 · 房主 IP" if host else "局域网房间", p - Vector2(0, 16), 17, ICE)
+		ui.box(p, Vector2(267, 77), NIGHT, 19, 2, border)
+		ui.text(mode_tag + ("局域网 · 房主 IP" if host else "局域网房间"), p - Vector2(0, 16), 17, LEMON if hex else ICE)
 		ui.fitted(root.local_ip if host else "已连接到房主", p + Vector2(0, 13), 240, 21, PAPER)
 		return
-	ui.box(p, Vector2(280, 76), NIGHT, 20, 2, AQUA)
-	ui.text("房间号 · 你是房主" if root.room.is_owner else "好友房间号", p + Vector2(-49, -18), 16, ICE)
+	ui.box(p, Vector2(280, 76), NIGHT, 20, 2, border)
+	ui.text(mode_tag + ("你是房主" if root.room.is_owner else "好友房间号"), p + Vector2(-49, -18), 16, LEMON if hex else ICE)
 	ui.text(root.room.code, p + Vector2(-49, 12), 32, LEMON, 0, INK, true)
 	ui.button("copy_code", p + Vector2(81, -2), Vector2(88, 46), "复制", PAPER, 20)
 
@@ -264,9 +267,10 @@ func draw_lobby(ui, can_start: bool) -> void:
 	if not solo:
 		_room_ticket(ui, root.room.mode == Room.HOST)
 	else:
-		ui.box(Vector2(629, 63), Vector2(214, 52), NIGHT, 21, 2, Color("548ada"))
-		ui.text("单人乱斗", Vector2(593, 62), 21, PAPER, 0, INK, true)
-		ui.text("%d 人" % root.player_count, Vector2(695, 62), 21, AQUA)
+		var hex: bool = root.game_mode == Game.Mode.HEXTECH
+		ui.box(Vector2(636, 63), Vector2(246 if hex else 214, 52), NIGHT, 21, 2, Color("c78bff") if hex else Color("548ada"))
+		ui.text("海克斯乱斗" if hex else "单人乱斗", Vector2(593, 62), 21, LEMON if hex else PAPER, 0, INK, true)
+		ui.text("%d 人" % root.player_count, Vector2(710 if hex else 695, 62), 21, AQUA)
 	for f in game.players:
 		_seat(ui, f)
 	for i in hero_count:

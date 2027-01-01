@@ -3,6 +3,7 @@ extends RefCounted
 ## (vortex map / ice blink), skill range preview highlighting, and movement vectors.
 
 const Game = preload("res://scripts/sim/match.gd")
+const HexTournament = preload("res://scripts/sim/hex_tournament.gd")
 const Land = preload("res://scripts/world/island_view.gd")
 const Room = preload("res://scripts/net/room.gd")
 const LocalControls = preload("res://scripts/app/local_controls.gd")
@@ -131,11 +132,27 @@ func handle_input(w, event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if _handle_menu_key(w, event.keycode):
 			return
-	if w.page != "game" or w.victory.winner >= 0 or w.popup != "" or (w.is_web and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED):
+	if w.page != "game" or w.victory.winner >= 0 or w.popup != "" or w.is_hex_overlay_open() or (w.is_web and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED):
 		return
 	if event is InputEventMouseMotion:
 		if w.finale <= SweepCut.BANNER:
 			w.camera_rig.mouse_look(w, event.screen_relative if not w.is_automated else event.relative)
+		return
+	if w.is_spectating():
+		if event is InputEventMouseButton and event.pressed:
+			if event.button_index == MOUSE_BUTTON_LEFT:
+				w.cycle_spectate(1)
+			elif event.button_index == MOUSE_BUTTON_RIGHT:
+				w.cycle_spectate(-1)
+			elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
+				w.camera_rig.zoom_in()
+			elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				w.camera_rig.zoom_out()
+		elif event is InputEventKey and event.pressed and not event.echo:
+			if event.keycode in [KEY_SPACE, KEY_D, KEY_RIGHT]:
+				w.cycle_spectate(1)
+			elif event.keycode in [KEY_A, KEY_LEFT]:
+				w.cycle_spectate(-1)
 		return
 	if (event is InputEventKey and not event.echo) or event is InputEventMouseButton:
 		match w.controls.input_action(event):
@@ -192,12 +209,29 @@ func _handle_menu_key(w, code: Key) -> bool:
 		if code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
 			w.activate("select")
 		elif code in [KEY_LEFT, KEY_A, KEY_RIGHT, KEY_D]:
-			var delta := -1 if code in [KEY_LEFT, KEY_A] else 1
-			w.activate("count:%d" % clampi(w.player_count + delta, 2, Game.COUNT))
+			if w.game_mode == Game.Mode.HEXTECH:
+				w.activate("count:%d" % (6 if w.player_count == 4 else 4))
+			else:
+				var delta := -1 if code in [KEY_LEFT, KEY_A] else 1
+				w.activate("count:%d" % clampi(w.player_count + delta, 2, Game.COUNT))
 		elif code >= KEY_2 and code <= KEY_6:
-			w.activate("count:%d" % (code - KEY_0))
+			var picked_n := code - KEY_0
+			if w.game_mode != Game.Mode.HEXTECH or picked_n in [4, 6]:
+				w.activate("count:%d" % picked_n)
 		return true
 	elif w.popup == "":
+		if w.page == "game" and w.room.is_hextech() and w.room.hex_stage == HexTournament.Stage.DRAFT:
+			var idx := -1
+			if code in [KEY_1, KEY_KP_1]:
+				idx = 0
+			elif code in [KEY_2, KEY_KP_2]:
+				idx = 1
+			elif code in [KEY_3, KEY_KP_3]:
+				idx = 2
+			if idx >= 0 and idx < w.room.hex_my_offer.size():
+				w.activate("augment:pick:%d" % w.room.hex_my_offer[idx])
+				return true
+			return false
 		if w.page == "home" and code in [KEY_ENTER, KEY_SPACE, KEY_KP_ENTER]:
 			w.activate("solo")
 		elif w.page in ["select", "lobby"]:
@@ -285,6 +319,11 @@ func commit_point(w) -> void:
 		return
 	if w.room.mode == Room.GUEST:
 		w.room.send_controls(Game.flat(_picked_point) / Land.RADIUS, _picked_skill)
+	elif w.room.is_hextech():
+		if _picked_skill == Room.POINT_TORNADO:
+			w.room.tournament.place_vortex(w.me, _picked_point)
+		else:
+			w.room.tournament.ice_step(w.me, _picked_point, _picked_skill == Room.POINT_UPPER)
 	elif _picked_skill == Room.POINT_TORNADO:
 		w.game.place_vortex(w.me, _picked_point)
 	else:

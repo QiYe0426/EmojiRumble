@@ -7,6 +7,7 @@ signal pose_sampled(dt: float)
 
 const Land = preload("res://scripts/world/island_view.gd")
 const Game = preload("res://scripts/sim/match.gd")
+const HexTournament = preload("res://scripts/sim/hex_tournament.gd")
 const Face = preload("res://scripts/fighter/fighter_view.gd")
 const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
 const PoseInput = preload("res://scripts/fighter/pose_input.gd")
@@ -82,6 +83,8 @@ var focus_ring: MeshInstance3D
 
 var nickname := ""
 var player_count := Game.COUNT
+var game_mode := Game.Mode.CLASSIC
+var spectate_slot := -1
 var page := "home"
 var popup := ""
 var kick_slot := -1
@@ -97,9 +100,12 @@ var winner_seen := false
 var is_web := OS.has_feature("web")
 var is_automated := false
 
+var _lobby_game: Game
 var _backdrop: CanvasLayer
 var _deferred_geometry: Array[GeometryInstance3D] = []
 var _home_count := Game.COUNT
+var _home_mode := Game.Mode.CLASSIC
+var _last_hex_stage := HexTournament.Stage.IDLE
 var _solo_skin := -1
 var _browser_keys: JavaScriptObject
 var _name_font := NameFont.new()
@@ -220,6 +226,7 @@ func _build_scene_tree() -> void:
 	camera.near = 0.15
 	camera.far = 180.0
 	add_child(sweep_cut)
+	_lobby_game = game
 	room.game = game
 	room.name = "Room"
 	add_child(room)
@@ -231,6 +238,8 @@ func _build_scene_tree() -> void:
 	room.sweep_ready.connect(begin_sweep)
 	room.effect.connect(_effect)
 	room.roster_changed.connect(_apply_fighters)
+	room.hex_state_updated.connect(_on_hex_state_updated)
+	room.arena_switched.connect(_on_arena_switched)
 	room.nickname = nickname
 	game.effect.connect(_local_effect)
 	for node in [audio, impact, ink, smoke, guide, telegraph, ice_projection, vortex_view]:
@@ -385,6 +394,151 @@ func sight_pixel() -> Vector2:
 	return PanelUI.C
 
 
+func is_hex_overlay_open() -> bool:
+	return page == "game" and room.is_hextech() and room.hex_stage in [HexTournament.Stage.DRAFT, HexTournament.Stage.ROUND_BANNER]
+
+
+func is_spectating() -> bool:
+	return page == "game" and room.is_client_spectating(me)
+
+
+func view_slot() -> int:
+	if not is_spectating():
+		return me
+	if spectate_slot >= 0 and spectate_slot < game.players.size() and game.players[spectate_slot].active:
+		return spectate_slot
+	for f in game.players:
+		if f.active:
+			spectate_slot = f.id
+			return spectate_slot
+	return me
+
+
+func cycle_spectate(delta: int = 1) -> void:
+	if not is_spectating():
+		return
+	var candidates: Array[int] = []
+	for f in game.players:
+		if f.active:
+			candidates.append(f.id)
+	if candidates.size() <= 1:
+		return
+	var cur := candidates.find(view_slot())
+	var next_idx := posmod((0 if cur < 0 else cur) + delta, candidates.size())
+	spectate_slot = candidates[next_idx]
+	camera_rig.mark_reset_orbit()
+	camera_rig.recenter(game.players[spectate_slot].p)
+
+
+func ensure_bomb_pool(needed: int) -> void:
+	while projectiles.size() < needed:
+		var icon := BombView.new()
+		icon.visible = false
+		add_child(icon)
+		projectiles.append(icon)
+		var warning := MeshInstance3D.new()
+		warning.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		warning.visible = false
+		add_child(warning)
+		hazards.append(warning)
+
+
+func _prepare_arena_presentation() -> void:
+	if room.mode != Room.GUEST:
+		game = room.active_game_for(me)
+	_clear_combat()
+	camera_rig.reset_round()
+	world_sync.reset_round()
+	fx_dispatch.reset_round()
+	impact.clear_all()
+	ink.clear_all()
+	ui.clear_transient()
+	_count = 2
+	_was_dead = false
+	for i in Game.COUNT:
+		avatars[i].scale = Vector3.ONE
+		avatars[i].rotation = Vector3.ZERO
+		if i < game.players.size():
+			avatars[i].setup(game.players[i].skin)
+			impact.skins[i] = game.players[i].skin
+			avatars[i].position = game.players[i].p
+	for g in goodies:
+		g.visible = false
+	for node in projectiles + hazards:
+		node.visible = false
+	var target := view_slot()
+	if target >= 0 and target < game.players.size():
+		camera_rig.recenter(game.players[target].p)
+	world_sync.update(self, 0.0)
+	camera_rig.update(self, 0.0)
+
+
+func _on_hex_state_updated() -> void:
+	if not room.is_hextech() or page != "game":
+		return
+	var stage := room.hex_stage
+	var changed := stage != _last_hex_stage
+	_last_hex_stage = stage
+	if stage in [HexTournament.Stage.DRAFT, HexTournament.Stage.ROUND_BANNER]:
+		spectate_slot = -1
+		input_ctrl.keys = 0
+		input_ctrl.cancel_preview(self)
+		input_ctrl.ranking_open = false
+		set_mouse_capture(false)
+		for i in Game.COUNT:
+			avatars[i].visible = false
+			shadows[i].visible = false
+			hammers[i].visible = false
+			held_bombs[i].visible = false
+			ices[i].clear_all()
+			exits[i].visible = false
+		for node in goodies + projectiles + hazards:
+			node.visible = false
+		focus_ring.visible = false
+		guide.visible = false
+		telegraph.visible = false
+		if changed:
+			audio.play_cue("pickup" if stage == HexTournament.Stage.DRAFT else "go", 0.72)
+	elif stage == HexTournament.Stage.FIGHT:
+		if room.mode != Room.GUEST:
+			game = room.active_game_for(me)
+		if changed:
+			spectate_slot = -1
+			_prepare_arena_presentation()
+			_waiting_peer_frame = room.updates if room.mode == Room.GUEST else -1
+			if popup == "":
+				if is_web:
+					activate("pause")
+				else:
+					set_mouse_capture(true)
+	elif stage == HexTournament.Stage.FINISHED:
+		if room.mode != Room.GUEST:
+			game = room.active_game_for(me)
+
+
+func _on_arena_switched(_new_arena: int, spectating: bool) -> void:
+	if not room.is_hextech() or page != "game":
+		return
+	spectate_slot = -1
+	_prepare_arena_presentation()
+	if spectating:
+		var target := view_slot()
+		camera_rig.recenter(game.players[target].p)
+		audio.play_cue("click", 0.8)
+
+
+func _showcase_draft_camera(dt: float) -> void:
+	var angle := t * 0.14
+	camera.position = Vector3(sin(angle) * 23.0, 13.5, cos(angle) * 23.0)
+	camera.look_at(Vector3(0.0, 1.5, 0.0))
+	camera.fov = 42.0
+	camera.h_offset = 0.0
+	camera.v_offset = 0.0
+	stage.reveal_player()
+	for i in forts.BLOCKS.size():
+		forts.set_obscured(i, false, dt, true)
+
+
 func _clear_combat() -> void:
 	kick_slot = -1
 	_kick_token = 0
@@ -400,14 +554,24 @@ func _clear_combat() -> void:
 
 
 func _home() -> void:
+	if _lobby_game != null:
+		game = _lobby_game
+		room.game = _lobby_game
 	if room.mode != Room.SINGLE and not room.connecting:
 		me = room.preferred
 	elif _solo_skin >= 0:
 		me = _solo_skin
 	_solo_skin = -1
+	spectate_slot = -1
+	_last_hex_stage = HexTournament.Stage.IDLE
+	game_mode = _home_mode
 	player_count = _home_count
+	if game_mode == Game.Mode.HEXTECH and not (player_count in [4, 6]):
+		player_count = 6 if player_count >= 5 else 4
+		_home_count = player_count
 	game.player_count = player_count
 	room.close()
+	room.game_mode = game_mode
 	_clear_combat()
 	forts.visible = false
 	stage.reveal_player()
@@ -542,20 +706,23 @@ func _apply_fighters() -> void:
 
 
 func _base_name(slot: int) -> String:
-	var f := game.players[slot]
-	if f.human:
+	var src: Game = _lobby_game if _lobby_game != null else game
+	var human := src.players[slot].human if room.mode == Room.SINGLE else bool(room._human_mask & (1 << slot))
+	var skin: int = src.players[slot].skin if room.mode == Room.SINGLE else room.skins[slot]
+	if human:
 		var label := nickname if room.mode == Room.SINGLE else room.names[slot]
 		if not label.is_empty():
 			return label
-	return Visuals.hero_name(f.skin)
+	return Visuals.hero_name(skin)
 
 
 func player_name(slot: int) -> String:
-	if slot < 0 or slot >= game.players.size():
+	var src: Game = _lobby_game if _lobby_game != null else game
+	if slot < 0 or slot >= src.players.size():
 		return ""
 	var label := _base_name(slot)
-	for f in game.players:
-		if f.active and f.id != slot and _base_name(f.id) == label:
+	for i in player_count:
+		if i != slot and _base_name(i) == label:
 			return label + " #" + str(slot + 1)
 	return label
 
@@ -583,6 +750,7 @@ func _rename() -> void:
 
 func _assigned(slot: int) -> void:
 	me = slot
+	game_mode = room.game_mode
 	_lobby()
 	ui.update_field()
 
@@ -595,8 +763,13 @@ func _disconnected(why: String) -> void:
 
 
 func _start(auto_rematch: bool = false) -> void:
+	if _lobby_game != null:
+		game = _lobby_game
+		room.game = _lobby_game
 	_show_island()
 	_clear_combat()
+	spectate_slot = -1
+	_last_hex_stage = HexTournament.Stage.IDLE
 	page = "game"
 	popup = ""
 	ui.update_field()
@@ -608,6 +781,7 @@ func _start(auto_rematch: bool = false) -> void:
 	ink.local_id = me
 	impact.local_id = me
 	game.player_count = player_count
+	game.ruleset = Game.Ruleset.hextech_round(1) if game_mode == Game.Mode.HEXTECH else Game.Ruleset.classic()
 	game.reset(me)
 	if room.mode == Room.SINGLE and _solo_skin >= 0:
 		_solo_roster(_solo_skin)
@@ -617,7 +791,17 @@ func _start(auto_rematch: bool = false) -> void:
 	ui.clear_transient()
 	impact.clear_all()
 	ink.clear_all()
+	if room.mode == Room.SINGLE and game_mode == Game.Mode.HEXTECH:
+		var solo_skins := PackedByteArray()
+		for i in Game.COUNT:
+			solo_skins.append(game.players[i].skin)
+		room.start_hextech_solo(me, solo_skins)
+		_on_hex_state_updated()
+		return
 	room.begin()
+	if room.is_hextech():
+		_on_hex_state_updated()
+		return
 	for i in Game.COUNT:
 		avatars[i].scale = Vector3.ONE
 		avatars[i].rotation = Vector3.ZERO
@@ -649,11 +833,17 @@ func in_results() -> bool:
 
 
 func _reselect() -> void:
+	if _lobby_game != null:
+		game = _lobby_game
+		room.game = _lobby_game
+	spectate_slot = -1
+	_last_hex_stage = HexTournament.Stage.IDLE
 	_clear_combat()
 	ui.clear_transient()
 	if room.mode == Room.SINGLE:
 		_select_screen()
 	else:
+		game_mode = room.game_mode
 		_lobby()
 	set_mouse_capture(false)
 
@@ -752,7 +942,7 @@ func activate(action: String) -> void:
 			room.close()
 		"online_host", "online_join":
 			var host := action == "online_host"
-			var result := room.host_online(me) if host else room.join_online(ui.code.text.strip_edges(), me)
+			var result := room.host_online(me, game_mode) if host else room.join_online(ui.code.text.strip_edges(), me)
 			if result == OK:
 				popup = "connecting"
 				status = "正在创建好友房间…" if host else "正在加入好友房间…"
@@ -765,7 +955,7 @@ func activate(action: String) -> void:
 				DisplayServer.clipboard_set(room.code)
 				status = "房间号已复制，发给好友即可加入"
 		"host":
-			if room.host(me) == OK:
+			if room.host(me, "*", game_mode) == OK:
 				me = room.seats[1]
 				_lobby()
 			else:
@@ -815,7 +1005,7 @@ func activate(action: String) -> void:
 		_:
 			_activate_parameterized(action)
 	ui.update_field()
-	var draft_open := page == "game" and game.phase == Game.MatchPhase.Phase.AUGMENT_DRAFT
+	var draft_open := is_hex_overlay_open() or (page == "game" and game.phase == Game.MatchPhase.Phase.AUGMENT_DRAFT)
 	set_mouse_capture(page == "game" and victory.winner < 0 and popup == "" and not draft_open)
 
 
@@ -834,8 +1024,20 @@ func _activate_parameterized(action: String) -> void:
 		input_ctrl.binding_slot = action.get_slice(":", 2).to_int()
 		input_ctrl.binding_candidate = 0
 		popup = "capture"
+	elif action.begins_with("mode:") and page == "home" and popup in ["solo", "online", "lan"]:
+		var next_mode := clampi(action.get_slice(":", 1).to_int(), 0, Game.Mode.HEXTECH)
+		_home_mode = next_mode
+		game_mode = next_mode
+		room.game_mode = next_mode
+		if next_mode == Game.Mode.HEXTECH and not (player_count in [4, 6]):
+			_home_count = 6 if player_count >= 5 else 4
+			player_count = _home_count
+			game.player_count = player_count
 	elif action.begins_with("count:") and page == "home" and popup in ["solo", "online", "lan"]:
-		_home_count = clampi(action.get_slice(":", 1).to_int(), 2, Game.COUNT)
+		var picked_n := clampi(action.get_slice(":", 1).to_int(), 2, Game.COUNT)
+		if game_mode == Game.Mode.HEXTECH and not (picked_n in [4, 6]):
+			return
+		_home_count = picked_n
 		player_count = _home_count
 		game.player_count = player_count
 	elif action.begins_with("skin"):
@@ -848,10 +1050,17 @@ func _activate_parameterized(action: String) -> void:
 		elif page == "home":
 			_select(skin)
 	elif action.begins_with("augment:pick:"):
-		game.pick_augment(me, action.trim_prefix("augment:pick:").to_int())
+		var aug_id := action.trim_prefix("augment:pick:").to_int()
+		if room.is_hextech():
+			room.submit_draft_pick(aug_id)
+		else:
+			game.pick_augment(me, aug_id)
 
 
 func _physics_process(dt: float) -> void:
+	if room.is_hextech() and page in ["game", "over"]:
+		_physics_process_hextech(dt)
+		return
 	if page in ["game", "over"] and game.winner >= 0:
 		room.advance_vote(dt)
 		if not game.active or game.winner < 0:
@@ -906,10 +1115,123 @@ func _physics_process(dt: float) -> void:
 	if count < _count:
 		audio.play_cue("go" if count == 0 else "click")
 		_count = count
-	if game.winner >= 0 and fx_dispatch.announcement_points != Game.LIMIT:
-		fx_dispatch.announce(self, game.winner, Game.LIMIT)
+	if game.winner >= 0 and fx_dispatch.announcement_points < game.ruleset.target_score:
+		fx_dispatch.announce(self, game.winner, game.ruleset.target_score)
 	if game.winner >= 0 and victory.elapsed >= Victory.DURATION:
 		finish_match()
+
+
+func _physics_process_hextech(dt: float) -> void:
+	if room.mode == Room.GUEST:
+		room.advance_hex_clock(dt)
+		if room.hex_stage == HexTournament.Stage.FINISHED:
+			room.advance_vote(dt)
+			if not game.active or game.winner < 0:
+				return
+			if page == "over":
+				return
+		if page != "game":
+			return
+		if room.hex_stage in [HexTournament.Stage.DRAFT, HexTournament.Stage.ROUND_BANNER]:
+			input_ctrl.keys = 0
+			return
+		if finale > SweepCut.BANNER or _waiting_for_sweep():
+			return
+		if _waiting_peer_frame >= 0:
+			if room.updates <= _waiting_peer_frame:
+				return
+			_waiting_peer_frame = -1
+			camera_rig.mark_reset_orbit()
+			camera_rig.recenter(game.players[view_slot()].p)
+		if is_spectating():
+			input_ctrl.keys = 0
+			world_sync.clear_guest_motion()
+			return
+		var alive := game.players[me].dead <= 0.
+		if alive and _was_dead:
+			camera_rig.recenter(game.players[me].p)
+			camera_rig.mark_reset_orbit()
+		_was_dead = not alive
+		input_ctrl.process_skill_input(self, game.players[me])
+		input_ctrl.commit_point(self)
+		var dir := input_ctrl.build_move_and_turn(self, dt)
+		if game.countdown <= 0. and popup == "" and game.winner < 0:
+			world_sync.remember_guest_input(game.players[me], dir, input_ctrl.keys)
+		else:
+			world_sync.clear_guest_motion()
+		var caster := game.players[me]
+		var releasing_ice := (input_ctrl.keys & Game.SKILL_UP) != 0 and caster.skin == 3 and caster.cast_pending
+		if releasing_ice and camera_rig.ice_draw_clock >= 0.:
+			room.send_controls(dir, input_ctrl.keys, camera_rig.ice_draw_axis, throw_distance(), camera_rig.ice_draw_clock)
+			camera_rig.clear_ice_draw()
+		else:
+			room.send_controls(dir, input_ctrl.keys, Game.skill_axis(caster) if releasing_ice else crosshair_axis(), throw_distance())
+		input_ctrl.keys = 0
+		var count := ceili(game.countdown)
+		if count < _count:
+			audio.play_cue("go" if count == 0 else "click")
+			_count = count
+		if room.hex_stage == HexTournament.Stage.FINISHED and game.winner >= 0:
+			if fx_dispatch.announcement_points < game.ruleset.target_score:
+				fx_dispatch.announce(self, game.winner, game.ruleset.target_score)
+			if victory.elapsed >= Victory.DURATION:
+				finish_match()
+		return
+
+	# Authoritative Hextech path (Solo or LAN Host)
+	if room.mode == Room.SINGLE and popup != "" and page == "game":
+		return
+	if room.hex_stage == HexTournament.Stage.FINISHED:
+		game = room.active_game_for(me)
+		if finale > SweepCut.BANNER:
+			game.sweep_left = finale
+			_net_frame += 1
+			if _net_frame % 2 == 0:
+				room.broadcast()
+			return
+		room.step_hextech(dt, false)
+		if page == "game" and game.winner >= 0:
+			if fx_dispatch.announcement_points < game.ruleset.target_score:
+				fx_dispatch.announce(self, game.winner, game.ruleset.target_score)
+			if victory.elapsed >= Victory.DURATION:
+				finish_match()
+		return
+	if page != "game":
+		return
+	if room.hex_stage in [HexTournament.Stage.DRAFT, HexTournament.Stage.ROUND_BANNER]:
+		input_ctrl.keys = 0
+		room.step_hextech(dt, false)
+		return
+	if finale > SweepCut.BANNER:
+		game.sweep_left = finale
+		_net_frame += 1
+		if _net_frame % 2 == 0:
+			room.broadcast()
+		return
+	game = room.active_game_for(me)
+	if not is_spectating():
+		var alive := game.players[me].dead <= 0.
+		if alive and _was_dead:
+			camera_rig.recenter(game.players[me].p)
+			camera_rig.mark_reset_orbit()
+		_was_dead = not alive
+		input_ctrl.process_skill_input(self, game.players[me])
+		input_ctrl.commit_point(self)
+		var dir := input_ctrl.build_move_and_turn(self, dt)
+		room.tournament.control(me, dir, input_ctrl.keys, crosshair_axis(), throw_distance())
+	input_ctrl.keys = 0
+	room.step_hextech(dt, false)
+	if room.hex_stage in [HexTournament.Stage.FIGHT, HexTournament.Stage.FINISHED]:
+		game = room.active_game_for(me)
+		var count := ceili(game.countdown)
+		if count < _count:
+			audio.play_cue("go" if count == 0 else "click")
+			_count = count
+		if room.hex_stage == HexTournament.Stage.FINISHED and game.winner >= 0:
+			if fx_dispatch.announcement_points < game.ruleset.target_score:
+				fx_dispatch.announce(self, game.winner, game.ruleset.target_score)
+			if victory.elapsed >= Victory.DURATION:
+				finish_match()
 
 
 func begin_sweep(remaining: float) -> void:
@@ -943,7 +1265,7 @@ func _can_show_sweep() -> bool:
 func _process(dt: float) -> void:
 	t += dt
 	camera_rig.tick_pending_look(self, dt)
-	if is_web and page == "game" and not input_ctrl.choosing_storm and victory.winner < 0 and popup == "" and Time.get_ticks_msec() > _lock_deadline:
+	if is_web and page == "game" and not input_ctrl.choosing_storm and not is_hex_overlay_open() and victory.winner < 0 and popup == "" and Time.get_ticks_msec() > _lock_deadline:
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			activate("pause")
 	fx_dispatch.tick_notice(dt)
@@ -951,13 +1273,16 @@ func _process(dt: float) -> void:
 	impact.process_mode = Node.PROCESS_MODE_DISABLED if frozen else Node.PROCESS_MODE_INHERIT
 	if page == "home":
 		_showcase(dt)
+	elif page == "game" and is_hex_overlay_open():
+		if not frozen:
+			_showcase_draft_camera(dt)
 	elif page in ["game", "over"] and not frozen:
 		_tick_match_presentation(dt)
 	ui.queue_redraw()
 
 
 func _tick_match_presentation(dt: float) -> void:
-	if game.winner >= 0 and not winner_seen:
+	if game.winner >= 0 and game.ruleset.victory_replay_enabled and not winner_seen:
 		winner_seen = true
 		input_ctrl.choosing_storm = false
 		vortex_view.reset()
@@ -967,7 +1292,7 @@ func _tick_match_presentation(dt: float) -> void:
 	if _waiting_for_sweep():
 		sweep_cut.stop()
 		return
-	finale = SweepCut.advance(finale, dt, game.player_count - 1)
+	finale = SweepCut.advance(finale, dt, game.active_count() - 1)
 	if room.mode != Room.GUEST:
 		game.sweep_left = finale
 	if finale > SweepCut.BANNER and game.sweep != null and _can_show_sweep():
@@ -979,7 +1304,7 @@ func _tick_match_presentation(dt: float) -> void:
 	if sweep_cut.age >= 0.:
 		sweep_cut.resume(self)
 		sweep_cut.stop()
-	var showing_victory := game.winner >= 0 and finale <= 0.
+	var showing_victory := game.winner >= 0 and game.ruleset.victory_replay_enabled and finale <= 0.
 	if showing_victory:
 		if victory.winner < 0:
 			for actor in avatars:
@@ -994,7 +1319,7 @@ func _tick_match_presentation(dt: float) -> void:
 	else:
 		world_sync.update(self, dt)
 		camera_rig.update(self, dt)
-	fx_dispatch.tick_reports(dt, showing_victory, victory.elapsed)
+	fx_dispatch.tick_reports(dt, showing_victory, victory.elapsed, game.ruleset.target_score)
 	pose_sampled.emit(dt)
 	hit_frame.advance(dt, camera)
 	ink.advance(dt, camera)

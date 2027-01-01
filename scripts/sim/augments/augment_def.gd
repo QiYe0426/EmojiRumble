@@ -21,14 +21,18 @@ var allowed_heroes: PackedInt32Array = PackedInt32Array()
 var excludes: PackedInt32Array = PackedInt32Array()
 
 
-func is_eligible(fighter) -> bool:
-	if not allowed_heroes.is_empty() and not (fighter.skin in allowed_heroes):
+func is_eligible_loadout(loadout, skin: int = -1) -> bool:
+	if skin >= 0 and not allowed_heroes.is_empty() and not (skin in allowed_heroes):
 		return false
-	if fighter.augments == null:
+	if loadout == null:
 		return true
-	if unique and fighter.augments.has_augment(id):
+	if unique and loadout.has_augment(id):
 		return false
 	for banned in excludes:
-		if fighter.augments.has_augment(banned):
+		if loadout.has_augment(banned):
 			return false
 	return true
+
+
+func is_eligible(fighter) -> bool:
+	return is_eligible_loadout(fighter.augments, fighter.skin)
