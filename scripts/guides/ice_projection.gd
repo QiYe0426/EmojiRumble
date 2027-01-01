@@ -3,7 +3,7 @@ extends Node3D
 ## share the same sight depth, including the turn delay of the charged cast.
 const Rules = preload("res://scripts/sim/match.gd")
 const Cover = preload("res://scripts/sim/cover.gd")
-const Face = preload("res://scripts/fighter/fighter_view.gd")
+const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
 const RADIUS := 1.87
 const SIDES := 40
 const RINGS := 6
@@ -11,6 +11,7 @@ const MARK := """
 shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never, shadows_disabled;
 uniform sampler2D portrait : source_color, filter_linear_mipmap, repeat_disable;
+uniform float portrait_scale;
 uniform vec2 right;
 uniform float radius;
 varying vec2 coord;
@@ -25,8 +26,9 @@ void fragment() {
 	float rim = 1.-smoothstep(.0,.049,abs(d-.757));
 	float gleam = 1.-smoothstep(.0,.16,abs(d-.757));
 	// Slightly larger features stay visible around the charge reticle.
-	vec2 uv = .5+coord*mix(.556,.65,smoothstep(.45,.76,d));
-	vec3 frost = texture(portrait,uv).rgb;
+	vec2 uv = .5+coord*mix(.556,.65,smoothstep(.45,.76,d))/portrait_scale;
+	vec4 sample_color = texture(portrait,uv);
+	vec3 frost = mix(vec3(.07,.58,1.),sample_color.rgb,sample_color.a);
 	// Lift the blue into cyan while preserving the eyes and chattering teeth.
 	float painted = smoothstep(.44,.78,frost.b);
 	frost = mix(frost,vec3(.06,.78,1.),.13*painted);
@@ -125,7 +127,8 @@ static func _shore(at:Vector3,dir:Vector3,radius:float) -> float:
 func _build() -> void:
 	_paint.shader=Shader.new()
 	_paint.shader.code=MARK
-	_paint.set_shader_parameter("portrait",Face.portrait(3))
+	_paint.set_shader_parameter("portrait",Visuals.portrait(3))
+	_paint.set_shader_parameter("portrait_scale",Visuals.PORTRAIT_SCALE)
 	_paint.set_shader_parameter("radius",RADIUS)
 	var stamp:=MeshInstance3D.new()
 	stamp.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

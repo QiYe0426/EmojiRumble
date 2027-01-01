@@ -19,12 +19,24 @@ var _kind := 0
 var _air := false
 var _dash := false
 var _grab := false
+var quick := false
+var combo: int:
+	get: return _combo if _hand != 0 else 0
+var heavy: bool:
+	get: return _hand != 0 and _kind != 0
+var airborne: bool:
+	get: return _hand != 0 and _air
+var dashing: bool:
+	get: return _hand != 0 and _dash
+var grabbing: bool:
+	get: return _hand != 0 and _grab
 
 func sample(f: Rules.Fighter) -> void:
 	# A moving intercept may change from fist to foot during anticipation.
 	kicking=f.fist>0. and f.strike_kick
 	if f.fist <= 0:
 		_hand = 0
+		quick = false
 		return
 	if _hand == f.hand:
 		return
@@ -35,6 +47,7 @@ func sample(f: Rules.Fighter) -> void:
 	_dash = f.lunge > 0
 	_air = not f.grounded
 	_grab = f.strike_delay <= 0
+	quick = f.strike_delay < 8.5 / 60. or f.strike_angle <= 0.
 	_combo = (1+f.combo%3 if f.combo_left>0 else 1) if f.punch_pending else f.combo
 	bend = CROSS[f.skin] if _combo == 2 else OPEN[f.skin]
 	if _combo == 3:

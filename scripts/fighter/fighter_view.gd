@@ -5,6 +5,7 @@ extends Node3D
 const Terrain = preload("res://scripts/sim/island_geo.gd")
 const Rules = preload("res://scripts/sim/match.gd")
 const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
+const FighterMotion = preload("res://scripts/fighter/fighter_motion.gd")
 const PoseInput = preload("res://scripts/fighter/pose_input.gd")
 const StrikePose = preload("res://scripts/fighter/strike_pose.gd")
 const SkillPose = preload("res://scripts/fighter/skill_pose.gd")
@@ -62,7 +63,6 @@ class PoseState:
 	var swing: float = 0.0
 	var bob: float = 0.0
 	var press: float = 0.0
-	var aim: Vector3 = Vector3.BACK
 	var travel: Vector3 = Vector3.BACK
 	var tug: Vector3 = Vector3.ZERO
 	var arc_lift: float = 0.0
@@ -72,147 +72,6 @@ class PoseState:
 	var slope: Vector3 = Vector3.ZERO
 
 var _frame := PoseState.new()
-
-# Project the drawing straight onto the curved front of the sphere. The same
-# texture doubles as a colour ramp for limbs, sampled on its unpainted edge.
-const PAINT := """
-shader_type spatial;
-render_mode diffuse_lambert, specular_schlick_ggx;
-uniform sampler2D paint : source_color, filter_linear_mipmap, repeat_disable;
-uniform sampler2D decal : source_color, filter_linear_mipmap, repeat_disable;
-uniform int part;
-uniform float flash;
-uniform float armor;
-uniform float shock;
-uniform float invulnerable;
-uniform bool skill_highlight = false;
-uniform float foreground_fade = 0.;
-#ifdef VEIL
-uniform float aim_fade = 0.;
-uniform bool cloaked = false;
-#endif
-uniform float squint;
-uniform vec4 suction;
-uniform float reach_extra;
-varying vec3 local_n;
-void vertex() {
-	local_n = NORMAL;
-	if (part == 0 && suction.w > 0.0) {
-		// A continuous tidal stretch. The far pole lags, the whole back
-		// narrows, and the leading pole accelerates to a single point.
-		vec3 axis = suction.xyz;
-		float x = dot(VERTEX,axis);
-		vec3 radial = VERTEX - x*axis;
-		float u = clamp(0.5*(x+1.0),0.0,1.0);
-		float v = 1.0-u;
-		float k = suction.w;
-		float pinch = k*(2.0-k);
-		float tip = 1.13 + reach_extra;
-		float along = x + k*(0.11*x + tip*u*u*u*u - 0.105*v*v);
-		float width = 1.0 - pinch*(0.026 + 0.17*v*v + 0.95*u*u);
-		// Analytic derivatives preserve the highlight all the way to the tip.
-		float slope = 1.0 + k*(0.11 + 2.0*tip*u*u*u + 0.105*v);
-		float taper = pinch*(0.17*v - 0.95*u);
-		VERTEX = axis*along + radial*width;
-		NORMAL = normalize(axis*(x*width - dot(radial,radial)*taper) + radial*slope);
-	}
-}
-void fragment() {
-	vec3 n = normalize(local_n);
-	vec2 p = vec2(0.5 + 0.5 * n.x, 0.5 - 0.5 * n.y);
-	// Keep both eyes seated on the round side of a stretched cheek.
-	p.x += 0.086*suction.w*suction.x*(1.0-n.x*n.x);
-	if (part == 0 && n.z > 0.0 && squint > 0.0) {
-		// Pinch the eyes and cheeks as the entire head buckles under a hit.
-		float eye = p.y - 0.415;
-		p.y += eye * (1.0-smoothstep(0.03,0.24,abs(eye))) * squint * 0.81;
-		p.x -= (p.x-0.5) * 0.13*squint * smoothstep(0.44,0.69,p.y);
-	}
-	if (part != 0) { p.x = 0.003; }
-	vec3 dye = texture(paint,p).rgb;
-	if (part == 0 && n.z < 0.0) { dye = texture(decal, vec2(1.0-p.x,p.y)).rgb; }
-	if (part == 2) {
-		dye *= vec3(0.49, 0.28, 0.69);
-	}
-	// Broad, soft studio highlight with a tiny bright core.
-	vec3 nv = normalize(NORMAL);
-	float facing = clamp(dot(nv,VIEW),0.0,1.0);
-	float rim = pow(1.0 - facing,3.0);
-	float h = dot(nv,normalize(VIEW+vec3(-0.78,1.18,-0.11)));
-	float gloss = 0.125 * smoothstep(0.91, 1.0, h)
-				+ 0.42 * smoothstep(0.983, 0.996, h);
-	dye *= 0.62 + 0.38 * smoothstep(0.18,0.41,facing);
-	ALBEDO = dye * 0.75;
-	EMISSION = dye * 0.50 + vec3(gloss + flash) + vec3(0.04,0.05,0.08)*rim;
-	// Tint the curved edge, leaving facial ink and action cues legible.
-	if (skill_highlight) {
-		float pulse = .91 + .09*sin(TIME*4.8);
-		float edge = 1.-smoothstep(.12,.81,facing);
-		float light = pulse*edge*edge;
-		float paint_mask = smoothstep(.24,.62,max(dye.r,max(dye.g,dye.b)));
-		vec3 blue = mix(vec3(.02,.46,1.),vec3(.54,.95,1.),1.-smoothstep(.04,.48,facing));
-		ALBEDO *= 1.-light;
-		EMISSION = mix(EMISSION,blue,light);
-		EMISSION += pulse*vec3(.005,.12,.38)*(.20*paint_mask+.84*edge);
-	}
-	if (armor > 0.) {
-		// A two-tone enamel rim follows all five spheres and the horns.
-		// The moving glint uses cast time so it also freezes on contact.
-		float edge = 1.-smoothstep(.355,.475,facing);
-		float sweep = 1.-smoothstep(.015,.21,abs(nv.y+.38*nv.x+1.28-2.56*armor));
-		float heat = smoothstep(.06,.27,facing)+.40*sweep;
-		vec3 gold = mix(vec3(1.,.38,.015),vec3(1.,.91,.20),min(1.,heat));
-		ALBEDO *= 1.-.94*edge;
-		EMISSION = mix(EMISSION,gold,edge);
-		EMISSION += vec3(1.,.77,.23)*(.24*sweep+.22*rim+.09*armor);
-	}
-	if (shock > 0.) {
-		float sparks = .12 + .88*(1.-smoothstep(.14,.42,facing));
-		EMISSION += vec3(1.,.91,.19)*sparks*shock;
-		ALBEDO *= 1.-.20*shock;
-	}
-	if (foreground_fade > 0.) {
-		float mask = fract(52.982*fract(dot(floor(FRAGCOORD.xy),vec2(.06711056,.00583715))));
-		if (mask < foreground_fade) { discard; }
-	}
-	if (invulnerable > 0.) {
-		// Stable screen-door transparency keeps overlapping gloves, face
-		// and horns depth-tested without needing a second transparent pass.
-		float edge = 1.-smoothstep(.28,.46,facing);
-		float rank = fract(52.982*fract(dot(floor(FRAGCOORD.xy),vec2(.06711056,.00583715))));
-		float veil = .45*invulnerable*(1.-edge);
-		// Leave the dark eyes and mouth readable through the flash.
-		if (part == 0 && n.z > 0.) {
-			veil *= .27+.73*smoothstep(.34,.65,max(dye.r,max(dye.g,dye.b)));
-		}
-		if (rank < veil) { discard; }
-		vec3 cyan = mix(vec3(.18,.86,1.),vec3(.97,1.,1.),smoothstep(.04,.29,facing));
-		// A hit during skill startup still veils the body. Keep its gold rim.
-		float outline = armor > 0. ? 0. : edge*smoothstep(0.,.34,invulnerable);
-		ALBEDO *= 1.-outline;
-		EMISSION = mix(EMISSION+vec3(.115,.21,.255)*invulnerable,cyan,outline);
-	}
-#ifdef VEIL
-	ALPHA = 1.;
-	if (cloaked) {
-		// Fine screen-space stippling thins the body without a solid rim.
-		// Lowering the camera and moving closer both clear more of the view.
-		float grain = fract(52.982*fract(dot(floor(FRAGCOORD.xy),vec2(.06711056,.00583715))));
-		float distance_fade = smoothstep(1.8,5.7,length(VERTEX));
-		float elevation = smoothstep(-.42,.25,INV_VIEW_MATRIX[2].y);
-		float density = (.41+.59*elevation) * (.43+.57*distance_fade);
-		float stipple = 1.-smoothstep(.31,.57,grain);
-		float fringe = 1.-smoothstep(.0,.65,facing);
-		ALBEDO = mix(ALBEDO,vec3(.38,.08,.93),.48);
-		EMISSION = mix(EMISSION,vec3(.66,.30,1.),.35)+fringe*vec3(.43,.30,.58);
-		ALPHA = density*(.055+.22*stipple+.14*fringe);
-	}
-	ALPHA *= 1.-aim_fade;
-#endif
-	ROUGHNESS = 0.52;
-	SPECULAR = 0.10;
-}
-"""
 
 # The back of a slightly enlarged sphere is depth-tested behind the
 # opaque fighter. Only the soft falloff outside its silhouette remains.
@@ -300,8 +159,6 @@ void fragment() {
 }
 """
 
-static var _shader: Shader
-static var _veil_shader: Shader
 static var _skill_aura: ShaderMaterial
 const ECHO_DELAY := .45
 
@@ -319,17 +176,13 @@ class EchoPose:
 
 var _veiled := false
 var _aim_fade := 0.
+var _foreground_fade := 0.
 var _echo_path:Array[EchoPose]=[]
 var _echo_clock:=0.
 var _echo:DevilEcho
 static var _charge_shader: Shader
 static var _charge_quad: QuadMesh
-static var _ball: SphereMesh
-static var _pull_mesh: SphereMesh
-static var _limb: SphereMesh
-static var _horn: ArrayMesh
-static var _portraits: Dictionary = {}
-
+var model: FighterMotion
 var _rig: Node3D
 var _head: MeshInstance3D
 var _fists: Array[MeshInstance3D] = []
@@ -340,7 +193,6 @@ var _shoes: Array[MeshInstance3D] = []
 var _paints: Array[ShaderMaterial] = []
 var _phase := 0.0
 var _stride := 0.0
-var _look := Vector3.FORWARD
 var _last_p := Vector3.ZERO
 var _travel := Vector3.BACK
 var _run := 0.0
@@ -361,7 +213,6 @@ var _kick_age := 0.0
 var _last_kick := 0.0
 var _jolt_age := 0.0
 var _last_jolt := 0.0
-var _horns: Array[MeshInstance3D] = []
 var _tug := Vector3.ZERO
 var _force := 0.0
 var _pull_phase:=-1.0
@@ -433,141 +284,41 @@ static func tint(skin: int) -> Color:
 	return Visuals.tint(skin)
 
 
-static func _expression(skin: int) -> String:
-	return Visuals.get_visual(skin).expression_svg
-
-
-static func _sticker(skin: int) -> String:
-	return Visuals.get_visual(skin).sticker_svg
-
-
-static func portrait(skin: int, rear: bool = false) -> Texture2D:
-	return _portrait(skin, rear)
-
-
-static func _portrait(skin: int, rear: bool = false) -> Texture2D:
-	var vis := Visuals.get_visual(skin)
-	var key := vis.id + (1000 if rear else 0)
-	if _portraits.has(key):
-		return _portraits[key]
-	var svg := """<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-		<defs><linearGradient id="skin" x1="0" y1="0" x2="0" y2="1">
-		<stop offset="0" stop-color="%s"/><stop offset="0.5" stop-color="#%s"/><stop offset="1" stop-color="%s"/>
-		</linearGradient></defs><rect width="256" height="256" fill="url(#skin)"/>%s</svg>"""
-	# Rasterise once for each unique skin, never during animation.
-	var drawing := """<g stroke="#fffaf6" stroke-width="7" stroke-linejoin="round">%s</g>
-		<path d="M180 48 L184 59 L195 63 L184 67 L180 78 L176 67 L165 63 L176 59Z" fill="white"/>""" % vis.sticker_svg if rear else vis.expression_svg
-	svg = svg % [vis.top_hex, vis.color.to_html(false), vis.bottom_hex, drawing]
-	var img := Image.new()
-	var result := img.load_svg_from_string(svg)
-	if result != OK:
-		push_error("Cannot draw emoji portrait %d" % skin)
-		img = Image.create(16, 16, false, Image.FORMAT_RGBA8)
-		img.fill(vis.color)
-	img.generate_mipmaps()
-	var texture := ImageTexture.create_from_image(img)
-	_portraits[key] = texture
-	return texture
-
-
-static func _make_horn() -> ArrayMesh:
-	# Five tapering rings, curved outwards and then lifted at the tip.
-	var centers := [Vector3(0.54,0.56,0), Vector3(0.69,0.68,0), Vector3(0.83,0.81,0), Vector3(0.92,0.96,0), Vector3(0.98,1.13,0)]
-	var radii := [0.29, 0.275, 0.21, 0.119, 0.006]
-	var builder := SurfaceTool.new()
-	builder.begin(Mesh.PRIMITIVE_TRIANGLES)
-	const STEPS := 16
-	for i in centers.size():
-		for j in STEPS:
-			var a := TAU * float(j) / STEPS
-			var v := Vector3(0.89 * cos(a), -0.46 * cos(a), sin(a))
-			builder.add_vertex(centers[i] + v * radii[i])
-			if i > 0:
-				var lower := (i-1)*STEPS + j
-				var next := (i-1)*STEPS + (j+1)%STEPS
-				for k in [lower, next, lower+STEPS, lower+STEPS, next, next+STEPS]:
-					builder.add_index(k)
-	builder.generate_normals()
-	return builder.commit()
-
-
-func _make_material(texture: Texture2D, part: int) -> ShaderMaterial:
-	var mat := ShaderMaterial.new()
-	mat.shader = _shader
-	mat.set_shader_parameter("paint", texture)
-	mat.set_shader_parameter("part", part)
-	_paints.append(mat)
-	return mat
-
-
-func _attach(parent: Node3D, mesh: Mesh, mat: ShaderMaterial) -> MeshInstance3D:
-	var item := MeshInstance3D.new()
-	item.mesh = mesh
-	item.material_override = mat
-	parent.add_child(item)
-	return item
-
-
 func setup(skin: int) -> void:
+	set_foreground_fade(0.)
 	skin = posmod(skin, Visuals.count())
 	if skin == _last_skin:
 		return
 	set_skill_highlight(false)
 	reset_reaction()
 	_last_skin = skin
-	if _shader == null:
-		_shader = Shader.new()
-		_shader.code = PAINT
+	if _charge_shader == null:
 		_charge_shader = Shader.new()
 		_charge_shader.code = CHARGE_INK
 		_charge_quad = QuadMesh.new()
 		_charge_quad.size = Vector2(2.0,2.0)
-		_ball = SphereMesh.new()
-		_ball.radius = 1.0
-		_ball.height = 2.0
-		_ball.radial_segments = 40
-		_ball.rings = 22
-		# Keep the tip smooth at arbitrary angles to the sphere's tessellation.
-		_pull_mesh = SphereMesh.new()
-		_pull_mesh.radius = 1.0
-		_pull_mesh.height = 2.0
-		_pull_mesh.radial_segments = 72
-		_pull_mesh.rings = 40
-		_limb = SphereMesh.new()
-		_limb.radius = 1.0
-		_limb.height = 2.0
-		_limb.radial_segments = 20
-		_limb.rings = 10
-	var tex := _portrait(skin)
-	if _head == null:
+	if _rig == null:
 		_rig = Node3D.new()
 		add_child(_rig)
 		_signals = CombatSignals.new()
 		_rig.add_child(_signals)
-		_head = _attach(_rig, _ball, _make_material(tex, 0))
-		_head.extra_cull_margin = 2.5
-		var body := _make_material(tex, 1)
-		for i in 2:
-			_fists.append(_attach(_rig, _limb, body))
-			_shoes.append(_attach(_rig, _limb, body))
+		_paints = FighterMotion.Style.make_paints()
 		_halo_paint = ShaderMaterial.new()
 		_halo_paint.shader = _charge_shader
-		_halo = _attach(_rig,_charge_quad,_halo_paint)
+		_halo = MeshInstance3D.new()
+		_halo.mesh = _charge_quad
+		_halo.material_override = _halo_paint
 		_halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_halo.visible = false
+		_rig.add_child(_halo)
 	else:
-		for mat in _paints:
-			mat.set_shader_parameter("paint", tex)
-	_paints[0].set_shader_parameter("decal", _portrait(skin, true))
-	if skin == 1 and _horns.is_empty():
-		if _horn == null:
-			_horn = _make_horn()
-		var violet := _make_material(tex, 2)
-		_horns.append(_attach(_head, _horn, violet))
-		_horns.append(_attach(_head, _horn, violet))
-		_horns[1].scale.x = -1.0
-	for horn in _horns:
-		horn.visible = skin == 1
+		model.root.free()
+	model = FighterMotion.new(skin, _paints)
+	_update_outline()
+	_rig.add_child(model.root)
+	_head = model.head
+	_fists = model.fists
+	_shoes = model.shoes
 	_phase = 1.53 * skin
 	_stride = 1.19 * skin
 	apply_pose(PoseInput.idle(0.0, Vector3.FORWARD))
@@ -721,20 +472,6 @@ func set_skill_highlight(active:bool) -> void:
 	_paints[1].next_pass=_skill_aura if active else null
 
 
-func _update_transparency() -> void:
-	# Retain the normal depth-tested shader for the common opaque case.
-	var active:=_veiled or _aim_fade>0.
-	if active and not _veil_shader:
-		_veil_shader=Shader.new()
-		_veil_shader.code="#define VEIL\n"+PAINT
-	var shader:=_veil_shader if active else _shader
-	for paint in _paints:
-		if paint.shader!=shader:
-			paint.shader=shader
-		if active:
-			paint.set_shader_parameter("cloaked",_veiled)
-			paint.set_shader_parameter("aim_fade",_aim_fade)
-
 func set_stealth(active:bool) -> void:
 	if active:
 		set_skill_highlight(false)
@@ -747,7 +484,9 @@ func set_stealth(active:bool) -> void:
 		_echo_clock=0.
 	if active!=_veiled:
 		_veiled=active
-		_update_transparency()
+		_update_outline()
+		for paint in _paints:
+			paint.set_shader_parameter("cloaked", active)
 
 func show_echo(f:Rules.Fighter,subframe:float=0.) -> void:
 	# The countdown is the common time base for local ticks and network
@@ -805,21 +544,27 @@ func show_echo(f:Rules.Fighter,subframe:float=0.) -> void:
 	_echo.sample(clock,yaw)
 	visible=true
 
+func _update_outline() -> void:
+	if model:
+		var coverage := (1. - _aim_fade) * (1. - _foreground_fade) * (1. - .22 * _invulnerable)
+		model.ink.set_shader_parameter("coverage", 0. if _veiled else coverage)
+
 func set_aim_fade(amount:float) -> void:
 	var fade:=.88*clampf(amount,0.,1.)
 	if is_equal_approx(fade,_aim_fade):
 		return
-	var switching:=(_aim_fade>0.)!=(fade>0.)
 	_aim_fade=fade
-	if switching:
-		_update_transparency()
-	else:
-		for paint in _paints:
-			paint.set_shader_parameter("aim_fade",fade)
+	_update_outline()
+	for paint in _paints:
+		paint.set_shader_parameter("aim_fade",fade)
 	_halo_paint.set_shader_parameter("aim_fade",fade)
 	_signals.material_override.albedo_color=Color(1.,1.,1.,1.-fade)
 
 func set_foreground_fade(amount:float) -> void:
+	if is_equal_approx(_foreground_fade, amount):
+		return
+	_foreground_fade = amount
+	_update_outline()
 	for mat in _paints:
 		mat.set_shader_parameter("foreground_fade",amount)
 
@@ -836,6 +581,7 @@ func set_invulnerability(hitstop: float, shield: float, dash: float) -> void:
 	if amount == _invulnerable:
 		return
 	_invulnerable = amount
+	_update_outline()
 	for mat in _paints:
 		mat.set_shader_parameter("invulnerable",amount)
 
@@ -860,6 +606,9 @@ func _ground_slope() -> Vector3:
 	var side := position + _rig.basis.x * STEP
 	var front := position + _rig.basis.z * STEP
 	var y := Terrain.height_at(position.x,position.z)
+	if position.y > y + .015:
+		# A bridge, box or ice surface has its own level top.
+		return Vector3.ZERO
 	return Vector3(Terrain.height_at(side.x,side.z) - y, 0.0,
 		Terrain.height_at(front.x,front.z) - y) / STEP
 
@@ -880,6 +629,7 @@ func adopt_frozen_pose(other:Node3D) -> void:
 	reset_reaction()
 	set_pull(Vector3.ZERO, 0., false)
 	apply_pose(PoseInput.idle(0., other.rig.basis.z))
+	model.seek(other.model.clip, other.model.time)
 	_rig.transform = other.rig.transform
 	_head.transform = other.head.transform
 	for i in 2:
@@ -909,6 +659,7 @@ func react_to_skill(skin:int,direction:Vector3,strength:float,elapsed:float,armo
 	_reacted = true
 	_thaw = null
 	SkillReaction.apply(self, skin, direction, clampf(strength, 0., 1.), maxf(0., elapsed), velocity)
+	_update_pull_space()
 	if _halo.visible:
 		_align_charge(_stored_hand, true)
 
@@ -918,9 +669,26 @@ func apply_pose(pose: PoseInput) -> void:
 		return
 	_update_status_shaders(pose)
 	_update_springs_and_locomotion(pose)
-	_pose_head(pose)
-	_pose_limbs(pose)
+	# Custom contact constraints need a live solution. For movement and
+	# performances the scene itself supplies all five transforms.
+	_frame.slope = Vector3.ZERO if pose.airborne or pose.showcase else _ground_slope()
+	if _frame.pull > 0. or _frame.strike > 0. or pose.preparing or pose.cast_progress >= 0. or \
+			pose.hurt > 0. or pose.diving or pose.dive_recovery > 0. or _lifting or \
+			_deformed or _force > 0. or _pull_phase >= 0. or _tug_release < 1. or stroke.grabbing:
+		_pose_head(pose)
+		_pose_limbs(pose)
+	else:
+		_halo.hide()
+		_charge_time = 0.
 	_apply_action_overlays(pose)
+	_update_pull_space()
+
+
+func _update_pull_space() -> void:
+	if _deformed:
+		var inverse := _head.global_transform.affine_inverse()
+		for i in [0, 2, 3]:
+			_paints[i].set_shader_parameter("world_to_head", inverse)
 
 
 func _align_charge(hand:int,fit:bool) -> void:
@@ -1083,10 +851,7 @@ func _update_springs_and_locomotion(pose: PoseInput) -> void:
 	_phase += delta * 4.3
 	_stride += delta * (6.7 + 1.25 * pose.speed)
 	_run = lerpf(_run, clampf(pose.speed * 0.15, 0.0, 1.0), 1.0 - exp(-18.0 * delta))
-	if pose.showcase:
-		_rig.rotation.y = 0.0
-		_look = _look.lerp(pose.facing, 1.0 - exp(-12.0 * delta))
-	else:
+	if not pose.showcase:
 		# Never interpolate the facing direction. Side steps, backpedalling and
 		# running animate the feet independently of the direction of the fist.
 		var forward := Vector3(pose.facing.x, 0.0, pose.facing.z).normalized()
@@ -1121,42 +886,28 @@ func _update_springs_and_locomotion(pose: PoseInput) -> void:
 	s.swing = sin(_stride) * s.walk
 	s.bob = 0.04 * sin(_phase) * (1.0 - s.walk) + 0.095 * absf(s.swing)
 	s.press = 0.18 * _squash + 0.13 * pull
-	s.aim = pose.facing if pose.showcase else Vector3.BACK
-	s.travel = _look if pose.showcase else _travel
+	s.travel = _travel
 
 
 func _pose_head(pose: PoseInput) -> void:
 	var s := _frame
-	var lean := s.travel * (_run * 0.105 + 0.16 * pose.dash) + s.aim * (
-		(0.115 if pose.showcase else 0.32) * s.strike - 0.22 * s.pull)
+	var lean := s.travel * (_run * 0.105 + 0.16 * pose.dash) + Vector3.BACK * (
+		0.32 * s.strike - 0.22 * s.pull)
 	var shake := pose.power * sin(_phase * 19.0) * 0.018
 	_head.position = Vector3(shake + 0.033 * s.swing, 1.056 + s.bob - s.press + 0.12 * s.dive, 0.0) + lean
 	var roll := sin(_phase * 0.7) * 0.04 + 0.075 * s.swing - 0.12 * s.travel.x * _run
-	if not pose.showcase:
-		_head.position += Vector3(s.draw_hand * 0.14 * s.pull - pose.hand * 0.105 * s.strike,
-			(0.19 * s.broadside - 0.095) * s.crush + 0.145 * s.launch, 0)
-		_head.position += s.hit_axis * (0.23 * s.crush + 0.42 * s.launch - 0.17 * s.rebound)
-		_head.position.y -= 0.098 * s.ripple
-		roll += pose.hand * 0.16 * s.strike - s.draw_hand * 0.18 * s.pull
-		roll -= (0.55 * s.hit_axis.x + 0.22 * pose.hand * absf(s.hit_axis.z)) * (s.crush + 0.83 * s.launch - 0.38 * s.rebound)
+	_head.position += Vector3(s.draw_hand * 0.14 * s.pull - pose.hand * 0.105 * s.strike,
+		(0.19 * s.broadside - 0.095) * s.crush + 0.145 * s.launch, 0)
+	_head.position += s.hit_axis * (0.23 * s.crush + 0.42 * s.launch - 0.17 * s.rebound)
+	_head.position.y -= 0.098 * s.ripple
+	roll += pose.hand * 0.16 * s.strike - s.draw_hand * 0.18 * s.pull
+	roll -= (0.55 * s.hit_axis.x + 0.22 * pose.hand * absf(s.hit_axis.z)) * (s.crush + 0.83 * s.launch - 0.38 * s.rebound)
 	if s.jolt > 0.0:
 		_head.position += Vector3(pose.hand * 0.058 * sin(s.phase * 11.0 + 0.76), 0.039 * sin(s.phase * 13.0 - 0.32),
 			0.033 * sin(s.phase * 10.0)) * s.wobble - Vector3.BACK * s.recoil_z
 		roll += pose.hand * s.wobble * (0.076 * sin(s.phase * 10.0 - 1.2) - 0.12)
-	var head_angles: Vector3
-	if pose.showcase:
-		var pitch := -0.60
-		var yaw := 0.0
-		var camera := get_viewport().get_camera_3d() if is_inside_tree() else null
-		if camera != null and camera.projection == Camera3D.PROJECTION_PERSPECTIVE:
-			var sight := camera.global_position - _head.global_position
-			pitch = -atan2(sight.y, Vector2(sight.x, sight.z).length())
-			yaw = atan2(sight.x, sight.z) * 0.84
-		head_angles = Vector3(pitch - 0.075 * _look.z + 0.06 * s.swing - 0.08 * _lift,
-			yaw + 0.27 * _look.x + pose.hand * (0.145 * pose.punch - 0.105 * pose.power), roll)
-	else:
-		var pitch := 0.53 * s.dive + s.hit_axis.z * (0.43 * s.crush + 0.29 * s.launch - 0.16 * s.rebound)
-		head_angles = Vector3(pitch, s.twist * 0.68, roll * (1.0 - 0.74 * s.dive))
+	var pitch := 0.53 * s.dive + s.hit_axis.z * (0.43 * s.crush + 0.29 * s.launch - 0.16 * s.rebound)
+	var head_angles := Vector3(pitch, s.twist * 0.68, roll * (1.0 - 0.74 * s.dive))
 	var stretch := 1.0 - s.press * 0.83 + 0.047 * _lift + s.bob * 0.36 + 0.075 * s.dive - 0.49 * s.squeeze
 	stretch = maxf(0.55, stretch + 0.19 * s.dive)
 	var width := 0.69 / sqrt(stretch)
@@ -1190,9 +941,8 @@ func _pose_head(pose: PoseInput) -> void:
 		base = Basis.from_scale(Vector3(1.0 + 0.15 * s.recoil_arc, 1.0 - 0.29 * s.recoil_arc, 1.0 + 0.15 * s.recoil_arc)) * base
 	if s.suction > 0.0:
 		if not _deformed:
-			_head.mesh = _pull_mesh
-			if _skill_highlight:
-				_paints[0].next_pass = null
+			_head.material_overlay = null
+			_paints[0].next_pass = null
 		tug = _rig.global_basis.transposed() * _tug
 		# Stretch the leading vertices toward a stationary world point while
 		# the far side is still far behind. Let the cheek catch up at the end.
@@ -1200,24 +950,25 @@ func _pose_head(pose: PoseInput) -> void:
 		var local_sink := base.inverse() * to_sink
 		var axis := (base.inverse() * tug).normalized().slerp(local_sink.normalized(), smoothstep(0.16, 0.96, _sink_distance))
 		var extra := clampf(local_sink.length() - 2.24, -0.80, 2.25)
-		_paints[0].set_shader_parameter("reach_extra", extra)
-		_paints[0].set_shader_parameter("suction", Vector4(axis.x, axis.y, axis.z, s.suction))
+		for i in [0, 2, 3]:
+			_paints[i].set_shader_parameter("reach_extra", extra)
+			_paints[i].set_shader_parameter("suction", Vector4(axis.x, axis.y, axis.z, s.suction))
 		_deformed = true
 	elif _deformed:
-		_head.mesh = _ball
+		_head.material_overlay = model.ink
 		if _skill_highlight:
 			_paints[0].next_pass = _skill_aura
-		_paints[0].set_shader_parameter("suction", Vector4.ZERO)
+		for i in [0, 2, 3]:
+			_paints[i].set_shader_parameter("suction", Vector4.ZERO)
 		_deformed = false
 	s.tug = tug
-	if _lifting and not pose.showcase:
+	if _lifting:
 		_head.position.y -= 0.065
 	_head.basis = base
 
 
 func _pose_limbs(pose: PoseInput) -> void:
 	var s := _frame
-	s.slope = Vector3.ZERO if pose.airborne or pose.showcase else _ground_slope()
 	var sole_pitch := -0.72 * atan(s.slope.z)
 	var sole_roll := 0.72 * atan(s.slope.x)
 	# Combat flips hand on release, so the next fist is currently -hand.
@@ -1235,20 +986,19 @@ func _pose_limbs(pose: PoseInput) -> void:
 		var drawn := 1.0 if s.draw_hand == 2 * i - 1 else 0.0
 		var sock := _shoes[i]
 		var toe_lift := maxf(0.0, cos(_stride) * sign_x) * 0.244 * s.walk
-		sock.position = Vector3(sign_x * (0.288 + 0.09 * _lift), 0.189 + toe_lift + 0.095 * _lift, 0.135 if pose.showcase else 0.01)
+		sock.position = Vector3(sign_x * (0.288 + 0.09 * _lift), 0.189 + toe_lift + 0.095 * _lift, 0.01)
 		sock.position += Vector3(s.travel.x * 0.125, 0.0, s.travel.z * 0.39) * step
 		sock.position.z += sign_x * _lift * 0.195 - 0.32 * pose.dash
-		if not pose.showcase:
-			sock.position.x += sign_x * (0.056 * s.strike + 0.09 * s.pull)
-			sock.position.z += sign_x * (0.20 * pose.hand * s.strike - 0.18 * s.draw_hand * s.pull)
-			sock.position += Vector3(sign_x * (0.22 * s.crush + 0.11 * s.flail - 0.095 * s.ripple), 0.32 * s.launch + 0.12 * s.flail,
-				sign_x * 0.24 * s.launch) - s.hit_axis * (0.14 * s.crush + 0.37 * s.launch)
-			if s.dive > 0:
-				sock.position = sock.position.lerp(Vector3(sign_x * 0.62, 1.17, -0.61), s.dive)
+		sock.position.x += sign_x * (0.056 * s.strike + 0.09 * s.pull)
+		sock.position.z += sign_x * (0.20 * pose.hand * s.strike - 0.18 * s.draw_hand * s.pull)
+		sock.position += Vector3(sign_x * (0.22 * s.crush + 0.11 * s.flail - 0.095 * s.ripple), 0.32 * s.launch + 0.12 * s.flail,
+			sign_x * 0.24 * s.launch) - s.hit_axis * (0.14 * s.crush + 0.37 * s.launch)
+		if s.dive > 0:
+			sock.position = sock.position.lerp(Vector3(sign_x * 0.62, 1.17, -0.61), s.dive)
 		sock.position.y += clampf(s.slope.dot(sock.position), -0.24, 0.32)
 		sock.position += Vector3.UP * (0.32 + sign_x * 0.095) * s.arc_lift
 		sock.position += s.tug * (-0.55 * s.arc_lift - 0.17 * s.curl + 0.44 * s.recoil_arc)
-		var toe_turn := _look.x * 0.65 if pose.showcase else s.travel.x * _run * 0.21
+		var toe_turn := s.travel.x * _run * 0.21
 		sock.rotation = Vector3(sole_pitch - 0.31 * step * s.travel.z + 0.19 * _lift,
 			toe_turn + sign_x * 0.12, sole_roll + sign_x * 0.09 * _lift)
 		sock.rotation += Vector3(0.91 * s.dive + 0.29 * s.launch, s.twist * 0.52, sign_x * 0.70 * s.flail)
@@ -1261,30 +1011,24 @@ func _pose_limbs(pose: PoseInput) -> void:
 		center.x -= 0.060 * step * s.travel.x
 		center.y -= 0.25 * _squash + 0.18 * step
 		center.y += clampf(s.slope.dot(center) - 0.32, 0.0, 0.38)
-		if not pose.showcase:
-			# Opposite hand comes forward as the striking shoulder draws back.
-			center += Vector3(sign_x * drawn * 0.19, 0.17 + 0.06 * drawn, 0.29 - 0.92 * drawn) * s.pull
-			center = center.lerp(Vector3(sign_x * 0.88, 0.85, -0.28), s.strike * other)
-			if s.dive > 0:
-				var fold := sin(PI * s.dive)
-				center = center.lerp(Vector3(sign_x * 0.37, 0.33, 0.24), s.dive)
-				center += Vector3(sign_x * 0.34, 0.65, -0.18) * fold
-			center += Vector3(sign_x * (0.45 * s.crush + 0.29 * s.launch - 0.13 * s.rebound),
-				0.38 * s.crush + (0.58 + sign_x * 0.23) * s.launch - 0.17 * s.rebound, 0.40 * sign_x * s.flail)
-			center -= s.hit_axis * (0.16 * s.crush + 0.59 * s.launch - 0.17 * s.ripple)
-		var drive := 0. if stroke.kicking and not pose.showcase else s.strike * lead
-		var target := s.aim * (1.40 if pose.showcase else maxf(0.0, pose.reach - 0.82))
-		if pose.showcase:
-			target += Vector3(pose.facing.z, 0.0, -pose.facing.x) * sign_x * 0.115
+		# Opposite hand comes forward as the striking shoulder draws back.
+		center += Vector3(sign_x * drawn * 0.19, 0.17 + 0.06 * drawn, 0.29 - 0.92 * drawn) * s.pull
+		center = center.lerp(Vector3(sign_x * 0.88, 0.85, -0.28), s.strike * other)
+		if s.dive > 0:
+			var fold := sin(PI * s.dive)
+			center = center.lerp(Vector3(sign_x * 0.37, 0.33, 0.24), s.dive)
+			center += Vector3(sign_x * 0.34, 0.65, -0.18) * fold
+		center += Vector3(sign_x * (0.45 * s.crush + 0.29 * s.launch - 0.13 * s.rebound),
+			0.38 * s.crush + (0.58 + sign_x * 0.23) * s.launch - 0.17 * s.rebound, 0.40 * sign_x * s.flail)
+		center -= s.hit_axis * (0.16 * s.crush + 0.59 * s.launch - 0.17 * s.ripple)
+		var drive := 0. if stroke.kicking else s.strike * lead
+		var target := Vector3.BACK * maxf(0.0, pose.reach - 0.82)
 		target.y = 0.96
-		if not pose.contact_point.is_zero_approx() and not pose.showcase:
+		if not pose.contact_point.is_zero_approx():
 			target = _rig.basis.transposed() * pose.contact_point
 		fist.position = center.lerp(target, drive)
 		var arc := sin(drive * PI)
-		if pose.showcase:
-			var cross_body := maxf(0.0, -pose.facing.x * sign_x)
-			fist.position += Vector3(0.0, 0.18 - 0.27 * cross_body, 0.78 * cross_body) * arc
-		var boost := 0.094 if pose.showcase else 0.130 + 0.110 * smoothstep(2.48, 4.48, pose.reach)
+		var boost := 0.130 + 0.110 * smoothstep(2.48, 4.48, pose.reach)
 		var radius := 0.232 + boost * drive + 0.13 * s.dive
 		if s.charging and drawn > 0.0:
 			var ready := smoothstep(0.97, 1.0, pose.power)
@@ -1293,43 +1037,47 @@ func _pose_limbs(pose: PoseInput) -> void:
 			radius += 0.156 * pose.power + ready * (0.049 + 0.012 * pulse)
 			fist.position += Vector3(0.022 * sin(beat * 14.0), 0.018 * sin(beat * 16.0),
 				0.015 * cos(beat * 12.0)) * (pose.power * pose.power + 0.32 * ready)
-		elif not pose.showcase:
+		else:
 			radius += (1.0 - drive) * drawn * (0.048 * s.pull + 0.156 * _stored_power * s.pull)
 		fist.scale = Vector3.ONE * radius
-		if not pose.showcase:
-			var punch_back := s.kick * (0.52 + 0.48 * lead)
-			var energy := maxf(0.57 * pose.hurt, punch_back)
-			if energy > 0.0:
-				# Faster hand vibration, offset between left and right. The
-				# striking fist stays close to contact while the other snaps back.
-				var spin := s.phase * (14.0 + sign_x) + sign_x * 1.17
-				fist.position += Vector3(0.058 * sin(spin), 0.045 * cos(spin * 0.84),
-					0.039 * sin(spin * 0.78)) * energy
-				fist.position.z -= s.kick * (0.04 * drive + 0.24 * other)
-				fist.position.x += sign_x * 0.13 * other * s.kick
-			var squash := 0.24 * drive * s.kick * (0.63 + 0.37 * s.spring) + 0.13 * s.crush
-			var depth := 1.0 + 0.39 * arc - squash
-			var girth := radius / sqrt(depth)
-			fist.scale = Vector3(girth, girth, radius * depth)
-			if _lifting:
-				# Grip the underside of the block at its two front corners.
-				fist.position = Vector3(sign_x * 0.73, 1.712 + 0.018 * step, 0.32)
-				fist.scale = Vector3(0.303, 0.224, 0.289)
-			elif _pull_phase >= 0 or _tug_release < 1:
-				var side := s.tug.cross(Vector3.UP)
-				fist.position += Vector3(-sign_x * 0.17, 0.40 + sign_x * 0.14, 0.0) * s.arc_lift
-				fist.position += s.tug * (-0.43 * s.arc_lift + 0.40 * s.recoil_arc) + side * (sign_x * 0.36 * s.curl)
-				fist.scale *= 1.0 - 0.21 * s.pinch
-			if _halo.visible and drawn > 0.0:
-				_halo.position = fist.position
-				_halo.scale = Vector3.ONE * (radius * 2.26)
-				_halo_paint.set_shader_parameter("charge", Vector2(aura, _charge_time * 0.92 * sign_x))
+		var punch_back := s.kick * (0.52 + 0.48 * lead)
+		var energy := maxf(0.57 * pose.hurt, punch_back)
+		if energy > 0.0:
+			# Faster hand vibration, offset between left and right. The
+			# striking fist stays close to contact while the other snaps back.
+			var spin := s.phase * (14.0 + sign_x) + sign_x * 1.17
+			fist.position += Vector3(0.058 * sin(spin), 0.045 * cos(spin * 0.84),
+				0.039 * sin(spin * 0.78)) * energy
+			fist.position.z -= s.kick * (0.04 * drive + 0.24 * other)
+			fist.position.x += sign_x * 0.13 * other * s.kick
+		var squash := 0.24 * drive * s.kick * (0.63 + 0.37 * s.spring) + 0.13 * s.crush
+		var depth := 1.0 + 0.39 * arc - squash
+		var girth := radius / sqrt(depth)
+		fist.scale = Vector3(girth, girth, radius * depth)
+		if _lifting:
+			# Grip the underside of the block at its two front corners.
+			fist.position = Vector3(sign_x * 0.73, 1.712 + 0.018 * step, 0.32)
+			fist.scale = Vector3(0.303, 0.224, 0.289)
+		elif _pull_phase >= 0 or _tug_release < 1:
+			var side := s.tug.cross(Vector3.UP)
+			fist.position += Vector3(-sign_x * 0.17, 0.40 + sign_x * 0.14, 0.0) * s.arc_lift
+			fist.position += s.tug * (-0.43 * s.arc_lift + 0.40 * s.recoil_arc) + side * (sign_x * 0.36 * s.curl)
+			fist.scale *= 1.0 - 0.21 * s.pinch
+		if _halo.visible and drawn > 0.0:
+			_halo.position = fist.position
+			_halo.scale = Vector3.ONE * (radius * 2.26)
+			_halo_paint.set_shader_parameter("charge", Vector2(aura, _charge_time * 0.92 * sign_x))
 
 
 func _apply_action_overlays(pose: PoseInput) -> void:
 	var s := _frame
 	_signals.visible = false
-	if pose.showcase or _lifting:
+	if pose.showcase:
+		model.showcase(pose.delta)
+		_rig.rotation.y = atan2(pose.facing.x, pose.facing.z)
+		return
+	if _lifting:
+		model.sample(pose, s, stroke, _returning, wall_stun, _hurt_peak, true)
 		return
 	if pose.diving and pose.dive_windup > 0.:
 		_gather_dive(s.ready_dive)
@@ -1340,7 +1088,8 @@ func _apply_action_overlays(pose: PoseInput) -> void:
 		# frame. Only the free arm casts, including through hit stop.
 		if s.charging:
 			stroke.apply(self, _last_skin, s.draw_hand, s.pull, 0.0, false, 0.0)
-		SkillPose.apply(self, _last_skin, pose.cast_progress, pose.hand, s.charging, pose.cast_pitch)
+		if s.charging or _last_skin in [Visuals.HeroRegistry.Id.DEVIL, Visuals.HeroRegistry.Id.RAGE]:
+			SkillPose.apply(self, _last_skin, pose.cast_progress, pose.hand, s.charging, pose.cast_pitch)
 	elif stroke.kicking and (s.strike > 0. or pose.windup > 0.):
 		stroke.kick_ball(self, pose.hand, pose.windup, s.strike, _returning, _rig.basis.transposed() * pose.contact_point)
 	elif s.pull > 0.0 or s.strike > 0.0:
@@ -1362,13 +1111,15 @@ func _apply_action_overlays(pose: PoseInput) -> void:
 			lead.basis = Basis.from_euler(Vector3(tilt, yaw, .0)) * lead.basis
 			_fists[0 if pose.hand > 0 else 1].position.y += .22 * tilt
 	var recovery := clampf(1. - pose.dive_recovery / Rules.DIVE_RECOVERY, 0., 1.) if pose.dive_recovery > 0. else -1.
+	model.sample(pose, s, stroke, _returning, wall_stun, _hurt_peak,
+		_deformed or _pull_phase >= 0. or _tug_release < 1. or stroke.grabbing)
 	if s.shock > 0.:
 		_head.position += Vector3(.049 * sin(_phase * 27.), .036 * cos(_phase * 31.), .0) * s.shock
 		_head.rotate_z(.092 * s.shock * sin(_phase * 21.))
 	if _thaw:
 		SkillReaction.thaw(self, _thaw, s.squint, s.flash)
 	if _halo.visible:
-		_align_charge(s.draw_hand, _thaw != null)
+		_align_charge(s.draw_hand, true)
 	_signals.electricity(bolt > 0., paralysis, s.real_dt, _fists[0].position, _fists[1].position)
 	var signal_hand := pose.hand if pose.cast_pending else s.draw_hand
 	_signals.sample(_head.position, _fists[1 if signal_hand > 0 else 0].position, tint(_last_skin),
@@ -1395,6 +1146,7 @@ func grip_ledge(top:Vector3,inward:Vector3,velocity:Vector3) -> void:
 	var wall:=smoothstep(1.53,2.08,height)
 	var lift:=smoothstep(.0,5.,velocity.y)
 	var tuck:=1.-smoothstep(-.22,1.28,height)
+	model.seek(&"Climb", fposmod(_phase / 4.3 + .36 * position.y, 1.6))
 	var swing:=sin(_phase*1.32)
 	var stride:=sin(height*5.4)*lift
 	var weight:=1.-smoothstep(.13,1.,across)
@@ -1403,7 +1155,7 @@ func grip_ledge(top:Vector3,inward:Vector3,velocity:Vector3) -> void:
 	var lean:=smoothstep(.12,.94,tuck)
 	var head:=Vector3(.045*stride,.96+.024*swing-.10*tuck,-.235+.49*lean)
 	_head.position=_head.position.lerp(head,weight)
-	_head.rotation=Vector3(-.28+.93*lean,.05*stride,.048*swing+.07*stride)*weight
+	_head.rotation=_head.rotation.lerp(Vector3(-.28+.93*lean,.05*stride,.048*swing+.07*stride),.69*weight)
 	_head.scale=_head.scale.lerp(Vector3(.69,.70-.09*tuck,.67),weight)
 	for i in 2:
 		var side:=float(2*i-1)
@@ -1423,7 +1175,7 @@ func grip_ledge(top:Vector3,inward:Vector3,velocity:Vector3) -> void:
 		var step:=side*(.12+.11*stride)
 		var knee:=tuck*(.36+side*.17)
 		var sole:=Vector3(side*(.31+.15*tuck),.24+step+knee,-.14+.09*swing+side*.17+.48*knee)
-		foot.position=foot.position.lerp(sole,weight)
+		foot.position=foot.position.lerp(sole,weight*(.58+.42*tuck))
 		foot.rotation=foot.rotation.lerp(Vector3(.45-.89*knee,.18*side,.11*side),weight)
 
 

@@ -3,7 +3,7 @@ extends Control
 ## Owns form controls, font/style/map caches, input hit-testing, and shared
 ## vector drawing primitives; delegates screen composition to view modules.
 
-const Face = preload("res://scripts/fighter/fighter_view.gd")
+const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
 const IceProjection = preload("res://scripts/guides/ice_projection.gd")
 const Game = preload("res://scripts/sim/match.gd")
 const HexTournament = preload("res://scripts/sim/hex_tournament.gd")
@@ -46,7 +46,6 @@ var is_web := OS.has_feature("web")
 var map_texture: ImageTexture
 
 var _hp := PackedInt32Array()
-var _uv := PackedVector2Array()
 var _indices := PackedInt32Array()
 var _glint: GradientTexture1D
 var _gold_star: ImageTexture
@@ -62,6 +61,8 @@ var _draft := AugmentDraftView.new()
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	# The small map and HUD faces are drawn down to 24 pixels.
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	map_texture = _bake_map()
 	if is_web:
 		font = load("res://assets/fonts/IslandSC.ttf") as Font
@@ -74,7 +75,6 @@ func _ready() -> void:
 	heavy.variation_embolden = 0.18
 	for i in 48:
 		var p := Vector2.from_angle(TAU * i / 48.0)
-		_uv.append(p * 0.5 + Vector2(0.5, 0.5))
 		circle.append(p)
 		if i >= 2:
 			_indices.append_array(PackedInt32Array([0, i - 1, i]))
@@ -385,13 +385,8 @@ func star_sprite(p: Vector2, r: float, angle: float) -> void:
 
 func face(p: Vector2, r: float, id: int, rim: Color = INK, thick: float = 3.0) -> void:
 	draw_circle(p, r + thick, rim, true, -1, true)
-	draw_set_transform(p, 0, Vector2.ONE * r)
-	RenderingServer.canvas_item_add_triangle_array(get_canvas_item(), _indices, circle, PackedColorArray([Color.WHITE]), _uv, PackedInt32Array(), PackedFloat32Array(), Face.portrait(id).get_rid())
-	draw_set_transform(Vector2.ZERO, 0)
-	if id == 1:
-		for side in [-1, 1]:
-			var a := p + Vector2(side * r * 0.77, -r * 0.64)
-			draw_colored_polygon(PackedVector2Array([a + Vector2(-side * r * 0.25, 0), a + Vector2(side * r * 0.16, -r * 0.42), a + Vector2(side * r * 0.15, r * 0.24)]), Color("65239c"))
+	var extent := Vector2.ONE * (r * Visuals.PORTRAIT_SCALE)
+	draw_texture_rect(Visuals.portrait(id), Rect2(p - extent, extent * 2.), false)
 
 
 func portrait_glint(p: Vector2, r: float, age: float) -> void:
@@ -636,17 +631,20 @@ func _bake_map() -> ImageTexture:
 			var world := uv * Game.Terrain.RADIUS
 			var h := Game.Terrain.height_at(world.x, world.y)
 			var slope := clampf((2.0 * h - left - top[x]) * 0.36, -0.22, 0.20)
-			var tone := Color("235e64").lerp(Color("61af87"), smoothstep(-0.9, 3.5, h))
+			var tone := Color("205e68").lerp(Color("65b696"), smoothstep(-0.9, 3.5, h))
 			if h > 0.65:
 				tone = tone.lightened(floorf(h * 0.91) * 0.045)
 			tone = tone.lightened(slope) if slope > 0 else tone.darkened(-slope)
 			var q := ((world + Vector2(2.9, 0)).abs() - Vector2(6.9, 6.85)).max(Vector2.ZERO)
 			var lane := absf(q.length() - 10.0)
 			var d := world.length()
-			if d >= 6.1 and d < 17.2:
-				lane = minf(lane, absf(world.x - 0.81 * sin((d - 6.4) * 0.48)) + 0.4)
+			if d >= 6.1 and (d < 17.2 or (world.x > 14.0 and d < 19.1)):
+				lane = minf(lane, absf(world.x - 0.81 * sin((d - 6.4) * 0.38)) + 0.4)
 				lane = minf(lane, absf(world.y + 2.2 * smoothstep(6.7, 9.2, -world.x)) + 0.4)
-			tone = tone.lerp(Color("e9c17c"), 0.36 * (1.0 - smoothstep(0.90, 1.29, lane)))
+				if world.x < -5.5 and world.y >= 0.:
+					var branch := Geometry2D.get_closest_point_to_segment(world,Vector2(-6.6,0.),Vector2(-11.,12.7))
+					lane = minf(lane, world.distance_to(branch) + 0.6)
+			tone = tone.lerp(Color("ffd29b"), 0.43 * (1.0 - smoothstep(1.05, 1.55, lane)))
 			if absf(d - 6.2) < 0.29 and minf(absf(world.x), absf(world.y)) > 1.2:
 				var flag := Color("ff945b") if world.x > 0 else Color("35dccf")
 				if absf(world.y) > absf(world.x):
@@ -678,26 +676,30 @@ func _paint_forts(image: Image, scale_px: float) -> void:
 		var rect := Rect2i(Vector2i(xy.round()), Vector2i(extent.round()))
 		image.fill_rect(rect.grow(2), INK)
 		if i in Forts.CRATES:
-			image.fill_rect(rect, Color("ffd38a"))
-			image.fill_rect(rect.grow(-3), Color("ca723b"))
-			for j in range(3, rect.size.x - 3):
-				for y in [j, rect.size.y - j - 1]:
-					image.fill_rect(Rect2i(rect.position + Vector2i(j - 1, y - 1), Vector2i(3, 3)), Color("ffe2a8"))
+			image.fill_rect(rect, Color("fff5d9"))
+			var stacked: bool = i == 1 or i == 2
+			image.fill_rect(rect.grow(-2), Color("e95657") if stacked else Color("e58232"))
+			for k in (2 if stacked else 1):
+				for j in range(-6,7):
+					var h := (5+k*7 if stacked else 8) + roundi(absf(float(j))*.65)
+					image.fill_rect(Rect2i(rect.get_center().x+j-1,rect.position.y+h-1,3,4),Color("fff5d9"))
 		elif i == Forts.BRIDGE:
-			image.fill_rect(rect, Color("ffc067"))
+			image.fill_rect(rect, Color("ff7863"))
 			var deck := rect.grow_individual(-4, 0, -4, 0)
 			image.fill_rect(deck, Color("9d5343"))
 			for y in range(deck.position.y + 1, deck.end.y - 5, 9):
 				image.fill_rect(Rect2i(deck.position.x + 2, y, deck.size.x - 4, 6), Color("ffd794"))
 		elif i in Forts.PETALS:
-			image.fill_rect(rect, Color("ffdc80"))
-			image.fill_rect(rect.grow(-2), Color("9962db"))
+			image.fill_rect(rect, Color("fff3f6"))
+			image.fill_rect(rect.grow(-2), Color("ac89eb"))
 		else:
-			image.fill_rect(rect, Color("cff1ff"))
-			image.fill_rect(rect.grow(-2), Color("789db9") if box_aabb.position.y > 0 else Color("9bbdd4"))
+			image.fill_rect(rect, Color("fff5d9"))
+			image.fill_rect(rect.grow(-2), Color("137f9c") if box_aabb.position.y > 0 else Color("2ab5ac"))
 
 
 func _draw() -> void:
+	if root.page not in ["select", "lobby"]:
+		_lobby.clear_preview()
 	hits.clear()
 	_name_field()
 	if root.page == "home":

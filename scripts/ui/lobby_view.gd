@@ -4,8 +4,8 @@ extends RefCounted
 ## automatically scales the hero honeycomb without overlapping seats.
 
 const Game = preload("res://scripts/sim/match.gd")
-const Face = preload("res://scripts/fighter/fighter_view.gd")
 const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
+const FighterStyle = preload("res://scripts/fighter/fighter_style.gd")
 const Room = preload("res://scripts/net/room.gd")
 
 const INK := Color("142b51")
@@ -22,6 +22,10 @@ const SEATS := [Vector2(916, 110), Vector2(578, 262), Vector2(578, 550),
 const HEX_RADIUS := 66.0
 
 var _arcade: GradientTexture2D
+var _preview: SubViewport
+var _actor: Node3D
+var _preview_skin := -1
+var _animated_parts: Array[Node3D] = []
 
 
 static func hex_radius_for(hero_count: int) -> float:
@@ -101,19 +105,66 @@ func _room_ticket(ui, host: bool) -> void:
 	ui.button("copy_code", p + Vector2(81, -2), Vector2(88, 46), "复制", PAPER, 20)
 
 
+func clear_preview() -> void:
+	if _preview:
+		_preview.queue_free()
+		_preview = null
+		_actor = null
+		_preview_skin = -1
+		_animated_parts.clear()
+
+
+func _preview_texture(ui, skin: int) -> Texture2D:
+	# One isolated stage shared by solo and room selection. Battle rigs stay
+	# untouched, even if a player starts while the props are being juggled.
+	if not _preview:
+		_preview = SubViewport.new()
+		_preview.size = Vector2i(500, 400)
+		_preview.transparent_bg = true
+		_preview.own_world_3d = true
+		_preview.msaa_3d = Viewport.MSAA_2X
+		ui.add_child(_preview)
+		var camera := Camera3D.new()
+		camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+		# Leave headroom for the ice blossom and room below for both feet.
+		camera.size = 3.2
+		_preview.add_child(camera)
+		var center := Vector3(0, 1.22, 0)
+		camera.position = center + Vector3(-.5, .6, 6)
+		camera.look_at(center)
+	if skin != _preview_skin:
+		_preview_skin = skin
+		if _actor:
+			_actor.free()
+		_actor = Visuals.model(skin).instantiate()
+		FighterStyle.style_preview(_actor)
+		_preview.add_child(_actor)
+		var player: AnimationPlayer = _actor.get_node("AnimationPlayer")
+		player.animation_set_next(&"Trick", &"Signature")
+		player.animation_set_next(&"Signature", &"Trick")
+		player.set_blend_time(&"Trick", &"Signature", .12)
+		player.set_blend_time(&"Signature", &"Trick", .12)
+		player.play(&"Trick")
+		player.advance(0.)
+		_animated_parts = FighterStyle.switches(_actor, player.get_animation(&"Trick"), false)
+	for part in _animated_parts:
+		part.visible = part.scale.length_squared() > .000001
+	return _preview.get_texture()
+
+
 func _hero_spotlight(ui, skin: int, solo: bool, can_start: bool) -> void:
 	var root = ui.root
 	var hero_def = Game.hero(skin)
 	var vis := Visuals.get_visual(skin)
 	var tint := vis.color
 	var glow := tint.lerp(PAPER, .24)
-	ui.draw_set_transform(Vector2(232, 72), -0.058)
+	ui.draw_set_transform(Vector2(232, 63), -0.058)
 	ui.text("英雄选择", Vector2(0, 6), 53, BLUE, 9, SLOT_SHADOW, true)
 	ui.text("英雄选择", Vector2.ZERO, 53, PAPER, 0, INK, true)
 	ui.star(Vector2(-146, 5), 19, LEMON, -1.8, 4)
 	ui.star(Vector2(142, -8), 14, AQUA, -1.4, 4)
 	ui.draw_set_transform(Vector2.ZERO, 0)
-	var at := Vector2(232, 274)
+	var at := Vector2(232, 264)
 	for i in 14:
 		var angle: float = TAU * i / 14.0 + root.t * .09
 		var edge := Vector2.from_angle(angle)
@@ -128,10 +179,11 @@ func _hero_spotlight(ui, skin: int, solo: bool, can_start: bool) -> void:
 		var phi := i * TAU / 6.0 + .39
 		var spark := at + Vector2.from_angle(phi) * (151 + sin(root.t * 2.0 + i) * 6)
 		ui.star(spark, 11 if i % 2 == 0 else 6, LEMON if i % 2 == 0 else PAPER, -1.57, 4)
-	var face_at := at + Vector2(0, 4.0 * sin(root.t * 2.6))
-	ui.draw_circle(face_at + Vector2(0, 9), 120, SLOT_SHADOW, true, -1, true)
-	ui.face(face_at, 111, skin, PAPER, 6)
-	ui.draw_set_transform(Vector2(232, 407), -0.053)
+	ui.draw_set_transform(Vector2(232, 370), 0, Vector2(1, .15))
+	ui.draw_circle(Vector2.ZERO, 84, Color(SLOT_SHADOW, .63), true, -1, true)
+	ui.draw_set_transform(Vector2.ZERO, 0)
+	ui.draw_texture_rect(_preview_texture(ui, skin), Rect2(32, 90, 400, 320), false)
+	ui.draw_set_transform(Vector2(232, 420), -0.053)
 	ui.draw_colored_polygon(PackedVector2Array([Vector2(-127, -29), Vector2(138, -29), Vector2(112, 30), Vector2(-150, 30)]), glow)
 	ui.text(vis.display_name, Vector2(0, -2), 36, NIGHT, 0, INK, true)
 	ui.draw_set_transform(Vector2.ZERO, 0)
@@ -188,7 +240,7 @@ func _hero_hex(ui, skin: int, chosen: bool, hero_count: int) -> void:
 	var bounds := Vector2(radius * sqrt(3.0), radius * 2.0)
 	ui.hits[key] = Rect2(p - bounds * .5, bounds)
 	var hot: bool = ui.hovered == key
-	var tint := Face.tint(skin)
+	var tint := Visuals.tint(skin)
 	var rim := LEMON if chosen else (PAPER if hot else Color("629ed9"))
 	_hex(ui, p + Vector2(0, 6), radius + 1, SLOT_SHADOW)
 	p.y += 2 if ui.pressed == key else (-3 if hot else 0)
@@ -227,7 +279,7 @@ func _seat(ui, f: Game.Fighter) -> void:
 		ui.text("未开放", pos + Vector2(0, 49), 17, Color("ff9eae"))
 		return
 	var skin: int = ui.portrait_skin(f.id)
-	var tint := Face.tint(skin)
+	var tint := Visuals.tint(skin)
 	ui.box(pos + Vector2(0, -16), Vector2(142, 105), tint.lerp(NIGHT, .60 if f.human else .78), 17)
 	ui.draw_colored_polygon(PackedVector2Array([pos + Vector2(-70, -40), pos + Vector2(-37, -68), pos + Vector2(7, -68), pos + Vector2(-70, 4)]), Color(PAPER, .08))
 	ui.face(pos + Vector2(0, -13), 39, skin, SLOT_SHADOW, 3)

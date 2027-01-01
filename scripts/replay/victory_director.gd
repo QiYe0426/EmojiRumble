@@ -4,6 +4,7 @@ extends RefCounted
 const Game=preload("res://scripts/sim/match.gd")
 const Face=preload("res://scripts/fighter/fighter_view.gd")
 const PoseInput=preload("res://scripts/fighter/pose_input.gd")
+const Id=Game.HeroRegistry.Id
 const DURATION:=3.25
 var elapsed:=0.
 var winner:=-1
@@ -14,6 +15,7 @@ var track:=PackedVector3Array()
 var trailing:=false
 var previous:Transform3D
 var initial_fov:=0.
+var _stage_distance:=6.2
 
 func reset() -> void:
 	winner=-1
@@ -30,7 +32,9 @@ func _framing(other:Vector3,close:float) -> Vector3:
 	# both horizontally and vertically, including for a mid-air finisher.
 	var delta:=(other-anchor)*(1.-close)
 	var span:=Game.flat(delta).length()
-	var depth:=maxf(4.25-close*.58,maxf((span*.53+1.25)/.51,(absf(delta.y)*.5+1.17)/.30))
+	# Move in for the raised fists only after the props have retreated.
+	var portrait:=lerpf(_stage_distance,5.5,smoothstep(2.46,3.20,elapsed))
+	var depth:=maxf(portrait,maxf((span*.53+1.25)/.51,(absf(delta.y)*.5+1.17)/.30))
 	return Vector3(depth,depth*.158,.89+delta.y*.5-minf(.22,absf(delta.y)*.13))
 
 func _choose_side(direction:Vector3,other:Vector3) -> Vector3:
@@ -69,6 +73,10 @@ func _begin(w) -> void:
 	winner=w.game.winner
 	rival=w.game.winning_victim
 	var hero:Game.Fighter=w.game.players[winner]
+	match hero.skin:
+		Id.ICE: _stage_distance=7.65
+		Id.DEVIL,Id.CHARM: _stage_distance=7.
+		_: _stage_distance=6.2
 	anchor=w.game.winning_origin if rival>=0 else hero.p
 	track=w.game.winning_path.duplicate()
 	var other:=track[0] if rival>=0 else anchor
@@ -126,11 +134,20 @@ func play(w,dt:float) -> void:
 	# Follow only the initial launch, then come in for the winner portrait.
 	var framed:=anchor+(other-anchor).limit_length(maxf(5.,anchor.distance_to(track[0])+2.) if rival>=0 else 0.)
 	var frame:=_framing(framed,closer)
-	var focus:=anchor+Game.flat(framed-anchor)*.5*(1.-closer)+Vector3.UP*frame.z
+	# The losing player can fly high above the winner. As the banner rises,
+	# limit the upward pan to keep the winner's feet above the score stars.
+	var stage_y:=minf(maxf(.46,frame.z-.43),.076*frame.x)
+	var height:=lerpf(frame.z,stage_y,smoothstep(.31,.68,elapsed))
+	var focus:=anchor+Game.flat(framed-anchor)*.5*(1.-closer)+Vector3.UP*height
 	cam.position=focus+orbit*frame.x-Vector3.UP*frame.y
-	cam.position.y=maxf(cam.position.y,minf(focus.y-.38,_floor(cam.position)+.23))
-	# Leave the winner's face above the rising banner and the score stars.
-	focus.y=maxf(focus.y-.20*smoothstep(.31,.68,elapsed),cam.position.y+.096*frame.x)
+	cam.position.y=maxf(cam.position.y,minf(focus.y-.29,_floor(cam.position)+.23))
+	# The gift travels directly down the viewing axis. Rise above it for
+	# the handoff and turn the performer just enough to expose both eyes.
+	var gift:=0.
+	if w.game.players[winner].skin==Id.CHARM:
+		gift=smoothstep(.50,1.36,elapsed)*(1.-smoothstep(1.95,2.61,elapsed))
+		cam.position.y=lerpf(cam.position.y,anchor.y+2.54,gift)
+		focus.y=lerpf(focus.y,anchor.y+.04,gift)
 	cam.fov=44.-4.6*closer
 	cam.look_at(focus,Vector3.UP)
 	# Sweep down from each spectator's view to the same low-angle framing.
@@ -140,11 +157,14 @@ func play(w,dt:float) -> void:
 		cam.position.y+=1.12*sin(blend*PI)
 		cam.fov=lerpf(initial_fov,cam.fov,blend)
 	var champ:Face=w.avatars[winner]
-	var facing:Vector3=Game.flat(cam.position-anchor).normalized()
+	var facing:Vector3=Game.flat(cam.position-anchor).normalized().rotated(Vector3.UP,.36*gift)
 	champ.position=anchor
 	champ.apply_pose(PoseInput.idle(dt,facing))
-	# Both mitts come up, then the winner pumps the lead fist.
-	var raise:=smoothstep(.20,.67,elapsed)
+	# Finish the signature prop interaction before holding the victory pose.
+	const CHEER := DURATION - .38
+	if elapsed < CHEER:
+		champ.model.seek(&"Trick", 4. * elapsed / CHEER)
+	var raise:=smoothstep(CHEER,DURATION,elapsed)
 	for index in 2:
 		var hand:MeshInstance3D=champ.fists[index]
 		var s:=float(index*2-1)

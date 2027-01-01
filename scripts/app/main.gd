@@ -655,20 +655,20 @@ func _select(hero_id: int) -> void:
 
 
 func _showcase(dt: float) -> void:
-	var p := Vector3(2.34, 0, 0.83)
+	var p := Vector3(2.22, 0, 0.83)
 	p.y = Game.level(p)
 	_home_pop = maxf(0.0, _home_pop - dt)
 	var jump := sin(_home_pop / 0.32 * PI)
-	var s := 1.92 + 0.025 * sin(t * 2.8) + 0.07 * jump
+	# Leave room above the raised snowflake and below the heart as it
+	# reaches toward the lens. Keep each hero at one scale across clips.
+	var large_prop := me in [Game.HeroRegistry.Id.ICE, Game.HeroRegistry.Id.CHARM]
+	var s := (1.41 if large_prop else 1.51) + .05 * jump
 	var a := avatars[0]
 	a.position = p + Vector3.UP * (jump * 0.42 + 0.08)
 	a.scale = Vector3.ONE * s
-	var wave := pow(maxf(0.0, sin(2.1 * t)), 26.0)
 	var show_pose := PoseInput.new()
 	show_pose.delta = dt
-	show_pose.facing = Vector3(-0.35 + 0.3 * sin(t * 1.6), 0, 0.65)
-	show_pose.punch = wave * 0.46
-	show_pose.hand = -1
+	show_pose.facing = Vector3(-0.29 + 0.08 * sin(t * 1.6), 0, 1.)
 	show_pose.showcase = true
 	a.apply_pose(show_pose)
 	ground_node(shadows[0], p, 0.068)

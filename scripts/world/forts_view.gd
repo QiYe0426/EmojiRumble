@@ -6,10 +6,15 @@ const CRATES := Geo.CRATES
 const PETALS := Geo.PETALS
 const BLOCKS := Geo.BLOCKS
 
+const CREAM := Color("fff5d9")
+const LEMON := Color("ffd25c")
+const DECK := Basis(Vector3.RIGHT,Vector3.FORWARD,Vector3.UP)
+
 var parts: Array[Node3D] = []
 var _vertices := PackedVector3Array()
 var _normals := PackedVector3Array()
 var _colors := PackedColorArray()
+var _indices := PackedInt32Array()
 var _face := Transform3D.IDENTITY
 var _paint := ShaderMaterial.new()
 var _faded := ShaderMaterial.new()
@@ -17,23 +22,11 @@ var _outlines: Array[MeshInstance3D] = []
 var _fade := PackedFloat32Array()
 var _hold := PackedFloat32Array()
 
+
 func _ready() -> void:
-	_paint.shader = Shader.new()
-	_paint.shader.code = """
-shader_type spatial;
-render_mode diffuse_lambert, specular_disabled;
-uniform float fade = 0.0;
-void fragment() {
-	// Keep the solid depth pass during the transition, including on WebGL.
-	if (fade > .0 && fract(52.982 * fract(dot(floor(FRAGCOORD.xy),vec2(.06711,.00584)))) < fade) { discard; }
-	vec3 tint = OUTPUT_IS_SRGB ? COLOR.rgb : pow(COLOR.rgb,vec3(2.2));
-	ALBEDO = .68*tint;
-	EMISSION = .52*tint;
-	ROUGHNESS = 1.;
-}
-"""
-	# A single thin outline avoids stacked transparent planks, frame joints,
-	# badges and bolts. Works with the GL compatibility renderer.
+	_paint.shader = preload("res://scripts/world/landmark_paint.gdshader")
+	# One outline for the whole opaque shell keeps overlapping seams
+	# from showing through each other in the GL compatibility renderer.
 	_faded.shader = Shader.new()
 	_faded.shader.code = """
 shader_type spatial;
@@ -48,6 +41,24 @@ void fragment() {
 	ALPHA = mix(.058,.42,wire)*fade;
 }
 """
+	# A soft contact shadow under the flat-bottomed pieces survives low
+	# directional-shadow resolution. It follows the same visibility as its box.
+	var cushion := ShaderMaterial.new()
+	cushion.shader = Shader.new()
+	cushion.shader.code = """
+shader_type spatial;
+render_mode unshaded, depth_draw_never;
+varying vec2 local;
+varying vec2 half_size;
+void vertex() { local = VERTEX.xz; half_size = abs(local); }
+void fragment() {
+	vec2 edge = abs(local)-half_size+vec2(.97);
+	float r = length(max(edge,vec2(0.)))+min(max(edge.x,edge.y),0.)-.31;
+	ALBEDO = vec3(.095,.177,.333);
+	ALPHA = .32*(1.-smoothstep(-.13,.61,r));
+}
+"""
+	var cache := {}
 	_fade.resize(BLOCKS.size())
 	_hold.resize(BLOCKS.size())
 	for i in BLOCKS.size():
@@ -57,9 +68,31 @@ void fragment() {
 		part.name = "Obstacle_%02d" % i
 		add_child(part)
 		parts.append(part)
-		_build(i, bounds.size)
-		part.mesh = _bake()
+		# Reuse identical shells. Occlusion fades are independent per obstacle.
+		var variant := 0 if i in CRATES else i
+		if i == 1 or i == 2:
+			variant = 1
+		elif i == 10:
+			variant = 9
+		var key := [variant,bounds.size]
+		if not cache.has(key):
+			_build(variant, bounds.size)
+			cache[key] = _bake()
+		part.mesh = cache[key]
 		part.material_override = _paint.duplicate()
+		var border := ShaderMaterial.new()
+		border.shader = preload("res://scripts/world/landmark_ink.gdshader")
+		border.set_shader_parameter("ink", _edge_color(i))
+		part.material_overlay = border
+		if is_zero_approx(bounds.position.y):
+			var shade := MeshInstance3D.new()
+			var plane := PlaneMesh.new()
+			plane.size = Vector2(bounds.size.x,bounds.size.z)+Vector2.ONE*1.32
+			shade.mesh = plane
+			shade.material_override = cushion
+			shade.position.y = -.5*bounds.size.y+.009
+			shade.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			part.add_child(shade)
 		var outline := BoxMesh.new()
 		outline.size = bounds.size - Vector3(.014,.03,.014)
 		var wire := MeshInstance3D.new()
@@ -70,6 +103,16 @@ void fragment() {
 		wire.visible=false
 		add_child(wire)
 		_outlines.append(wire)
+
+
+func _edge_color(i: int) -> Color:
+	if i in CRATES:
+		return Color("a44754") if i in [1,2] else Color("a35736")
+	if i == BRIDGE:
+		return Color("a04940")
+	if i in PETALS:
+		return Color("654993")
+	return Color("1b6179")
 
 
 func set_obscured(index:int, obscured:bool, dt:float, snap:bool) -> void:
@@ -87,298 +130,263 @@ func set_obscured(index:int, obscured:bool, dt:float, snap:bool) -> void:
 	part.visible=amount<1.
 	wire.visible=amount>0.
 	(part.material_override as ShaderMaterial).set_shader_parameter("fade",eased)
+	(part.material_overlay as ShaderMaterial).set_shader_parameter("fade",eased)
 	(wire.material_override as ShaderMaterial).set_shader_parameter("fade",eased)
 
 
 func _build(i: int, size: Vector3) -> void:
-	var crate := i in CRATES
-	var stacked := i == 1 or i == 2
-	# Local XY is one wall. Its Z origin is the *outer* collision plane.
-	# All relief, trim and bolts recess into the block, never into a lane.
-	for side in 4:
-		var b := Basis(Vector3.UP, side*PI*.5)
-		var width := size.x if side%2 == 0 else size.z
-		var depth := size.z if side%2 == 0 else size.x
-		_face = Transform3D(b,b.z*depth*.5)
-		if crate:
-			_crate_wall(width, size.y, stacked, true)
-		elif i == BRIDGE:
-			_bridge_edge(width)
-		elif i == 4 or i == 5:
-			_parapet(width, size.y)
-		elif i in PETALS:
-			_petal_wall(width, size.y)
-		else:
-			_stone_wall(width, size.y, i == 3)
-
-	_face = Transform3D(Basis(Vector3.RIGHT, PI*.5), Vector3.DOWN*size.y*.5)
-	_rect(Vector2.ZERO, Vector2(size.x,size.z), -.003, Color("714939"))
-	if i == BRIDGE:
-		for j in 14:
-			var y := (j-6.5)*size.z/14.
-			_rect(Vector2(.0,y),Vector2(size.x,size.z/14.-.033),.0,Color("aa633e"))
-	_face = Transform3D(Basis(Vector3.RIGHT,-PI*.5),Vector3.UP*size.y*.5)
-	if crate:
-		_crate_wall(size.x, size.z, stacked, false)
+	if i in CRATES:
+		_vault(size, i == 1)
 	elif i == 3:
-		_deck(size.x,size.z)
+		_club(size)
+	elif i == 4 or i == 5:
+		_rail(size)
 	elif i == BRIDGE:
-		_bridge(size.x,size.z)
+		_span(size)
 	elif i in PETALS:
-		_petal_lid(size.x,size.z)
+		_blossom(size)
 	else:
-		_plate(Vector2.ZERO,Vector2(size.x,size.z),-.065,.0,.067,Color("fff2b2"))
+		_pier(size)
 
 
-func _crate_wall(width: float, height: float, stacked: bool, upright: bool) -> void:
-	var w := width*.5
-	var h := height*.5
-	var frame := .24
-	var paint := Color("e85741" if stacked else "168e98")
-	_rect(Vector2.ZERO,Vector2(width,height),-.15,Color("70371f"))
-	var gap := (width-.32)/5.
-	for i in 5:
-		var center := Vector2((i-2)*gap,0)
-		_plate(center,Vector2(gap-.011,height-.29),-.146,-.104,.024,Color(["cd7635","eb9039","dc8032"][i%3]))
-	# Two scarfs meeting behind the painted centre badge.
-	var beam := Vector2(width-.41,height-.41)
-	for s in [-1.,1.]:
-		var angle := atan2(beam.y,beam.x*s)
-		_plate(Vector2.ZERO,Vector2(beam.length(),.204),-.099,-.066,.026,Color("ffc16a"),angle)
-	for s in [-1.,1.]:
-		_plate(Vector2(s*(w-frame*.5),0),Vector2(frame,height),-.124,-.025,.038,Color("ec9339"))
-		_plate(Vector2(0,s*(h-frame*.5)),Vector2(width,frame),-.124,-.024,.038,Color("ffb64d"))
-		for t in [-1.,1.]:
-			var joint := Vector2(s*(w-.183), t*(h-.183))
-			_plate(joint,Vector2(.366,.366),-.023,-.012,.035,Color("536588"))
-			_rivet(joint,.068,-.013)
-	if upright:
-		_regular(Vector2.ZERO,.604,4,-.061,Color("834126"))
-		_regular(Vector2.ZERO,.571,4,-.056,Color("fff4c6"))
-		_regular(Vector2.ZERO,.507,4,-.051,paint)
-		if stacked:
-			_chevron(Vector2(0,.112),.265,.143,.093,-.045,Color("fff8d6"))
-			_chevron(Vector2(0,-.096),.265,.143,.093,-.045,Color("fff8d6"))
+# _face maps XY to the face, Z to its outward normal. Keep embossing
+# inside the collision plane and round only the shoulders of each volume.
+func _wall(size: Vector3, side: int) -> void:
+	var basis := Basis(Vector3.UP, side * PI * .5)
+	var depth := size.z if side % 2 == 0 else size.x
+	_face = Transform3D(basis, basis.z * depth * .5)
+
+
+func _course(size: Vector3, start: float, end: float, inset: float, corner: float,
+		bevel: float, low: Color, high: Color) -> void:
+	_face = Transform3D(DECK, Vector3.DOWN * size.y * .5)
+	_pad(Vector2.ZERO, Vector2(size.x, size.z) - Vector2.ONE * 2. * inset,
+		start, end, corner, bevel, low, high)
+
+
+func _vault(size: Vector3, stacked: bool) -> void:
+	var low := Color("e15556" if stacked else "ec833b")
+	var high := Color("ff966b" if stacked else "ffbe62")
+	var seam := Color("c84150" if stacked else "c75927")
+	_course(size, 0., .32, 0., .31, .14, seam, low)
+	_course(size, .22, 2.32, .022, .31, .18, low, high)
+	_course(size, 2.12, 2.48, 0., .33, .115, Color("ffcb8c"), CREAM)
+	_course(size, 2.38, 2.593, .102, .30, .105, low, high)
+	# The same cue reads sideways or from a player's jump overhead.
+	for side in 5:
+		if side == 4:
+			_face = Transform3D(DECK, Vector3.UP * size.y * .5)
 		else:
-			_chevron(Vector2.ZERO,.316,.188,.132,-.045,Color("fffbdf"))
-	else:
-		_regular(Vector2.ZERO,.54,8,-.059,Color("fff3c6"))
-		_regular(Vector2.ZERO,.47,8,-.053,paint)
-		_star(Vector2.ZERO,.32,-.046,Color("fff7d9"))
+			_wall(size, side)
+		var depth := -.012 if side < 4 else .0
+		var y := -.07 if side < 4 else 0.
+		for k in (2 if stacked else 1):
+			var anchor := Vector2(0., y + (.35 - .70 * k if stacked else 0.))
+			var rise := .924 if stacked else 1.12
+			if side < 4:
+				_chevron(anchor - Vector2(0., .065), rise, depth - .006, low.lerp(seam, .46))
+			_chevron(anchor, rise, depth, CREAM)
 
 
-func _stone_wall(width: float, height: float, fort: bool) -> void:
-	var h := height*.5
-	_rect(Vector2.ZERO,Vector2(width,height),-.117,Color("9b654b"))
-	var rows := 5 if fort else 4
-	var step := (height-.51)/rows
-	var columns := maxi(1, roundi(width/1.39))
-	var length := width/columns
-	for i in rows:
-		var left := -width*.5
-		for j in columns+1:
-			var right := minf(width*.5, -width*.5 + (j+(.53 if i%2 else 1.))*length)
-			if right-left < .12:
-				break
-			var center := Vector2((right+left)*.5,-h+.18+step*(i+.5))
-			var tint := Color(["df985b","e8a870","dc9a5b","edb372"][(i*2+j)%4])
-			_plate(center,Vector2(right-left-.012,step-.014),-.115,-.058,.044,tint)
-			left = right
-	_plate(Vector2(0,-h+.13),Vector2(width,.26),-.125,0,.048,Color("945440"))
-	_plate(Vector2(0,h-.258),Vector2(width,.34),-.12,0,.05,Color("1b929e" if fort else "b7543e"))
-	_plate(Vector2(0,h-.062),Vector2(width,.124),-.12,0,.031,Color("fff0b5"))
-	if fort:
-		for side in [-1.,1.]:
-			_plate(Vector2(side*(width*.5-.16),-.065),Vector2(.32,height-.633),-.103,-.026,.042,Color("ffd899"))
-			_rivet(Vector2(side*(width*.5-.16),h-.67),.077,-.018)
-		# Pennant-shaped relief on the broad limestone walls.
-		var x := -.27*width
-		for layer in 2:
-			var r := .60-layer*.086
-			var z := -.045 + layer*.008
-			var tint := Color("fff2bd" if layer == 0 else "05889c")
-			_rect(Vector2(x,h-1.13),Vector2(2*r,1.46),z,tint)
-			_tri(Vector3(x-r,h-1.86,z),Vector3(x+r,h-1.86,z),Vector3(x,h-1.86-.61*r,z),tint)
-		_star(Vector2(x,h-1.17),.38,-.026,Color("ffe355"))
+func _chevron(anchor: Vector2, scale_factor: float, depth: float, ink: Color) -> void:
+	_stamp([Vector2(-.77, .035), Vector2(0., .56), Vector2(.77, .035),
+			Vector2(.51, -.33), Vector2(0., .03), Vector2(-.51, -.33)],
+			anchor, scale_factor, depth, ink, .19)
 
 
-func _parapet(width: float, height: float) -> void:
-	var h := height*.5
-	_rect(Vector2.ZERO,Vector2(width,height),-.09,Color("245570"))
-	_plate(Vector2.ZERO,Vector2(width,height-.25),-.085,-.053,.09,Color("198597"))
-	_plate(Vector2(0,h-.134),Vector2(width,.268),-.12,.0,.053,Color("ffecab"))
-	_plate(Vector2(0,-h+.15),Vector2(width,.30),-.12,.0,.057,Color("395876"))
-	if width > 1:
-		for i in 3:
-			_plate(Vector2((i-1)*.315,.015),Vector2(.164,.545),-.04,-.01,.018,Color("5ee2cb"),-.47)
-	for side in [-1.,1.]:
-		_rivet(Vector2(side*(width*.5-.185),h-.446),.081,-.037)
+func _crown(anchor: Vector2, r: float, depth: float, ink: Color) -> void:
+	_stamp([Vector2(-.84, -.59), Vector2(-1.09, .65), Vector2(-.41, .13), Vector2(0., .92),
+			Vector2(.41, .13), Vector2(1.09, .65), Vector2(.84, -.59)],
+			anchor, r, depth, ink, .267)
 
 
-# Five folded petals in an enamel medallion. Each light and shadow pair
-# shares its radial edge, giving the flower a faceted relief at a distance.
-func _blossom(center: Vector2, r: float, depth: float) -> void:
-	_regular(center,r,20,depth,Color("ffde83"))
-	_regular(center,r*.90,20,depth+.005,Color("6439a6"))
-	var mid := Vector3(center.x,center.y,depth+.012)
-	for i in 5:
-		var a := TAU*i/5.
-		var tip := Vector3(sin(a),cos(a),0.)*r
-		var side := Vector3(tip.y,-tip.x,0.)
-		var crown := mid+tip*.83
-		var crease := mid+tip*.59+Vector3.BACK*.012
-		for s: float in [-1.,1.]:
-			var elbow := mid+tip*.51+side*s*.31
-			var outer := mid+tip*.77+side*s*.22
-			var tint := Color("fff4fa" if s < 0. else "ffa7d8")
-			_tri(mid,elbow,crease,tint)
-			_tri(elbow,outer,crease,tint)
-			_tri(outer,crown,crease,tint)
-	_regular(center,r*.28,10,depth+.026,Color("eb792a"))
-	_regular(center+Vector2(0,r*.035),r*.205,10,depth+.031,Color("fff381"))
+func _club(size: Vector3) -> void:
+	# A flat roof, wraparound belt and recessed portholes.
+	_course(size, 0., .52, 0., .56, .18, Color("16668b"), Color("3499a7"))
+	_course(size, .30, 3.86, .115, .51, .23, Color("137f9c"), Color("29c5b6"))
+	_course(size, .91, 1.14, .065, .54, .069, Color("65d5ca"), Color("8de3d2"))
+	_course(size, 3.31, 3.64, .044, .53, .13, Color("f69343"), LEMON)
+	_course(size, 3.55, 4.224, 0., .61, .24, Color("ffc996"), CREAM)
+	_face = Transform3D(DECK, Vector3.UP * size.y * .5)
+	_pad(Vector2.ZERO, Vector2(size.x, size.z) - Vector2(.91, .91), -.087, -.015,
+			.64, .039, Color("178398"), Color("33c7c0"))
+	_crown(Vector2(-.27, -.12), 1.43, -.008, Color("1793a0"))
+	_crown(Vector2(-.27, .0), 1.43, .0, LEMON)
+	for side in 4:
+		_wall(size, side)
+		var pitch := 1.99 if side % 2 == 0 else 2.4
+		for x in [-pitch, pitch]:
+			var p := Vector2(x, .13)
+			_pad(p, Vector2(1.37, 1.37), -.15, -.041, .68, .054, Color("d8d997"), CREAM)
+			_puff(p, .549, -.05, -.009, Color("267fa4"), Color("215288"))
+			_stamp([Vector2(-.41, .09), Vector2(-.025, .5), Vector2(.2, .28), Vector2(-.21, -.13)],
+				p, .88, .0, Color("71cedf"), .165)
+			_stamp([Vector2(.033, .35), Vector2(.184, .508), Vector2(.294, .398), Vector2(.143, .241)],
+				p+Vector2(.125, -.125), .84, .0, Color("adf1fc"), .089)
+		_crown(Vector2(.0, .07), .82, -.103, Color("167f96"))
+		_crown(Vector2(.0, .15), .82, -.092, LEMON)
 
 
-func _petal_wall(width: float, height: float) -> void:
-	var h := height*.5
-	_rect(Vector2(0,-.04),Vector2(width,height-.08),-.115,Color("452975"))
-	var columns := 3 if width > 2. else 1
-	var w := width/columns
-	for i in columns:
-		var x := w*(i-(columns-1)*.5)
-		_plate(Vector2(x,-.67),Vector2(w-.015,height-1.51),-.11,-.072,.04,Color("7251b8"))
-		_plate(Vector2(x,h-.90),Vector2(w-.015,1.19),-.11,-.072,.044,Color("9961e3" if i%2 == 0 else "b481f7"))
-	_plate(Vector2(0,h-.173),Vector2(width,.206),-.118,0.,.021,Color("f7eafa"))
-	_plate(Vector2(0,h-.316),Vector2(width,.103),-.10,-.032,.019,Color("ffad43"))
-	_plate(Vector2(0,h-1.44),Vector2(width,.125),-.10,-.045,.027,Color("472a8c"))
-	if width > 2.:
-		for s: float in [-1.,1.]:
-			for i in 2:
-				var c := Vector2(s*(.86+i*.38),h-.83)
-				_plate(c,Vector2(.255,.255),-.072,-.047,.023,Color("ffd379"),PI*.25)
-				_regular(c,.097,4,-.042,Color("fff9ce"))
-			_plate(Vector2(s*(width*.5-.095),-.18),Vector2(.19,height-.35),-.10,-.038,.034,Color("51308f"))
-	_blossom(Vector2(0,h-.84),.57 if width > 2. else .44,-.043)
+func _rail(size: Vector3) -> void:
+	_course(size, .0, .26, .0, .24, .095, Color("197e92"), Color("39c3bb"))
+	_course(size, .22, 1.64, .058, .22, .16, Color("1e989e"), Color("68dac5"))
+	_course(size, 1.51, 1.85, .0, .27, .15, Color("ffd8a2"), CREAM)
+	for side in [1, 3]:
+		_wall(size, side)
+		for j in 3:
+			var x := (j-1) * .55
+			_stamp([Vector2(.0, -.38), Vector2(.4, .38), Vector2(.0, .38), Vector2(-.4, -.38)],
+					Vector2(x, -.018), .85, -.05, Color("abf0d8"), .14)
 
 
-func _petal_lid(width: float, depth: float) -> void:
-	_plate(Vector2.ZERO,Vector2(width,depth),-.096,-.057,.022,Color("fff1d8"))
-	_plate(Vector2.ZERO,Vector2(width-.20,depth-.20),-.057,-.038,.049,Color("8752d8"))
-	_blossom(Vector2.ZERO,.477,-.031)
-	for s: float in [-1.,1.]:
-		for i in 2:
-			var c := Vector2(s*(.8+i*.32),0)
-			_regular(c,.139,4,-.033,Color("ffe68f"))
+func _span(size: Vector3) -> void:
+	_course(size, .0, .38, .04, .20, .115, Color("b45244"), Color("f17648"))
+	_face = Transform3D(DECK, Vector3.DOWN * size.y * .5)
+	# The ramp terminates 4 cm below the deck. Carry a continuous strip
+	# under the rolled ends so grass cannot show between their radii.
+	_pad(Vector2.ZERO,Vector2(size.x-.033,size.z),.18,size.y-.024,.094,.039,
+			Color("d85a49"),Color("f89450"))
+	var step := size.z / 13.
+	for i in 13:
+		var color := Color("efb876" if i % 2 == 0 else "f4c589")
+		_pad(Vector2(0., step * (i-6)), Vector2(2.746, step-.008),
+			.24, size.y, .14, .106, Color("e47c45"), color)
+	for s in [-1., 1.]:
+		_pad(Vector2(s*1.48, 0.), Vector2(.31, size.z),
+			.056, size.y-.008, .112, .08, Color("da5246"), Color("ff7863"))
+		for j in 3:
+			_pad(Vector2(s*1.48, (j-1)*4.85), Vector2(.34, .56),
+					.041, size.y, .10, .087, Color("ffd59e"), CREAM)
 
 
-func _deck(width: float, depth: float) -> void:
-	_rect(Vector2.ZERO,Vector2(width,depth),-.071,Color("278d99"))
-	for i in 7:
-		var spacing := depth/7.
-		_plate(Vector2(0,spacing*(i-3)),Vector2(width,spacing-.014),-.07,-.015,.026,Color("52bec4" if i%2 else "4fb7bd"))
-	for s in [-1.,1.]:
-		_rect(Vector2((width*.5-.12)*s,0),Vector2(.24,depth),0,Color("fff1ab"))
-		_rect(Vector2(0,(depth*.5-.12)*s),Vector2(width-.48,.24),0,Color("fff1ab"))
-	var center := Vector2(-.34,0.)
-	_regular(center,1.52,24,-.012,Color("fff4c8"))
-	_regular(center,1.39,24,-.009,Color("1a8f9b"))
-	_star(center,.93,-.004,Color("ffe985"))
+func _pier(size: Vector3) -> void:
+	_course(size, .0, .74, .0, .28, .19, Color("167095"), Color("269ca9"))
+	_course(size, .45, 3.19, .111, .26, .19, Color("32acab"), Color("70ddcb"))
+	_course(size, 2.44, 2.75, .075, .28, .13, Color("f2954d"), LEMON)
+	_course(size, 2.67, size.y, .0, .31, .18, Color("ffdaa2"), CREAM)
+	for side in [0, 2]:
+		_wall(size, side)
+		for j in 3:
+			_pad(Vector2((j-1)*.62, -.08), Vector2(.31, .92), -.18, -.047, .15, .058,
+					Color("238a9a"), Color("3ea3a7"))
 
 
-func _bridge_edge(width: float) -> void:
-	_rect(Vector2.ZERO,Vector2(width,.59),-.083,Color("76443d"))
-	_plate(Vector2(0,-.076),Vector2(width,.427),-.082,-.023,.061,Color("d45635"))
-	_plate(Vector2(0,.202),Vector2(width,.186),-.08,0,.04,Color("ffbc5b"))
-	var pieces := maxi(1,roundi(width/1.52))
-	for i in pieces:
-		var x := width*((i+.5)/pieces-.5)
-		_plate(Vector2(x,-.084),Vector2(.254,.414),-.045,-.011,.028,Color("3b5878"))
-		_rivet(Vector2(x,-.084),.071,-.008)
+func _blossom(size: Vector3) -> void:
+	_course(size, .0, .49, .0, .31, .18, Color("684cb4"), Color("935ecb"))
+	_course(size, .31, 2.94, .136, .29, .21, Color("7455be"), Color("ac89eb"))
+	_course(size, 2.73, 3.14, .0, .31, .155, Color("ffbed1"), Color("fff4e6"))
+	_course(size, 3.05, size.y, .084, .31, .123, Color("945cd2"), Color("ce9dfb"))
+	for side in [0, 2]:
+		_wall(size, side)
+		var center := Vector2(0., -.065)
+		for j in 5:
+			var dir := Vector2.UP.rotated((j+.5)*TAU/5.)
+			_puff(center + dir*.553, .461, -.154, -.045, Color("f88bb8"), Color("fff3f6"))
+		_puff(center, .392, -.105, .0, Color("ffa532"), Color("ffeb76"))
+
+func _puff(center: Vector2, radius: float, low: float, high: float, base: Color, top: Color) -> void:
+	var start := _vertices.size()
+	const STEPS := 32
+	_point(center, high, Vector3.BACK, top)
+	const RINGS := 6
+	for j in RINGS:
+		var a := (j+1) * PI * .5 / RINGS
+		var depth := lerpf(low, high, cos(a))
+		var ink := base.lerp(top, .88 if j < 4 else .21)
+		for k in STEPS:
+			var dir := Vector2.from_angle(k * TAU/STEPS)
+			var n := Vector3(dir.x*sin(a)*.61, dir.y*sin(a)*.61, cos(a)).normalized()
+			_point(center + dir*radius*sin(a), depth, n, ink)
+			var p := start + 1 + j*STEPS + k
+			var q := start + 1 + j*STEPS + (k+1)%STEPS
+			if j == 0:
+				_tri(start, q, p)
+			else:
+				_tri(p-STEPS, q, p)
+				_tri(p-STEPS, q-STEPS, q)
 
 
-func _bridge(width: float, depth: float) -> void:
-	_rect(Vector2.ZERO,Vector2(width,depth),-.072,Color("8e4533"))
-	for i in 18:
-		var y := (i-8.5)*depth/18.
-		_plate(Vector2(0,y),Vector2(width-.22,depth/18.-.019),-.066,-.012,.034,Color(["e89a52","f8b661","eaa057"][i%3]))
-		for side in [-1.,1.]:
-			_rect(Vector2((width*.5-.14)*side,y),Vector2(.28,depth/18.),-.005,Color("ffeea8" if i%2 else "ed5b36"))
-			_rivet(Vector2((width*.5-.37)*side,y),.041,-.008)
-	for s in [-1.,1.]:
-		for i in 2:
-			_chevron(Vector2(.0,s*(2.61+i*.53)),.5,.21*s,.138*s,-.006,Color("fff2b8"))
+# Each cross-section consists of four circular shoulders and four straight
+# edges. The two inner sections use a single solid wall colour.
+# All facets share indexed normals, even along the rounded vertical seams.
+func _pad(center: Vector2, size: Vector2, low: float, high: float, corner: float,
+		bevel: float, base: Color, top: Color) -> void:
+	# Preserve round portholes, but give walkable structures squarer ends.
+	var steps := 7 if corner * 2. > minf(size.x, size.y)*.92 else 4
+	if steps == 4:
+		corner *= .69
+	var count := (steps + 1) * 4
+	var rect := size * .5 - Vector2.ONE * corner
+	var radius := minf(bevel * .58, minf(corner*.96, (high-low)*.49))
+	var start := _vertices.size()
+	var points := PackedVector2Array()
+	var dirs := PackedVector2Array()
+	for q in 4:
+		var pos := center + rect * Vector2(1. if q == 0 or q == 3 else -1., 1. if q < 2 else -1.)
+		for j in steps + 1:
+			var axis := Vector2.from_angle((q + float(j)/steps)*PI*.5)
+			points.append(pos + axis * corner)
+			dirs.append(axis)
+	for row in 6:
+		var angle := (row - 2 if row < 3 else row - 3) * PI * .25
+		var z := (low + radius if row < 3 else high - radius) + sin(angle)*radius
+		var tint := base.lerp(top, .48)
+		if row <= 1:
+			tint = base.darkened(.095)
+		elif row >= 4:
+			tint = top
+		for j in count:
+			var dir := dirs[j]
+			var p := points[j] + dir*((cos(angle)-1.)*radius)
+			var n := Vector3(dir.x*cos(angle), dir.y*cos(angle), sin(angle))
+			_point(p, z, n, tint)
+			if row == 0:
+				continue
+			var a := start + (row-1)*count+j
+			var b := start + (row-1)*count+(j+1)%count
+			_tri(a, a+count, b)
+			_tri(a+count, b+count, b)
+	var cap := _vertices.size()
+	_point(center, low, Vector3.FORWARD, base)
+	_point(center, high, Vector3.BACK, top)
+	for j in count:
+		var a := start + j
+		var b := start + (j+1)%count
+		_tri(cap, a, b)
+		_tri(cap+1, b+5*count, a+5*count)
 
 
-func _rivet(center: Vector2, radius: float, z: float) -> void:
-	_regular(center,radius,8,z,Color("384359"))
-	_regular(center+Vector2(0,.012),radius*.78,8,z+.006,Color("c8e0e1"))
+# Flat graphics use short quadratic fillets so the print stays friendly at
+# portrait distance. They cost no extra draw calls and need no texture atlas.
+func _stamp(shape: Array, center: Vector2, r: float, depth: float, ink: Color, fillet: float) -> void:
+	var poly := PackedVector2Array()
+	for i in shape.size():
+		var a: Vector2 = shape[i-1]
+		var b: Vector2 = shape[i]
+		var c: Vector2 = shape[(i+1)%shape.size()]
+		var p := b.move_toward(a, minf(b.distance_to(a)*.49, fillet))
+		var q := b.move_toward(c, minf(b.distance_to(c)*.49, fillet))
+		for j in 6:
+			var t := j*.2
+			poly.append(center + p.lerp(b, t).lerp(b.lerp(q, t), t)*r)
+	var start := _vertices.size()
+	for p in poly:
+		_point(p, depth, Vector3.BACK, ink)
+	var order := Geometry2D.triangulate_polygon(poly)
+	for j in range(0, order.size(), 3):
+		_tri(start+order[j], start+order[j+2], start+order[j+1])
 
 
-func _chevron(center: Vector2, radius: float, rise: float, thickness: float, z: float, color: Color) -> void:
-	var tip := Vector3(center.x,center.y+.65*rise+.5*thickness,z)
-	for side in [-1.,1.]:
-		var corner := tip + Vector3(side*radius,-rise,0)
-		var offset := Vector3.DOWN*thickness
-		_quad(tip,corner,corner+offset,tip+offset,color)
+func _point(p: Vector2, z: float, n: Vector3, tint: Color) -> void:
+	_vertices.append(_face * Vector3(p.x, p.y, z))
+	_normals.append(_face.basis*n)
+	_colors.append(tint)
 
 
-func _regular(center: Vector2, r: float, count: int, z: float, color: Color) -> void:
-	var p := Vector3(center.x,center.y,z)
-	for i in count:
-		var a := TAU*i/count
-		var b := TAU*(i+1)/count
-		_tri(p,p+Vector3(cos(a),sin(a),0)*r,p+Vector3(cos(b),sin(b),0)*r,color)
-
-
-func _star(center: Vector2, r: float, z: float, color: Color) -> void:
-	var p := Vector3(center.x,center.y,z)
-	for i in 5:
-		var a := PI*.5 + TAU*i/5.
-		var b := a + TAU/10.
-		var c := a + TAU/5.
-		var mid := p + Vector3(cos(b),sin(b),0)*r*.49
-		_tri(p,p+Vector3(cos(a),sin(a),0)*r,mid,color)
-		_tri(p,mid,p+Vector3(cos(c),sin(c),0)*r,color)
-
-
-func _rect(center: Vector2, size: Vector2, z: float, color: Color) -> void:
-	var c := Vector3(center.x,center.y,z)
-	var x := Vector3.RIGHT*size.x*.5
-	var y := Vector3.UP*size.y*.5
-	_quad(c-x-y,c+x-y,c+x+y,c-x+y,color)
-
-
-func _plate(center: Vector2, size: Vector2, low: float, top: float, bevel: float, color: Color, angle: float=0.) -> void:
-	var c := Vector3(center.x,center.y,top)
-	var u := Vector3(cos(angle),sin(angle),0)
-	var v := Vector3(-sin(angle),cos(angle),0)
-	var x := u*size.x*.5
-	var y := v*size.y*.5
-	var a := x - u*bevel
-	var b := y - v*bevel
-	var p := Vector3(center.x,center.y,low)
-	_quad(c-a-b,c+a-b,c+a+b,c-a+b,color)
-	_quad(p-x-y,p+x-y,c+a-b,c-a-b,color.darkened(.17))
-	_quad(p+x-y,p+x+y,c+a+b,c+a-b,color.darkened(.08))
-	_quad(p+x+y,p-x+y,c-a+b,c+a+b,color.lightened(.08))
-	_quad(p-x+y,p-x-y,c-a-b,c-a+b,color)
-
-
-func _quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, tint: Color) -> void:
-	_tri(a,b,c,tint)
-	_tri(a,c,d,tint)
-
-
-func _tri(a: Vector3, b: Vector3, c: Vector3, tint: Color) -> void:
-	var n := (b-a).cross(c-a).normalized()
-	var reverse := n.z < 0.
-	if reverse:
-		n = -n
-	_vertices.append(_face*a)
-	_vertices.append(_face*(b if reverse else c))
-	_vertices.append(_face*(c if reverse else b))
-	for i in 3:
-		_normals.append(_face.basis*n)
-		_colors.append(tint)
+func _tri(a: int, b: int, c: int) -> void:
+	_indices.append(a)
+	_indices.append(b)
+	_indices.append(c)
 
 
 func _bake() -> ArrayMesh:
@@ -387,9 +395,11 @@ func _bake() -> ArrayMesh:
 	arrays[Mesh.ARRAY_VERTEX] = _vertices
 	arrays[Mesh.ARRAY_NORMAL] = _normals
 	arrays[Mesh.ARRAY_COLOR] = _colors
+	arrays[Mesh.ARRAY_INDEX] = _indices
 	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	_vertices.clear()
 	_normals.clear()
 	_colors.clear()
+	_indices.clear()
 	return mesh

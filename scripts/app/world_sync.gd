@@ -366,6 +366,8 @@ func _sync_fighter(w, f: Game.Fighter, viewer: Game.Fighter, first_snapshot: boo
 	actor_pose.facing = forward
 	actor_pose.speed = 0.0 if pull > 0 or f.frozen > 0 else minf(10.0, Game.flat(f.v).length())
 	actor_pose.airborne = not f.grounded
+	actor_pose.vertical_speed = f.v.y
+	actor_pose.bleeding = f.bleeding
 	actor_pose.punch = fist
 	actor_pose.hand = f.hand
 	actor_pose.dash = maxf(0.0, maxf((f.dash - between) / 0.145, (f.lunge - between) / 0.22))
@@ -460,6 +462,7 @@ func _finish_gloves(w, dt: float, subframe: float) -> void:
 				a.stop_foot_at_ball(f.hand, ball.position(), BombView.radius(ball.age), contact)
 		elif fist > 0. and f.strike_delay > 0.:
 			_stop_punch(w, f, a)
+			a.model.fit_trails()
 		var origin := a.position + Vector3.UP * 0.83 + Vector3(forward.z, 0, -forward.x) * f.hand * 0.79
 		var strong := f.strike_kind > 0 or (f.combo == 3 and f.combo_left > 0.0) or rocket > 0
 		var bend := Vector3(0.51 * f.hand, 0.51, 0.0) if rocket > 0 else a.stroke.bend
