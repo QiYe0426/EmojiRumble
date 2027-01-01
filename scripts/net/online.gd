@@ -15,10 +15,13 @@ const CHOICE := Protocol.CHOICE
 const POLL := Protocol.POLL
 const START_DENIED := Protocol.START_DENIED
 const KICK := Protocol.KICK
+const DRAFT_OFFER := Protocol.DRAFT_OFFER
+const DRAFT_PICK := Protocol.DRAFT_PICK
 const LOADOUT_SYNC := Protocol.LOADOUT_SYNC
 const KICK_BYTES := Protocol.KICK_BYTES
 const INPUT_BYTES := Protocol.INPUT_BYTES
 const CUE_BYTES := Protocol.CUE_BYTES
+const DRAFT_PICK_BYTES := Protocol.DRAFT_PICK_BYTES
 const ERRORS := {
 	"kicked": "你已被房主移出房间",
 	"missing": "房间不存在或已关闭，请核对房间号",
@@ -49,9 +52,9 @@ static func valid_code(text: String) -> bool:
 			return false
 	return true
 
-func open(code: String, version: int, capacity: int) -> Error:
+func open(code: String, version: int, capacity: int, game_mode: int = 0) -> Error:
 	_request = {"op": "create" if code.is_empty() else "join", "v": version,
-		"code": code, "capacity": capacity}
+		"code": code, "capacity": capacity, "mode": game_mode}
 	var url := ENDPOINT
 	if OS.has_feature("editor"):
 		var test_url := OS.get_environment("EMOJI_RELAY_URL")
@@ -134,6 +137,12 @@ static func kick(number:int, slot:int, token:int) -> PackedByteArray:
 	data.encode_u32(7,token)
 	return data
 
+static func draft_pick(number: int, hex_round: int, aug_id: int) -> PackedByteArray:
+	var data := frame(1, DRAFT_PICK, number, DRAFT_PICK_BYTES)
+	data[6] = hex_round
+	data.encode_u16(7, aug_id)
+	return data
+
 static func input(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, distance: float, pitch:=0.) -> PackedByteArray:
 	var data := frame(1, INPUT, number, INPUT_BYTES)
 	data.encode_u32(6, sequence)
@@ -146,8 +155,8 @@ static func input(number: int, sequence: int, dir: Vector2, buttons: int, look: 
 	data.encode_float(32, pitch)
 	return data
 
-static func event(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vector2, victim: int, pitch:=0.) -> PackedByteArray:
-	var data := frame(0, CUE, number, CUE_BYTES)
+static func event(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vector2, victim: int, pitch:=0., to: int = 0) -> PackedByteArray:
+	var data := frame(to, CUE, number, CUE_BYTES)
 	data[6] = cue
 	data[7] = who
 	data[8] = victim + 1

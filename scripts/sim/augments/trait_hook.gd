@@ -42,6 +42,8 @@ class HitContext:
 	var self_hit: bool = false
 	var protected: bool = false
 	var cracked_ice: bool = false
+	var heavy_punch: bool = false
+	var hammer_hit: bool = false
 	var final_damage: int = 0
 
 

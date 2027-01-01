@@ -95,9 +95,9 @@ static func think(game, f: Fighter, dt: float) -> void:
 		var can_react: bool = f.bot_threat == f.target and f.reaction <= 0.0 and not game.hard_controlled(f)
 		if can_react:
 			f.reaction = 99.0
-		if can_react and rival.charging and dist < game.THROW_RANGE and f.throw_cd <= 0.0:
+		if can_react and rival.charging and dist < f.stats.throw_range and f.throw_cd <= 0.0:
 			flags |= game.THROW_BTN
-		elif can_react and rival.diving and dist < game.SLAM_RADIUS and f.cooldown <= 0.0:
+		elif can_react and rival.diving and dist < game.SLAM_RADIUS * rival.stats.slam_radius_mult and f.cooldown <= 0.0:
 			dir = -dir
 			flags |= game.DASH
 		elif can_react and rival.cast_pending and dist < rival.hero().skill_range and f.cooldown <= 0.0:
@@ -142,7 +142,7 @@ static func think(game, f: Fighter, dt: float) -> void:
 				look = game.flat(game.players[f.target].p + game.players[f.target].v * 0.24 - f.p).normalized()
 			else:
 				look = -here.normalized() if not here.is_zero_approx() else f.facing
-			dist = maxf(dist, game.BLAST_RADIUS + 1.0)
+			dist = maxf(dist, game.BLAST_RADIUS * f.stats.bomb_radius_mult + 1.0)
 			flags |= game.USE
 		elif f.held != game.BOMB and game.can_collect(f, f.held):
 			flags |= game.USE

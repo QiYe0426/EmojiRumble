@@ -6,6 +6,7 @@ extends Control
 const Face = preload("res://scripts/fighter/fighter_view.gd")
 const IceProjection = preload("res://scripts/guides/ice_projection.gd")
 const Game = preload("res://scripts/sim/match.gd")
+const HexTournament = preload("res://scripts/sim/hex_tournament.gd")
 const Forts = preload("res://scripts/sim/fort_geo.gd")
 const HudView = preload("res://scripts/ui/hud_view.gd")
 const LobbyView = preload("res://scripts/ui/lobby_view.gd")
@@ -220,7 +221,7 @@ func update_health(game: Game, dt: float) -> void:
 			pulse[i] = 0.44
 		_hp[i] = f.hp
 		pulse[i] = maxf(0.0, pulse[i] - dt)
-		point_age[i] = point_age[i] + dt if Game.match_point(f) else 0.0
+		point_age[i] = point_age[i] + dt if game.is_match_point(f) else 0.0
 
 
 func float_text(s: String, p: Vector3, col: Color) -> void:
@@ -702,14 +703,22 @@ func _draw() -> void:
 	if root.page == "home":
 		_modals.draw_title(self)
 	elif root.page == "game":
-		if root.choosing_storm:
-			_hud.draw_storm_map(self, root.game, root.me)
+		var hex_overlay: bool = root.room.is_hextech() and root.room.hex_stage in [HexTournament.Stage.DRAFT, HexTournament.Stage.ROUND_BANNER]
+		if hex_overlay:
+			if root.popup == "":
+				if root.room.hex_stage == HexTournament.Stage.DRAFT:
+					_draft.draw_draft_hex(self, root.room, root.me)
+				else:
+					_draft.draw_round_banner(self, root.room)
 		else:
-			_hud.draw_play_hud(self)
-		if root.ranking_open and root.popup == "" and root.game.winner < 0:
-			_hud.draw_live_table(self, root.game, root.me)
-		if root.game.phase == Game.MatchPhase.Phase.AUGMENT_DRAFT and root.popup == "":
-			_draft.draw_draft(self, root.game, root.me)
+			if root.choosing_storm and not root.is_spectating():
+				_hud.draw_storm_map(self, root.game, root.me)
+			else:
+				_hud.draw_play_hud(self)
+			if root.ranking_open and root.popup == "" and root.game.winner < 0:
+				_hud.draw_live_table(self, root.game, root.view_slot())
+			if root.game.phase == Game.MatchPhase.Phase.AUGMENT_DRAFT and root.popup == "":
+				_draft.draw_draft(self, root.game, root.me)
 	_modals.draw_overlay(self, _lobby, _hud)
 	if root.page != "game" or (root.popup != "" and root.victory.winner < 0 and root.sweep_cut.age < 0.):
 		_modals.draw_identity(self)

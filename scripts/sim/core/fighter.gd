@@ -219,6 +219,17 @@ func active_hooks() -> Array[TraitHook]:
 	return hooks
 
 
+func augment_index(aug_id: int) -> int:
+	return augments.picked.find(aug_id)
+
+
+func reset_augment_runtime() -> void:
+	augments.timers.resize(augments.picked.size())
+	augments.timers.fill(0.0)
+	augments.stacks.resize(augments.picked.size())
+	augments.stacks.fill(0)
+
+
 func attack_axis() -> Vector3:
 	return facing * cos(attack_pitch) + Vector3.UP * sin(attack_pitch)
 

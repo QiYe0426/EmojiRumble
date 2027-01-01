@@ -139,9 +139,12 @@ func zoom_out() -> void:
 
 
 func look_scale(w) -> float:
-	if w.me < 0 or w.me >= w.game.players.size() or (w.input_ctrl.keys & Game.SKILL_UP) != 0:
+	if w.is_spectating():
 		return 1.0
-	var f: Game.Fighter = w.game.players[w.me]
+	var vid: int = w.view_slot()
+	if vid < 0 or vid >= w.game.players.size() or (w.input_ctrl.keys & Game.SKILL_UP) != 0:
+		return 1.0
+	var f: Game.Fighter = w.game.players[vid]
 	if f.skin != 3 or f.dead > 0. or f.frozen > 0. or f.ledge != 0:
 		return 1.0
 	var starting: bool = f.skill_cd <= .15 and ((w.input_ctrl.keys & Game.SKILL) != 0 or (w.room.mode == Room.GUEST and w.controls.down("skill")))
@@ -236,7 +239,7 @@ func _regular_arm(w, frame: Basis) -> Vector3:
 	# Retract along the sightline, preserving its projection. Just clamping
 	# eye height points a short-range cast backwards at high elevation.
 	if frame.z.y < -.001:
-		var foot: Vector3 = w.game.players[w.me].p
+		var foot: Vector3 = w.game.players[w.view_slot()].p
 		var room_above_floor := .68 + maxf(0.0, foot.y - Game.level(foot))
 		var limit := (room_above_floor + offset.y) / -frame.z.y
 		var blend := maxf(0.0, 1.0 - absf(distance - limit))
@@ -258,7 +261,7 @@ func crosshair_axis(w) -> Vector3:
 
 
 func sight_point(w) -> Vector3:
-	var f: Game.Fighter = w.game.players[w.me]
+	var f: Game.Fighter = w.game.players[w.view_slot()]
 	if f.carrying >= 0:
 		return view_forward()
 	var frame := _sight_basis()
@@ -274,7 +277,7 @@ func sight_point(w) -> Vector3:
 	# Keep a guest's beam sight distance while the first held snapshot is in flight.
 	var pressing: bool = (w.input_ctrl.keys & Game.SKILL) != 0 or (f.skin == 3 and w.room.mode == Room.GUEST and w.controls.down("skill"))
 	var skill: bool = w.input_ctrl.preview_skin == f.skin or (pressing and f.skill_cd <= .15) or f.cast_pending or f.skill_buffer > 0.
-	var reach: float = Game.SKILL_RANGES[f.skin] if skill and f.skin in [1, 2, 3, 5] else Game.reach_for(f.skin, Game.attack_type(f))
+	var reach: float = Game.SKILL_RANGES[f.skin] if skill and f.skin in [1, 2, 3, 5] else Game.reach_for_fighter(f, Game.attack_type(f))
 	# Intersect the centre ray with the reach sphere, not a guessed depth
 	# in the horizontal plane. Use a visible body's depth under the cursor
 	# when it is nearer, preserving the actual pixel (no centre snapping).
@@ -381,9 +384,14 @@ static func _terrain_lift(foot: Vector3, eye: Vector3) -> float:
 func update(w, dt: float) -> void:
 	var game: Game = w.game
 	var cam: Camera3D = w.camera
-	var me: int = w.me
+	var me: int = w.view_slot()
+	var spectating: bool = w.is_spectating()
 	var f: Game.Fighter = game.players[me]
-	_ice_framing(w, f, dt)
+	if spectating:
+		_ice_view = 0.0
+		ice_burst = 0.0
+	else:
+		_ice_framing(w, f, dt)
 	var follow: Vector3 = w.avatars[me].position if f.dead <= 0 else f.p
 	if f.dead > 0 and w.world_sync.knockouts.has(me):
 		var fly := clampf((float(w.world_sync.knockouts[me]) - 0.10) / 0.83, 0.0, 1.0)
@@ -505,7 +513,7 @@ func update(w, dt: float) -> void:
 func _update_occlusion(w, f: Game.Fighter, follow: Vector3, pivot: Vector3, next_eye: Vector3,
 		far_eye: Vector3, soon: Vector3, later: Vector3, first_person: float, dt: float, snap: bool) -> void:
 	var cam: Camera3D = w.camera
-	var skull: Vector3 = w.avatars[w.me].head_world_position() if f.dead <= 0. else pivot
+	var skull: Vector3 = w.avatars[w.view_slot()].head_world_position() if f.dead <= 0. else pivot
 	var cheek := skull.move_toward(cam.position, .68)
 	var body := follow + Vector3.UP * .56
 	if f.dead <= 0. and follow.y >= Game.level(follow) - .12:

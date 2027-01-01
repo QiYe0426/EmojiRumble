@@ -4,6 +4,10 @@ extends RefCounted
 ## and victory banner.
 
 const Game = preload("res://scripts/sim/match.gd")
+const HexTournament = preload("res://scripts/sim/hex_tournament.gd")
+const AugmentRegistry = preload("res://scripts/sim/augments/augment_registry.gd")
+const AugmentCatalog = preload("res://scripts/sim/augments/catalog.gd")
+const AugmentDraftView = preload("res://scripts/ui/augment_draft_view.gd")
 const Face = preload("res://scripts/fighter/fighter_view.gd")
 const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
 const IceProjection = preload("res://scripts/guides/ice_projection.gd")
@@ -415,26 +419,28 @@ func _roster_name(ui, s: String, p: Vector2, own: bool) -> void:
 
 func _battle_roster(ui, game: Game, me: int) -> void:
 	var root = ui.root
-	var left := ceili(game.player_count * .5)
+	var active_fighters: Array[Game.Fighter] = []
+	for f in game.players:
+		if f.active:
+			active_fighters.append(f)
+	var left := ceili(active_fighters.size() * .5)
 	const STEP := 112.
 	for side: int in [-1, 1]:
-		var n := left if side < 0 else game.player_count - left
+		var n := left if side < 0 else active_fighters.size() - left
 		if n <= 0:
 			continue
 		var length := STEP * n
 		var at := Vector2(C.x + side * (99. + length * .5), 61)
 		ui.box(at, Vector2(length, 108), Color(INK, .88), 19)
 		for i in n:
-			var f := game.players[left - 1 - i if side < 0 else left + i]
-			if not f.active:
-				continue
+			var f := active_fighters[left - 1 - i if side < 0 else left + i]
 			var p := Vector2(C.x + side * (155. + i * STEP), 37)
 			if i > 0:
 				var divider := p.x - side * STEP * .5
 				ui.draw_line(Vector2(divider, 22), Vector2(divider, 100), Color(PAPER, .15), 1.)
 			var own := f.id == me
 			var out := f.dead > 0.
-			var point := Game.match_point(f)
+			var point := game.is_match_point(f)
 			var rim := LEMON if own or point else (CORAL if out else Color("ccedff"))
 			if point:
 				ui.draw_circle(p, 30., Color(LEMON, .24 + .07 * sin(root.t * 4.)), true, -1, true)
@@ -470,6 +476,12 @@ func _battle_roster(ui, game: Game, me: int) -> void:
 	ui.box(timer + Vector2(0, 4), Vector2(188, 72), SLOT_SHADOW, 28)
 	ui.box(timer, Vector2(188, 72), INK, 28, 2, Color("527498"))
 	ui.text("%02d:%02d" % [floori(remaining / 60.), remaining % 60], timer - Vector2(0, 1), 38, LEMON if remaining <= 15 else PAPER, 0, INK, true)
+	if root.room.is_hextech() and game.ruleset.round_index > 0:
+		var r_idx := game.ruleset.round_index
+		var r_text := "终局大混战" if r_idx >= 3 else "第 %d / 3 回合" % r_idx
+		var r_col := LEMON if r_idx >= 3 else AQUA
+		ui.box(Vector2(C.x, 104), Vector2(148, 28), NIGHT, 13, 2, r_col)
+		ui.text(r_text, Vector2(C.x, 103), 16, r_col, 0, INK, true)
 
 
 func _ranking_hint(ui, game: Game) -> void:
@@ -501,7 +513,7 @@ func draw_live_table(ui, game: Game, me: int) -> void:
 		var h: float = [13., 24., 19.][i]
 		ui.box(Vector2(57 + 10 * i, y + 44 - h * .5), Vector2(7, h), LEMON, 3)
 	ui.text("实时排行", Vector2(153, y + 32), 26, PAPER, 0, INK, true)
-	ui.text("先得 %d 分获胜" % Game.LIMIT, Vector2(477, y + 32), 17, AQUA)
+	ui.text("先得 %d 分获胜" % game.ruleset.target_score, Vector2(477, y + 32), 17, AQUA)
 	var header := y + 77.
 	ui.draw_line(Vector2(46, y + 58), Vector2(548, y + 58), Color("365579"), 1.5)
 	var muted := Color("b3cce8")
@@ -524,7 +536,7 @@ func draw_live_table(ui, game: Game, me: int) -> void:
 		if own:
 			ui.box(Vector2(277, row), Vector2(23, 23), AQUA, 8)
 			ui.text("我", Vector2(277, row), 15, INK, 0, INK, true)
-		if Game.match_point(f):
+		if game.is_match_point(f):
 			ui.box(Vector2(329, row), Vector2(65, 28), LEMON, 10)
 			ui.text("%d 赛点" % f.score, Vector2(329, row), 16, INK, 0, INK, true)
 		else:
@@ -536,7 +548,7 @@ func draw_live_table(ui, game: Game, me: int) -> void:
 			ui.fitted("%d%%" % f.hp, Vector2(508, row), 79, 19, ui.percent_color(f), 0, true)
 
 
-func _personal_score(ui, f: Game.Fighter, danger: bool) -> void:
+func _personal_score(ui, game: Game, f: Game.Fighter, danger: bool) -> void:
 	var at := Vector2(198, 734)
 	ui.box(at + Vector2(0, 4), Vector2(350, 104), SLOT_SHADOW, 36)
 	ui.box(at, Vector2(350, 104), INK, 36, 3 if danger else 0, CORAL)
@@ -545,12 +557,60 @@ func _personal_score(ui, f: Game.Fighter, danger: bool) -> void:
 	ui.fitted("%d%%" % f.hp, at + Vector2(-15, -2. - punch * 3), 104, 43 + roundi(8 * punch), ui.percent_color(f), 0, true)
 	ui.draw_line(at + Vector2(46, -26), at + Vector2(46, 26), Color("3f5b80"), 2., true)
 	ui.fitted(ui.root.player_name(f.id), at + Vector2(108, -16), 108., 19, PAPER)
-	for i in Game.LIMIT:
-		ui.star(at + Vector2(66 + i * 21, 15), 10.8, LEMON if i < f.score else Color("506e94"))
+	var limit := maxi(1, game.ruleset.target_score)
+	var step := 21.0 if limit >= 5 else 28.0
+	var start_x := 108.0 - (limit - 1) * step * 0.5
+	for i in limit:
+		ui.star(at + Vector2(start_x + i * step, 15), 10.8, LEMON if i < f.score else Color("506e94"))
 	if danger:
 		ui.box(Vector2(96, 566), Vector2(142, 39), INK, 18, 2, CORAL)
 		ui.face(Vector2(47, 566), 12, 2, LEMON, 1)
 		ui.text("斩杀危险", Vector2(109, 565), 19, Color("ff958a"), 0, INK, true)
+
+
+func _draw_own_augments(ui, f: Game.Fighter) -> void:
+	if f.augments == null or f.augments.picked.is_empty():
+		return
+	AugmentCatalog.ensure_registered()
+	for i in f.augments.picked.size():
+		var aug_id := f.augments.picked[i]
+		var def := AugmentRegistry.get_def(aug_id)
+		if def == null:
+			continue
+		var pos := Vector2(114, 436 + i * 38)
+		var accent := AQUA
+		ui.box(pos, Vector2(184, 32), Color(NIGHT, 0.88), 14, 2, accent)
+		var icon_c := Vector2(pos.x - 72, pos.y)
+		ui.draw_circle(icon_c, 11, accent, true, -1, true)
+		AugmentDraftView.draw_augment_icon(ui, def.code, icon_c, 8.5, accent)
+		var extra := ""
+		if aug_id == AugmentCatalog.Id.STATIC_GLOVES and i < f.augments.stacks.size():
+			var st: int = f.augments.stacks[i]
+			extra = " 满" if st >= 3 else " %d/3" % st
+		elif aug_id == AugmentCatalog.Id.THORNS_SHIELD and i < f.augments.timers.size():
+			extra = " 盾" if f.augments.timers[i] <= 0.0 else " %.0fs" % ceili(f.augments.timers[i])
+		ui.fitted(def.title + extra, Vector2(pos.x + 12, pos.y - 1), 132, 16, LEMON if extra == " 满" or extra == " 盾" else PAPER, 0, true)
+
+
+func _draw_spectate_overlay(ui, game: Game, watched: Game.Fighter) -> void:
+	var root = ui.root
+	var own_win: int = root.room.own_arena_winner(root.me)
+	var top_msg := "本场已结束 · 正在观战另一场"
+	if own_win >= 0:
+		top_msg = "本场胜者：%s  ·  正在观战另一场" % root.player_name(own_win)
+	ui.box(Vector2(C.x, 146), Vector2(540, 42), Color(NIGHT, 0.92), 20, 2, LEMON)
+	ui.fitted(top_msg, Vector2(C.x, 145), 500, 21, LEMON, 0, true)
+
+	var bar := Vector2(C.x, 738)
+	ui.box(bar + Vector2(0, 4), Vector2(520, 84), SLOT_SHADOW, 30)
+	ui.box(bar, Vector2(520, 84), Color(INK, 0.94), 30, 3, AQUA)
+	ui.face(bar - Vector2(204, 0), 28, watched.skin, LEMON, 3)
+	ui.fitted("观战视角  ·  " + root.player_name(watched.id), bar + Vector2(-46, -15), 250, 22, PAPER, 0, true)
+	ui.text("%d%%" % watched.hp, bar + Vector2(132, -15), 24, ui.percent_color(watched), 0, INK, true)
+	var limit := maxi(1, game.ruleset.target_score)
+	for i in limit:
+		ui.star(bar + Vector2(182 + i * 22, -15), 9.0, LEMON if i < watched.score else Color("506e94"))
+	ui.text("点击左键 / 按空格切换视角", bar + Vector2(12, 18), 18, AQUA)
 
 
 func _announcement(ui) -> void:
@@ -563,7 +623,7 @@ func _announcement(ui) -> void:
 	var reveal := minf(entry, exit)
 	var x := RANK_BANNER_X if root.ranking_open else C.x + (1 - entry) * 74
 	var center := Vector2(x, 155. - (1 - reveal) * 190.)
-	var win := score == Game.LIMIT
+	var win: bool = score >= root.game.ruleset.target_score
 	var tint := LEMON if win or score == 1 else Color("ff9060")
 	var size_px := 33 if win else 29
 	var width: float = -2.0 * ui.text_offset(root.announcement, size_px, true).x
@@ -702,7 +762,8 @@ func _draw_punch_targets(ui, game: Game, viewer: Game.Fighter, cam: Camera3D) ->
 func draw_play_hud(ui) -> void:
 	var root = ui.root
 	var game: Game = root.game
-	var id: int = root.me
+	var spectating: bool = root.is_spectating()
+	var id: int = root.view_slot()
 	var f := game.players[id]
 	var cam: Camera3D = root.camera
 	var guide: Node3D = root.guide
@@ -712,9 +773,9 @@ func draw_play_hud(ui) -> void:
 	if root.sweep_cut.age >= 0.:
 		_sweep_replay(ui)
 		return
-	if f.stealth > 0. and f.dead <= 0.:
+	if not spectating and f.stealth > 0. and f.dead <= 0.:
 		_draw_stealth(ui, f.stealth)
-	var compact_sight := _draw_punch_targets(ui, game, f, cam)
+	var compact_sight := false if spectating else _draw_punch_targets(ui, game, f, cam)
 	var labels_shown: Array[Rect2] = []
 	var danger := false
 	for g in game.players:
@@ -722,15 +783,16 @@ func draw_play_hud(ui) -> void:
 			continue
 		danger = danger or ui.finish_threat(g, f)
 		var pos: Vector3 = root.avatars[g.id].position
-		var head := pos + Vector3.UP * (2.18 if g.skin == 1 else 1.98)
+		var bs: float = g.stats.body_scale
+		var head := pos + Vector3.UP * ((2.18 if g.skin == 1 else 1.98) * bs)
 		if g.frozen > 0:
-			head = pos + Vector3.UP * 2.44
+			head = pos + Vector3.UP * (2.44 * bs)
 		elif g.dive_windup > 0 or g.cast_pending:
-			head = pos + Vector3.UP * 2.84
+			head = pos + Vector3.UP * (2.84 * bs)
 		elif g.dive_recovery > 0 or g.wall_stun > 0 or g.paralysis > 0:
-			head = pos + Vector3.UP * 2.52
+			head = pos + Vector3.UP * (2.52 * bs)
 		if g.held == Game.BOMB:
-			head.y = maxf(head.y, pos.y + 3.23)
+			head.y = maxf(head.y, pos.y + 3.23 * bs)
 		if not cam.is_position_in_frustum(head):
 			continue
 		if head.distance_to(cam.position) < 1.5:
@@ -746,14 +808,14 @@ func draw_play_hud(ui) -> void:
 		var s := cam.unproject_position(head)
 		var jolt := smoothstep(0.22, 0.44, ui.pulse[g.id])
 		s += Vector2(4.0 * sin(119 * ui.pulse[g.id]), -7.0) * jolt
-		var valid: bool = root.debug_mode and guide.visible and g.id in guide.targets
-		var highlighted: bool = (root.preview_targets & (1 << g.id)) != 0
-		_overhead(ui, g, s, labels_shown, valid, valid and guide.locked_id == g.id, ui.finish_threat(f, g), highlighted)
+		var valid: bool = not spectating and root.debug_mode and guide.visible and g.id in guide.targets
+		var highlighted: bool = not spectating and (root.preview_targets & (1 << g.id)) != 0
+		_overhead(ui, g, s, labels_shown, valid, valid and guide.locked_id == g.id, not spectating and ui.finish_threat(f, g), highlighted)
 		if g.shield > 0:
 			var middle := cam.unproject_position(pos + Vector3.UP)
 			var size_px := minf(135.0, middle.distance_to(s) * 1.09)
 			ui.draw_arc(middle, size_px, 0, TAU, 48, Color(0.7, 1, 1, 0.75), 3, true)
-	if guide.visible:
+	if not spectating and guide.visible:
 		for point: Vector3 in guide.arc_points:
 			if cam.is_position_in_frustum(point):
 				var dot := cam.unproject_position(point)
@@ -766,7 +828,7 @@ func draw_play_hud(ui) -> void:
 					continue
 				ui.draw_circle(dot, 4.6, INK, true, -1, true)
 				ui.draw_circle(dot, 3.1, LEMON, true, -1, true)
-	if f.charging and f.dead <= 0 and not f.diving and f.dive_windup <= 0 and f.dive_recovery <= 0:
+	if not spectating and f.charging and f.dead <= 0 and not f.diving and f.dive_windup <= 0 and f.dive_recovery <= 0:
 		var full := f.power >= 0.999
 		ui.box(Vector2(720, 646), Vector2(282, 55), INK, 17, 2 if full else 0, LEMON)
 		var release := "蓄满  ·  向前冲拳" if f.dash > 0 or f.dash_followup > 0 else "蓄满  ·  向前重拳"
@@ -775,12 +837,18 @@ func draw_play_hud(ui) -> void:
 		if f.power > 0.0:
 			ui.box(Vector2(597 + 123 * f.power, 661), Vector2(246 * f.power, 8), LEMON if full else CORAL, 4)
 	_radar(ui, game, id)
+	if spectating:
+		_draw_banners_and_pops(ui, game, f, id, cam, true)
+		_draw_spectate_overlay(ui, game, f)
+		return
 	var status: String = ui.control_status(f)
 	_slot(ui, game, f, status)
-	_personal_score(ui, f, danger)
+	_personal_score(ui, game, f, danger)
+	if root.room.is_hextech():
+		_draw_own_augments(ui, f)
 	var blocked := f.ledge != 0 or f.frozen > 0.
-	_action_meter(ui, 493, root.controls.primary("dash"), "冲刺", f.cooldown, Game.DASH_WAIT, Color("7492ad") if blocked else AQUA, f.dash > 0)
-	_action_meter(ui, 947, root.controls.primary("throw"), "投冰" if f.carrying >= 0 else "抓投", f.throw_cd, Game.THROW_CD, Color("7492ad") if blocked else LEMON)
+	_action_meter(ui, 493, root.controls.primary("dash"), "冲刺", f.cooldown, f.stats.scaled_dash_cd(), Color("7492ad") if blocked else AQUA, f.dash > 0)
+	_action_meter(ui, 947, root.controls.primary("throw"), "投冰" if f.carrying >= 0 else "抓投", f.throw_cd, f.stats.scaled_throw_cd(), Color("7492ad") if blocked else LEMON)
 	_draw_status_and_badges(ui, game, f, guide, status)
 	_draw_banners_and_pops(ui, game, f, id, cam, compact_sight)
 
@@ -798,11 +866,11 @@ func _draw_status_and_badges(ui, game: Game, f: Game.Fighter, guide: Node3D, sta
 		var hit_ready: bool = not guide.targets.is_empty()
 		var accent: Color = CORAL if hit_ready else (AQUA if guide.kind == 0 else LEMON)
 		var action: String = ["快拳", "重拳", "重锤"][guide.kind]
-		var opening := roundi(Game.angle_for(f.skin, guide.kind) * 2.0)
-		var grabbing := is_equal_approx(guide.display_reach, Game.THROW_RANGE)
+		var opening := roundi(Game.angle_for_fighter(f, guide.kind) * 2.0)
+		var grabbing := is_equal_approx(guide.display_reach, f.stats.throw_range)
 		if grabbing:
 			action = "抓投"
-			opening = roundi(2 * minf(rad_to_deg(acos(Game.THROW_DOT)), Game.angle_for(f.skin, 1)))
+			opening = roundi(2 * minf(rad_to_deg(acos(Game.THROW_DOT)), Game.angle_for_fighter(f, 1)))
 		elif guide.kind == 1 and (f.dash > 0 or f.lunge > 0 or f.dash_followup > 0):
 			action = "冲拳"
 		if not f.grounded and action != "抓投":
@@ -833,25 +901,27 @@ func _draw_banners_and_pops(ui, game: Game, f: Game.Fighter, id: int, cam: Camer
 	if root.finale <= 0.:
 		_battle_roster(ui, game, id)
 	var banner_x := RANK_BANNER_X if root.ranking_open else C.x
-	if root.announcement_time <= 0 and root.report_time <= 0 and root.notice_time <= 0 and (game.countdown > 0 or game.clock > Game.DURATION - 2.0):
-		ui.text("百分比越高，越容易被击飞  ·  先得 %d 分获胜" % Game.LIMIT, Vector2(banner_x, 138), 19, PAPER, 6)
+	var dur := game.ruleset.match_duration
+	var spectating: bool = root.is_spectating()
+	if not spectating and root.announcement_time <= 0 and root.report_time <= 0 and root.notice_time <= 0 and (game.countdown > 0 or game.clock > dur - 2.0):
+		ui.text("百分比越高，越容易被击飞  ·  先得 %d 分获胜" % game.ruleset.target_score, Vector2(banner_x, 138), 19, PAPER, 6)
 	_ranking_hint(ui, game)
 	if root.finale > 0.:
 		_show_sweep(ui, root.finale, root.finale_owner)
-	elif root.announcement_time > 0:
+	elif root.announcement_time > 0 and not spectating:
 		_announcement(ui)
-	elif root.report_time > 0:
+	elif root.report_time > 0 and not spectating:
 		var tone := LEMON if root.report_hits > 0 else Color("bbcddd")
 		var y: float = 148 + 13 * maxf(0, root.report_time - 0.86) * 5.0
 		ui.box(Vector2(banner_x, y), Vector2(364 if root.report_hits > 0 and id == 1 else 322, 46), INK, 23, 2, tone)
 		ui.fitted(root.skill_report, Vector2(banner_x, y), 304, 23, tone, 0, true)
-	elif root.notice_time > 0:
+	elif root.notice_time > 0 and not spectating:
 		ui.text(root.notice, Vector2(banner_x, 151), 28, LEMON, 7, INK, true)
-	if game.countdown > 0:
+	if not spectating and game.countdown > 0:
 		ui.text(str(ceili(game.countdown)), C, 106, LEMON, 17, INK, true)
-	elif game.clock > Game.DURATION - 0.54:
+	elif not spectating and game.clock > dur - 0.54:
 		ui.text("开打！", C - Vector2(0, 95), 73, LEMON, 16, INK, true)
-	elif f.dead > 0 and game.winner < 0:
+	elif not spectating and f.dead > 0 and game.winner < 0:
 		ui.text("%.1f 秒后回场" % maxf(.1, f.dead), Vector2(720, 602), 32, PAPER, 8, INK, true)
 	var shown: Array[Vector2] = []
 	for i in range(ui.pops.size() - 1, -1, -1):
@@ -872,9 +942,9 @@ func _draw_banners_and_pops(ui, game: Game, f: Game.Fighter, id: int, cam: Camer
 				anchor.y = prev.y - 34
 		shown.append(anchor)
 		ui.text(b.text, anchor, 21 + roundi(10 * exp(-age * 11)), col, 5, Color(INK, col.a), true)
-	if f.dead <= 0. and game.winner < 0 and game.countdown <= 0. and root.popup == "":
+	if not spectating and f.dead <= 0. and game.winner < 0 and game.countdown <= 0. and root.popup == "":
 		_crosshair(ui, f, compact_sight)
-	if game.clock < Game.DURATION - 4.5 or f.ledge != 0 or f.charging or f.carrying >= 0 or f.cast_pending or f.dead > 0 or game.nearby_ice(f, true):
+	if spectating or game.clock < dur - 4.5 or f.ledge != 0 or f.charging or f.carrying >= 0 or f.cast_pending or f.dead > 0 or game.nearby_ice(f, true):
 		return
 	ui.box(Vector2(720, 646), Vector2(668, 42), Color(0.04, 0.11, 0.23, 0.87), 20)
 	var controls: LocalControls = root.controls
@@ -942,7 +1012,7 @@ func _show_sweep(ui, left: float, owner: int) -> void:
 	var k := smoothstep(0., .18, age) * smoothstep(0., .27, left)
 	var skin: int = root.game.players[owner].skin
 	var tone := Face.tint(skin).lightened(.25)
-	var count: int = root.game.player_count - 1
+	var count: int = root.game.active_count() - 1
 	var flash := smoothstep(.0, .16, age) * (1. - smoothstep(.19, .84, age))
 	if flash > .065:
 		for i in 36:

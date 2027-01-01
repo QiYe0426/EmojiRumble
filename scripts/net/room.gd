@@ -2,6 +2,7 @@ extends Node
 ## LAN (ENet) and Internet (WSS) share the same host simulation and snapshots.
 ## Peer IDs own seats. Each seat chooses its fighter independently of the others.
 const Game = preload("res://scripts/sim/match.gd")
+const HexTournament = preload("res://scripts/sim/hex_tournament.gd")
 const HeroRegistry = preload("res://scripts/sim/heroes/hero_registry.gd")
 const Online = preload("res://scripts/net/online.gd")
 const Protocol = preload("res://scripts/net/protocol.gd")
@@ -28,6 +29,7 @@ const FACING_CUES := [Game.SWING, Game.SPECIAL, Game.FROST_FAN,
 	Game.THROW, Game.SLAM, Game.REFLECT, Game.LUNGE, Game.WINDUP, Game.PIERCE,
 	Game.ICE_GRAB, Game.ICE_THROW, Game.ICE_FORM]
 var mode := SINGLE
+var game_mode := Game.Mode.CLASSIC
 var joined := false
 var seats := {}
 var preferred := 0
@@ -49,6 +51,22 @@ var vote_left := 0.
 var votes_cast := 0
 var votes_change := 0
 var game: Game
+var tournament := HexTournament.new()
+var hex_stage := HexTournament.Stage.IDLE
+var hex_round := 0
+var hex_stage_left := 0.0
+var hex_confirmed_mask := 0
+var hex_human_mask := 0
+var hex_arena_masks := PackedInt32Array([0, 0])
+var hex_last_winners := PackedInt32Array([-1, -1])
+var hex_live_winners := PackedInt32Array([-1, -1])
+var hex_bonus_points := PackedInt32Array([0, 0, 0, 0, 0, 0])
+var hex_my_picked := PackedInt32Array()
+var hex_my_offer := PackedInt32Array()
+var hex_viewed_arena := -1
+var _local_slot := 0
+var _peer_viewed_arena := {}
+var _host_frame := 0
 var last_seen := {}
 var updates := 0
 var waiting := 0.0
@@ -75,6 +93,32 @@ signal reselect
 signal rematch
 signal sweep_ready(remaining: float)
 signal effect(cue: int, at: Vector3, who: int, value: int, victim: int)
+signal hex_state_updated
+signal arena_switched(new_arena: int, spectating: bool)
+
+func _init() -> void:
+	tournament.arena_effect.connect(_on_tournament_effect)
+	tournament.state_changed.connect(_on_tournament_state_changed)
+	tournament.fight_started.connect(_on_tournament_fight_started)
+
+func is_hextech() -> bool:
+	return game_mode == Game.Mode.HEXTECH
+
+func _reset_hex_client() -> void:
+	hex_stage = HexTournament.Stage.IDLE
+	hex_round = 0
+	hex_stage_left = 0.0
+	hex_confirmed_mask = 0
+	hex_human_mask = 0
+	hex_arena_masks = PackedInt32Array([0, 0])
+	hex_last_winners = PackedInt32Array([-1, -1])
+	hex_live_winners = PackedInt32Array([-1, -1])
+	hex_bonus_points = PackedInt32Array([0, 0, 0, 0, 0, 0])
+	hex_my_picked.clear()
+	hex_my_offer.clear()
+	hex_viewed_arena = -1
+	_peer_viewed_arena.clear()
+	_host_frame = 0
 
 func _ready() -> void:
 	# This node is a child of the game. Receive before the parent's fixed
@@ -88,6 +132,7 @@ func _ready() -> void:
 
 func close() -> void:
 	mode = SINGLE
+	game_mode = Game.Mode.CLASSIC
 	if _relay != null:
 		_relay.close()
 		_relay = null
@@ -108,6 +153,8 @@ func close() -> void:
 	owner_peer = 1
 	owner_slot = -1
 	_reset_choices()
+	tournament.reset_idle()
+	_reset_hex_client()
 	for slot in Game.COUNT:
 		skins[slot] = slot
 		names[slot] = ""
@@ -116,9 +163,10 @@ func close() -> void:
 	_action_sequence = 0
 	_last_sent_move = Vector2.ZERO
 	_state_burst.clear()
-	if multiplayer.multiplayer_peer != null:
-		multiplayer.multiplayer_peer.close()
-	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	if multiplayer != null:
+		if multiplayer.multiplayer_peer != null:
+			multiplayer.multiplayer_peer.close()
+		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 
 func _fail(why: String) -> void:
 	if mode != GUEST and not online:
@@ -166,16 +214,29 @@ func _process(dt: float) -> void:
 			_fail("连接超时，请确认在同一局域网")
 	if mode == HOST and not connecting:
 		var now:=Time.get_ticks_msec()
-		for key in last_seen:
-			# Guests pause their input stream during the shared camera
-			# shot. Give them the normal heartbeat window when play resumes.
-			if game.sweep_left>Game.SWEEP_BANNER:
-				last_seen[key]=now
-			elif now - int(last_seen[key]) > 500:
-				_release_controls(game.players[seats[key]])
+		if is_hextech() and tournament.is_active():
+			for key in last_seen:
+				if tournament.stage != HexTournament.Stage.FIGHT:
+					last_seen[key] = now
+					continue
+				var slot: int = seats[key]
+				var arena_g := tournament.arenas[tournament.arena_for_slot(slot)]
+				if arena_g.sweep_left > Game.SWEEP_BANNER or arena_g.winner >= 0:
+					last_seen[key] = now
+				elif now - int(last_seen[key]) > 500:
+					_release_controls(arena_g.players[slot])
+		else:
+			for key in last_seen:
+				# Guests pause their input stream during the shared camera
+				# shot. Give them the normal heartbeat window when play resumes.
+				if game.sweep_left>Game.SWEEP_BANNER:
+					last_seen[key]=now
+				elif now - int(last_seen[key]) > 500:
+					_release_controls(game.players[seats[key]])
 
-func host(skin: int, bind_ip: String = "*") -> Error:
+func host(skin: int, bind_ip: String = "*", mode_in: int = Game.Mode.CLASSIC) -> Error:
 	close()
+	game_mode = mode_in
 	var peer := ENetMultiplayerPeer.new()
 	peer.set_bind_ip(bind_ip)
 	var err := peer.create_server(PORT, Game.COUNT - 1)
@@ -286,21 +347,22 @@ func _send_profile() -> void:
 	data.append_array(clean_name(nickname).to_utf8_buffer())
 	_relay.send(data)
 
-func host_online(skin: int) -> Error:
-	return _connect_online("", skin)
+func host_online(skin: int, mode_in: int = Game.Mode.CLASSIC) -> Error:
+	return _connect_online("", skin, mode_in)
 
 func join_online(number: String, skin: int) -> Error:
 	if not Online.valid_code(number):
 		return ERR_INVALID_PARAMETER
-	return _connect_online(number, skin)
+	return _connect_online(number, skin, Game.Mode.CLASSIC)
 
-func _connect_online(number: String, skin: int) -> Error:
+func _connect_online(number: String, skin: int, mode_in: int = Game.Mode.CLASSIC) -> Error:
 	close()
+	game_mode = mode_in
 	_relay = Online.new()
 	_relay.registered.connect(_registered)
 	_relay.received.connect(_receive_frame)
 	_relay.failed.connect(_fail)
-	var err := _relay.open(number, STATE_VERSION, game.player_count)
+	var err := _relay.open(number, STATE_VERSION, game.player_count, game_mode)
 	if err != OK:
 		close()
 		return err
@@ -339,6 +401,8 @@ func _receive_frame(data: PackedByteArray) -> void:
 			_admit(sender, data[2],data.slice(3).get_string_from_utf8())
 		elif op == Online.CHOICE and data.size()==8:
 			_apply_choice(sender, data.decode_u32(2), data[6], data[7])
+		elif op == Online.DRAFT_PICK and data.size() == Online.DRAFT_PICK_BYTES:
+			_apply_draft_pick(sender, data.decode_u32(2), data[6], data.decode_u16(7))
 		elif op == Online.INPUT and data.size() == Online.INPUT_BYTES:
 			_apply_input(data.decode_u32(2), data.decode_u32(6),
 				Vector2(data.decode_float(12), data.decode_float(16)), data.decode_u16(10),
@@ -353,9 +417,9 @@ func _receive_frame(data: PackedByteArray) -> void:
 		return
 	_flush_states()
 	if not joined:
-		if op == Online.WELCOME and data.size() == 4:
+		if op == Online.WELCOME and data.size() == 5:
 			connecting = false
-			_welcome(data[2], STATE_VERSION, data[3])
+			_welcome(data[2], STATE_VERSION, data[3], data[4])
 		return
 	if op == Online.ROSTER:
 		_roster(data.slice(2))
@@ -381,6 +445,8 @@ func _receive_frame(data: PackedByteArray) -> void:
 				_begin(number)
 		Online.STATE:
 			_state(number, data.slice(6))
+		Online.DRAFT_OFFER:
+			_receive_hex_state(number, data.slice(6))
 		Online.LOADOUT_SYNC:
 			_receive_loadouts(number, data.slice(6))
 		Online.CUE:
@@ -427,7 +493,8 @@ func _send_roster() -> void:
 	votes_change &= _human_mask
 	# Every idle roster includes the authoritative round for peers joining
 	# a reselect lobby. The previous round's final state can arrive late.
-	var payload := PackedByteArray([_human_mask, game.player_count, ready_mask, int(game.active),0,0,0,0])
+	var mode_active := int(game.active) | ((game_mode & 1) << 1)
+	var payload := PackedByteArray([_human_mask, game.player_count, ready_mask, mode_active,0,0,0,0])
 	payload.encode_u32(4,round_id)
 	payload.append(owner_slot+1)
 	if online:
@@ -482,9 +549,12 @@ func _release_seat(id:int) -> void:
 		game.players[seats[id]].human = false
 		_release_controls(game.players[seats[id]])
 		seats.erase(id)
+		_peer_viewed_arena.erase(id)
 		last_seen.erase(id)
 		_accepted_actions.erase(id)
 		_send_roster()
+		if is_hextech() and tournament.is_active():
+			tournament.set_human_mask(_human_mask)
 
 @rpc("any_peer", "call_remote", "reliable")
 func _hello(skin: int,version:int=0,label:String="") -> void:
@@ -525,30 +595,43 @@ func _admit(id: int, skin: int, label: String) -> void:
 			f.human = true
 			_release_controls(f)
 			if online:
-				_relay.send(PackedByteArray([id, Online.WELCOME, candidate, capacity]))
+				_relay.send(PackedByteArray([id, Online.WELCOME, candidate, capacity, game_mode]))
 			else:
-				_welcome.rpc_id(id, candidate,STATE_VERSION,capacity)
+				_welcome.rpc_id(id, candidate,STATE_VERSION,capacity,game_mode)
 			_send_roster()
 			if game.active:
 				_send_begin(id)
-				if game.sweep_left>0. and game.sweep!=null:
-					_send_sweep(id)
-				_send_state(id)
+				if is_hextech() and tournament.is_active():
+					tournament.set_human_mask(_human_mask)
+					_send_hex_state(id, candidate)
+					if tournament.stage in [HexTournament.Stage.FIGHT, HexTournament.Stage.FINISHED]:
+						var a_idx := tournament.viewed_arena_for_slot(candidate)
+						_peer_viewed_arena[id] = a_idx
+						_send_arena_loadouts(id, a_idx)
+						if tournament.round_num == 3 and tournament.arenas[0].sweep_left > 0.0 and tournament.arenas[0].sweep != null:
+							_send_sweep(id, tournament.arenas[0])
+						_send_state_for_game(id, tournament.arenas[a_idx])
+				else:
+					if game.sweep_left>0. and game.sweep!=null:
+						_send_sweep(id)
+					_send_state(id)
 				if vote_left>0.:
 					_send_votes()
 			return
 	if online:
-		_relay.send(PackedByteArray([id, Online.WELCOME, 255, capacity]))
+		_relay.send(PackedByteArray([id, Online.WELCOME, 255, capacity, game_mode]))
 	else:
-		_welcome.rpc_id(id, 255, STATE_VERSION, capacity)
+		_welcome.rpc_id(id, 255, STATE_VERSION, capacity, game_mode)
 
 @rpc("authority", "call_remote", "reliable")
 func _roster(payload: PackedByteArray) -> void:
 	if not joined or payload.size()<9 or payload[1]!=game.player_count or payload[0] >= (1 << game.player_count):
 		return
 	var number:=payload.decode_u32(4)
-	if number<round_id or payload[2] & ~payload[0] or payload[3]>1 or payload[8]>game.player_count:
+	if number<round_id or payload[2] & ~payload[0] or payload[3]>3 or payload[8]>game.player_count:
 		return
+	var active_flag := bool(payload[3] & 1)
+	var next_mode := (payload[3] >> 1) & 1
 	var next_skins := PackedByteArray()
 	var next_names := PackedStringArray()
 	var next_occupants:=PackedInt64Array()
@@ -572,29 +655,32 @@ func _roster(payload: PackedByteArray) -> void:
 	_human_mask = payload[0]
 	owner_slot = payload[8]-1
 	ready_mask = payload[2]
+	game_mode = next_mode
 	votes_cast &= _human_mask
 	votes_change &= _human_mask
 	skins = next_skins
 	names = next_names
 	if online: _occupants=next_occupants
-	if not payload[3]:
+	if not active_flag:
 		round_id=number
 		if game.active:
 			_return_to_lobby()
 	apply_roster()
 
 @rpc("authority", "call_remote", "reliable")
-func _welcome(slot: int,version:int=0,capacity:int=Game.COUNT) -> void:
+func _welcome(slot: int,version:int=0,capacity:int=Game.COUNT,mode_in:int=Game.Mode.CLASSIC) -> void:
 	if version!=STATE_VERSION:
 		_fail("游戏版本不同，请和房主使用同一版游戏")
 		return
 	if slot == 255:
 		_fail("房间已满，请换一个房间")
 		return
-	if capacity < 2 or capacity > Game.COUNT or slot < 0 or slot >= capacity:
+	if capacity < 2 or capacity > Game.COUNT or slot < 0 or slot >= capacity or mode_in < 0 or mode_in > Game.Mode.HEXTECH:
 		_fail("房间数据异常")
 		return
 	game.player_count = capacity
+	game_mode = mode_in
+	_local_slot = slot
 	joined = true
 	assigned.emit(slot)
 
@@ -715,6 +801,8 @@ func _resolve_vote(change:bool) -> void:
 
 func _return_to_lobby() -> void:
 	_reset_choices()
+	tournament.reset_idle()
+	_reset_hex_client()
 	game.active=false
 	game.winner=-1
 	game.sweep=null
@@ -737,14 +825,286 @@ func begin() -> void:
 		_sweep_id = 0
 		_accepted_actions.clear()
 		last_seen.clear()
-		_send_roster()
-		_send_begin()
+		_peer_viewed_arena.clear()
+		_host_frame = 0
+		if is_hextech():
+			game.active = true
+			game.winner = -1
+			game.sweep = null
+			game.sweep_left = 0.0
+			_send_roster()
+			_send_begin()
+			_local_slot = owner_slot if not online else -1
+			tournament.start(game.player_count, skins, _human_mask)
+		else:
+			_send_roster()
+			_send_begin()
 	elif mode == GUEST:
 		apply_roster()
+
+
+func start_hextech_solo(slot: int, skins_in: PackedByteArray) -> void:
+	_reset_choices()
+	_reset_hex_client()
+	game_mode = Game.Mode.HEXTECH
+	_local_slot = slot
+	for i in Game.COUNT:
+		skins[i] = skins_in[i] if i < skins_in.size() else i
+	game.active = true
+	game.winner = -1
+	game.sweep = null
+	game.sweep_left = 0.0
+	tournament.start(game.player_count, skins, 1 << slot)
+
+
+func active_game_for(slot: int) -> Game:
+	if is_hextech() and mode != GUEST and tournament.is_active() and tournament.stage in [HexTournament.Stage.FIGHT, HexTournament.Stage.FINISHED]:
+		return tournament.viewed_game_for_slot(slot)
+	return game
+
+
+func is_client_spectating(slot: int) -> bool:
+	if not is_hextech():
+		return false
+	if mode != GUEST:
+		return tournament.is_spectating(slot)
+	if hex_stage != HexTournament.Stage.FIGHT or hex_round >= 3:
+		return false
+	var own := 1 if (hex_arena_masks[1] & (1 << slot)) else 0
+	return hex_live_winners[own] >= 0 and hex_live_winners[1 - own] < 0
+
+
+func own_arena_winner(slot: int) -> int:
+	if not is_hextech():
+		return -1
+	if mode != GUEST:
+		return tournament.arenas[tournament.arena_for_slot(slot)].winner
+	var own := 1 if (hex_arena_masks[1] & (1 << slot)) else 0
+	return hex_live_winners[own]
+
+
+func advance_hex_clock(dt: float) -> void:
+	if is_hextech() and mode == GUEST and hex_stage in [HexTournament.Stage.DRAFT, HexTournament.Stage.ROUND_BANNER]:
+		hex_stage_left = maxf(0.0, hex_stage_left - dt)
+
+
+func submit_draft_pick(augment_id: int) -> bool:
+	if not is_hextech():
+		return false
+	if mode == SINGLE:
+		return tournament.pick_augment(_local_slot, augment_id)
+	if mode == HOST and not online:
+		return tournament.pick_augment(seats.get(1, owner_slot), augment_id)
+	if mode == GUEST and joined and hex_stage == HexTournament.Stage.DRAFT:
+		if online:
+			_relay.send(Online.draft_pick(round_id, hex_round, augment_id))
+		else:
+			_draft_pick.rpc_id(1, round_id, hex_round, augment_id)
+		return true
+	return false
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _draft_pick(number: int, r_num: int, augment_id: int) -> void:
+	_apply_draft_pick(multiplayer.get_remote_sender_id(), number, r_num, augment_id)
+
+
+func _apply_draft_pick(peer: int, number: int, r_num: int, augment_id: int) -> void:
+	if mode != HOST or not is_hextech() or number != round_id or not seats.has(peer):
+		return
+	if tournament.stage != HexTournament.Stage.DRAFT or tournament.round_num != r_num:
+		return
+	tournament.pick_augment(int(seats[peer]), augment_id)
+
+
+func _mirror_tournament_local() -> void:
+	if mode == GUEST or (mode == HOST and online):
+		return
+	var slot := _local_slot
+	hex_stage = tournament.stage
+	hex_round = tournament.round_num
+	hex_stage_left = tournament.stage_left
+	hex_confirmed_mask = tournament.confirmed_mask()
+	hex_human_mask = tournament.human_mask
+	hex_arena_masks = tournament.arena_masks.duplicate()
+	hex_last_winners = tournament.last_round_winners.duplicate()
+	hex_live_winners = PackedInt32Array([tournament.arenas[0].winner, tournament.arenas[1].winner])
+	hex_bonus_points = tournament.bonus_points.duplicate()
+	if slot >= 0 and slot < tournament.loadouts.size():
+		hex_my_picked = tournament.loadouts[slot].picked.duplicate()
+		hex_my_offer = tournament.loadouts[slot].offer.duplicate()
+	if tournament.stage in [HexTournament.Stage.FIGHT, HexTournament.Stage.FINISHED]:
+		var next_a := tournament.viewed_arena_for_slot(slot)
+		if next_a != hex_viewed_arena:
+			hex_viewed_arena = next_a
+			arena_switched.emit(next_a, tournament.is_spectating(slot))
+	else:
+		hex_viewed_arena = -1
+
+
+func _send_hex_state(to: int, viewer_slot: int) -> void:
+	var payload := Codec.pack_hex_state(tournament, viewer_slot)
+	if online:
+		var packet := Online.frame(to, Online.DRAFT_OFFER, round_id, 6)
+		packet.append_array(payload)
+		_relay.send(packet)
+	else:
+		_receive_hex_state.rpc_id(to, round_id, payload)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _receive_hex_state(number: int, payload: PackedByteArray) -> void:
+	if not joined or number != round_id:
+		return
+	var parsed := Codec.unpack_hex_state(payload, game.player_count)
+	if parsed.is_empty():
+		return
+	var prev_spectating := is_client_spectating(_local_slot)
+	var prev_stage := hex_stage
+	hex_stage = parsed.stage
+	hex_round = parsed.round_num
+	hex_stage_left = parsed.stage_left
+	hex_confirmed_mask = parsed.confirmed_mask
+	hex_human_mask = parsed.human_mask
+	hex_arena_masks = parsed.arena_masks
+	hex_last_winners = parsed.last_winners
+	hex_live_winners = parsed.live_winners
+	hex_bonus_points = parsed.bonus_points
+	hex_my_picked = parsed.picked
+	hex_my_offer = parsed.offer
+	if hex_stage in [HexTournament.Stage.FIGHT, HexTournament.Stage.FINISHED]:
+		var own := 1 if (hex_arena_masks[1] & (1 << _local_slot)) else 0
+		var spec := is_client_spectating(_local_slot)
+		var expected_a := (1 - own) if spec else own
+		if prev_stage != hex_stage or spec != prev_spectating or expected_a != hex_viewed_arena:
+			hex_viewed_arena = expected_a
+			arena_switched.emit(expected_a, spec)
+	else:
+		hex_viewed_arena = -1
+	hex_state_updated.emit()
+
+
+func _send_arena_loadouts(to: int, arena_idx: int) -> void:
+	var mask := tournament.arena_masks[arena_idx] if tournament.stage == HexTournament.Stage.FIGHT else -1
+	var payload := Codec.pack_loadouts_from_array(game.player_count, tournament.loadouts, mask)
+	if online:
+		var packet := Online.frame(to, Online.LOADOUT_SYNC, round_id, 6)
+		packet.append_array(payload)
+		_relay.send(packet)
+	elif to:
+		_receive_loadouts.rpc_id(to, round_id, payload)
+	else:
+		_receive_loadouts.rpc(round_id, payload)
+
+
+func _on_tournament_state_changed() -> void:
+	if tournament.stage == HexTournament.Stage.FINISHED:
+		game.winner = tournament.arenas[0].winner
+		game.sweep_left = tournament.arenas[0].sweep_left
+	_mirror_tournament_local()
+	if mode == HOST:
+		for peer_id in seats:
+			if not online and peer_id == 1:
+				continue
+			var slot := int(seats[peer_id])
+			_send_hex_state(peer_id, slot)
+			if tournament.stage == HexTournament.Stage.FIGHT:
+				var next_a := tournament.viewed_arena_for_slot(slot)
+				if int(_peer_viewed_arena.get(peer_id, -1)) != next_a:
+					_peer_viewed_arena[peer_id] = next_a
+					_send_arena_loadouts(peer_id, next_a)
+					_send_state_for_game(peer_id, tournament.arenas[next_a])
+			elif tournament.stage == HexTournament.Stage.FINISHED:
+				_send_arena_loadouts(peer_id, 0)
+				_send_state_for_game(peer_id, tournament.arenas[0])
+	hex_state_updated.emit()
+
+
+func _on_tournament_fight_started(_r_num: int) -> void:
+	_sweep_id = 0
+	_peer_viewed_arena.clear()
+	_mirror_tournament_local()
+	if mode == HOST:
+		for peer_id in seats:
+			if not online and peer_id == 1:
+				continue
+			var slot := int(seats[peer_id])
+			var a_idx := tournament.viewed_arena_for_slot(slot)
+			_peer_viewed_arena[peer_id] = a_idx
+			_send_arena_loadouts(peer_id, a_idx)
+			_send_state_for_game(peer_id, tournament.arenas[a_idx])
+
+
+func _on_tournament_effect(arena_idx: int, cue: int, at: Vector3, who: int, value: int, victim: int) -> void:
+	var arena_g := tournament.arenas[arena_idx]
+	if mode == SINGLE:
+		if tournament.viewed_arena_for_slot(_local_slot) == arena_idx:
+			effect.emit(cue, at, who, value, victim)
+		return
+	if mode != HOST:
+		return
+	if arena_g.ruleset.sweep_enabled and cue == Game.SKILL_RESULT and value == arena_g.active_count() - 1 and arena_g.sweep != null and arena_g.sweep.caster == who:
+		_sweep_id += 1
+		for peer_id in seats:
+			if not online and peer_id == 1:
+				continue
+			if tournament.viewed_arena_for_slot(int(seats[peer_id])) == arena_idx:
+				_send_sweep(peer_id, arena_g)
+	var heading := Vector2.ZERO
+	var pitch := 0.0
+	if (cue in FACING_CUES or cue == Game.RUSH) and who >= 0 and who < arena_g.players.size():
+		var f := arena_g.players[who]
+		pitch = f.attack_pitch
+		var direction := f.dash_dir if cue == Game.RUSH else f.facing
+		heading = Vector2(direction.x, direction.z)
+	for peer_id in seats:
+		var slot := int(seats[peer_id])
+		if tournament.viewed_arena_for_slot(slot) != arena_idx:
+			continue
+		if not online and peer_id == 1:
+			effect.emit(cue, at, who, value, victim)
+		elif online:
+			_relay.send(Online.event(round_id, cue, at, who, value, heading, victim, pitch, peer_id))
+		elif cue in [Game.WINDUP, Game.SPECIAL, Game.FROST_FAN, Game.PIERCE, Game.SKILL_RESULT, Game.KNOCKOUT, Game.MILESTONE]:
+			_ordered_event.rpc_id(peer_id, round_id, cue, at, who, value, heading, victim, pitch)
+		else:
+			_cue.rpc_id(peer_id, round_id, cue, at, who, value, heading, victim, pitch)
+
+
+func step_hextech(dt: float, advance_sweep: bool = true) -> void:
+	if not is_hextech() or not tournament.is_active():
+		return
+	if tournament.stage == HexTournament.Stage.FINISHED:
+		game.winner = tournament.arenas[0].winner
+		game.sweep_left = tournament.arenas[0].sweep_left
+		if game.sweep_left <= 0.0:
+			advance_vote(dt)
+			if not game.active or not tournament.is_active():
+				return
+	if mode == HOST and tournament.stage == HexTournament.Stage.FIGHT:
+		step_host_timeouts(dt)
+	var finished_before := tournament.stage == HexTournament.Stage.FINISHED
+	tournament.tick(dt, advance_sweep)
+	_mirror_tournament_local()
+	if tournament.stage == HexTournament.Stage.FINISHED:
+		game.winner = tournament.arenas[0].winner
+		game.sweep_left = tournament.arenas[0].sweep_left
+	if mode != HOST or not _has_clients():
+		return
+	_host_frame += 1
+	if tournament.stage == HexTournament.Stage.FINISHED and tournament.arenas[0].sweep_left <= 0.0:
+		if _host_frame % 12 == 0 or not finished_before:
+			broadcast()
+	elif tournament.stage in [HexTournament.Stage.FIGHT, HexTournament.Stage.FINISHED]:
+		if _host_frame % 2 == 0 or (not finished_before and tournament.stage == HexTournament.Stage.FINISHED):
+			broadcast()
+
 
 @rpc("authority", "call_remote", "reliable")
 func _begin(number: int) -> void:
 	_reset_choices()
+	if is_hextech():
+		_reset_hex_client()
 	round_id = number
 	_sweep_id = 0
 	_snapshot_sweep_id = 0
@@ -794,13 +1154,14 @@ func _action(number: int, sequence: int, dir: Vector2, buttons: int, look: Vecto
 func _move(number: int, sequence: int, dir: Vector2, look: Vector2, throw_range: float, pitch:float) -> void:
 	_apply_input(number, sequence, dir, 0, look, throw_range, 0, pitch)
 
-func _restore_ice_sight(f:Game.Fighter,tag:int,ray:Vector3) -> void:
+func _restore_ice_sight(f:Game.Fighter,tag:int,ray:Vector3,target_game:Game = null) -> void:
+	var g := game if target_game == null else target_game
 	# Only the server's own samples on this charge are eligible. A stale
 	# tag or inconsistent direction leaves the current cast unchanged.
 	var axis:=Vector3.ZERO
 	if tag:
 		for shot in f.ice_frames:
-			var age:=roundi((shot.clock-game.clock)*60.)
+			var age:=roundi((shot.clock-g.clock)*60.)
 			if age<0 or age>=Game.ICE_WINDOW or _ice_tag(shot.clock)!=tag:
 				continue
 			if shot.axis.distance_squared_to(ray)<.00000001:
@@ -838,23 +1199,32 @@ func _apply_input(number: int, sequence: int, dir: Vector2, buttons: int, look: 
 	elif sequence != accepted:
 		return
 	last_seen[id] = Time.get_ticks_msec()
+	var slot := int(seats[id])
+	var target_game: Game = game
+	if is_hextech():
+		if not tournament.is_active() or tournament.stage != HexTournament.Stage.FIGHT:
+			return
+		var a_idx := tournament.arena_for_slot(slot)
+		target_game = tournament.arenas[a_idx]
+		if target_game.winner >= 0:
+			return
 	if target_action:
 		var point:=Vector3(dir.x,0.,dir.y)*Game.Terrain.RADIUS
 		if buttons==POINT_TORNADO:
-			game.place_vortex(seats[id],point)
+			target_game.place_vortex(slot,point)
 		else:
-			game.ice_step(seats[id],point,buttons==POINT_UPPER)
+			target_game.ice_step(slot,point,buttons==POINT_UPPER)
 		return
 	# The two horizontal components are a unit heading even at the poles.
 	# Preserve the previous yaw for an exactly vertical, headingless ray.
 	var heading:=Vector3(look.x, 0, look.y).normalized()
 	if heading.is_zero_approx() and pitch!=0.:
-		heading=game.players[seats[id]].aim
+		heading=target_game.players[slot].aim
 	var ray:=Game.tilted(heading,clampf(pitch,-Game.MAX_ELEVATION,Game.MAX_ELEVATION))
-	var caster:=game.players[seats[id]]
+	var caster:=target_game.players[slot]
 	if buttons & Game.SKILL_UP and caster.skin==3 and caster.cast_pending and caster.ice_held:
-		_restore_ice_sight(caster,ice_tag,ray)
-	game.control(seats[id], Vector3(dir.x, 0, dir.y), buttons, ray, clampf(throw_range, 3.0, 13.0))
+		_restore_ice_sight(caster,ice_tag,ray,target_game)
+	target_game.control(slot, Vector3(dir.x, 0, dir.y), buttons, ray, clampf(throw_range, 3.0, 13.0))
 
 func _has_clients() -> bool:
 	# Only the LAN host occupies a local seat.
@@ -882,8 +1252,9 @@ func send_effect(cue: int, at: Vector3, who: int, value: int, victim: int=-1) ->
 			_cue.rpc(round_id, cue, at, who, value, heading, victim,pitch)
 
 # Reliable, before SKILL_RESULT. A complete sweep has up to five contacts.
-func _send_sweep(to: int) -> void:
-	var data := _pack_sweep()
+func _send_sweep(to: int, target_game: Game = null) -> void:
+	var g := game if target_game == null else target_game
+	var data := Codec.pack_sweep(g, _sweep_id)
 	if online:
 		var packet := Online.frame(to, Online.CUE, round_id, 6)
 		packet.append_array(data)
@@ -963,27 +1334,65 @@ func _cue(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vec
 	effect.emit(cue, at, who, value, victim)
 
 func broadcast() -> void:
-	if mode == HOST and _has_clients():
-		_send_state(0)
+	if mode != HOST or not _has_clients():
+		return
+	if is_hextech() and tournament.is_active():
+		if not (tournament.stage in [HexTournament.Stage.FIGHT, HexTournament.Stage.FINISHED]):
+			return
+		var packed_arenas := {}
+		for peer_id in seats:
+			if not online and peer_id == 1:
+				continue
+			var slot := int(seats[peer_id])
+			var a_idx := tournament.viewed_arena_for_slot(slot)
+			var arena_g := tournament.arenas[a_idx]
+			if int(_peer_viewed_arena.get(peer_id, -1)) != a_idx:
+				_peer_viewed_arena[peer_id] = a_idx
+				_send_arena_loadouts(peer_id, a_idx)
+			_sample_ice_frame_for_peer(peer_id, arena_g)
+			if not packed_arenas.has(a_idx):
+				packed_arenas[a_idx] = Codec.pack_snapshot(arena_g, _sweep_id)
+			_deliver_snapshot(peer_id, packed_arenas[a_idx])
+		return
+	_send_state(0)
+
+func _sample_ice_frame_for_peer(peer_id: int, target_game: Game) -> void:
+	if not online and peer_id == 1:
+		return
+	var slot := int(seats[peer_id])
+	if slot < 0 or slot >= target_game.players.size():
+		return
+	var f := target_game.players[slot]
+	if not f.active or f.skin != HeroRegistry.Id.ICE or not f.cast_pending or not f.ice_held:
+		return
+	if not f.ice_frames.is_empty() and f.ice_frames.back().clock == target_game.clock:
+		return
+	f.ice_frames.append(target_game.ice_snapshot(f))
+	if f.ice_frames.size() > Game.ICE_WINDOW:
+		f.ice_frames.pop_front()
+
+func _deliver_snapshot(to: int, data: PackedByteArray) -> void:
+	if online:
+		var packet := Online.frame(to, Online.STATE, round_id, 6)
+		packet.append_array(data)
+		_relay.send(packet)
+	elif to:
+		_state.rpc_id(to, round_id, data)
+	else:
+		_state.rpc(round_id, data)
+
+func _send_state_for_game(to: int, target_game: Game) -> void:
+	if to:
+		_sample_ice_frame_for_peer(to, target_game)
+	_deliver_snapshot(to, Codec.pack_snapshot(target_game, _sweep_id))
 
 func _send_state(to: int) -> void:
 	# Sample after movement, collisions and body separation. Only keep
 	# snapshots actually sent to the controller of this cast.
 	for id in seats:
 		if (to and to!=id) or (not online and id==1): continue
-		var f:=game.players[seats[id]]
-		if f.skin!=HeroRegistry.Id.ICE or not f.cast_pending or not f.ice_held: continue
-		if not f.ice_frames.is_empty() and f.ice_frames.back().clock==game.clock: continue
-		f.ice_frames.append(game.ice_snapshot(f))
-		if f.ice_frames.size()>Game.ICE_WINDOW: f.ice_frames.pop_front()
-	if online:
-		var packet := Online.frame(to, Online.STATE, round_id, 6)
-		packet.append_array(pack())
-		_relay.send(packet)
-	elif to:
-		_state.rpc_id(to, round_id, pack())
-	else:
-		_state.rpc(round_id, pack())
+		_sample_ice_frame_for_peer(id, game)
+	_deliver_snapshot(to, pack())
 
 func pack() -> PackedByteArray:
 	return Codec.pack_snapshot(game, _sweep_id)
@@ -1000,6 +1409,9 @@ func _state(number: int, data: PackedByteArray) -> void:
 		return
 	updates += 1
 	_snapshot_sweep_id = res.snapshot_sweep_id
+	if is_hextech() and res.arena_id != hex_viewed_arena:
+		hex_viewed_arena = res.arena_id
+		arena_switched.emit(res.arena_id, is_client_spectating(_local_slot))
 
 static func addresses() -> String:
 	var ips := PackedStringArray()

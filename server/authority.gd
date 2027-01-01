@@ -5,6 +5,7 @@ const Room = preload("res://scripts/net/room.gd")
 const Online = preload("res://scripts/net/online.gd")
 const Protocol = preload("res://scripts/net/protocol.gd")
 const Game = preload("res://scripts/sim/match.gd")
+const HexTournament = preload("res://scripts/sim/hex_tournament.gd")
 const HeroRegistry = preload("res://scripts/sim/heroes/hero_registry.gd")
 const HELLO_MS := 5000
 const IDLE_MS := 600000
@@ -67,9 +68,10 @@ class Arena:
 	var relay := Transport.new()
 	var frame := 0
 
-	func _init(capacity: int) -> void:
+	func _init(capacity: int, game_mode: int = Game.Mode.CLASSIC) -> void:
 		room.mode = Room.HOST
 		room.online = true
+		room.game_mode = game_mode
 		room.attach_relay(relay)
 		room.game = Game.new()
 		room.game.player_count = capacity
@@ -101,14 +103,20 @@ class Arena:
 		# Lobby and result screens do not send the in-game input heartbeat.
 		for client: Client in relay.clients.values():
 			client.activity = Time.get_ticks_msec()
-		room.game.reset(room.seats.get(room.owner_peer,0))
-		room.begin()
-		room.broadcast()
+		if room.is_hextech():
+			room.begin()
+		else:
+			room.game.reset(room.seats.get(room.owner_peer,0))
+			room.begin()
+			room.broadcast()
 		frame = 0
 
 	func step(dt: float) -> void:
 		var game := room.game
 		if not game.active:
+			return
+		if room.is_hextech():
+			room.step_hextech(dt, true)
 			return
 		if game.winner>=0 and game.sweep_left<=0.:
 			room.advance_vote(dt)
@@ -196,14 +204,24 @@ func _register(client: Client, data: PackedByteArray) -> void:
 			or capacity < 2 or capacity > Game.COUNT or capacity != floorf(capacity)):
 		client.reject("invalid")
 		return
+	var req_mode := Game.Mode.CLASSIC
+	if msg.has("mode"):
+		var raw_mode = msg.get("mode")
+		if not raw_mode is float or raw_mode != floorf(raw_mode) or raw_mode < 0 or raw_mode > Game.Mode.HEXTECH:
+			client.reject("invalid")
+			return
+		req_mode = int(raw_mode)
 	var number: String = msg.code
 	if msg.get("op") == "create" and number.is_empty():
+		if req_mode == Game.Mode.HEXTECH and not (int(capacity) in [4, 6]):
+			client.reject("invalid")
+			return
 		if _rooms.size() >= _max_rooms:
 			client.reject("busy")
 			return
 		while number.is_empty() or _rooms.has(number):
 			number = str(100000 + _crypto.generate_random_bytes(4).decode_u32(0) % 900000)
-		_rooms[number] = Arena.new(int(capacity))
+		_rooms[number] = Arena.new(int(capacity), req_mode)
 	elif msg.get("op") == "join" and Online.valid_code(number):
 		if not _rooms.has(number):
 			client.reject("missing")
@@ -255,6 +273,12 @@ func _receive(client: Client, data: PackedByteArray) -> void:
 			client.reject("rate")
 			return
 		arena.room.receive_frame(data)
+	elif client.joined and op == Online.DRAFT_PICK and data.size() == Online.DRAFT_PICK_BYTES:
+		client.changes += 1
+		if client.changes > 24:
+			client.reject("rate")
+			return
+		arena.room.receive_frame(data)
 	elif client.joined and op == Online.INPUT and data.size() == Online.INPUT_BYTES:
 		arena.room.receive_frame(data)
 	elif client.joined and op == Online.BEGIN and data.size() == 6:
@@ -296,8 +320,12 @@ func _poll(client: Client, now: int) -> bool:
 		if client.closing:
 			return false
 	if client.joined:
-		var game: Game = _rooms[client.number].room.game
-		var limit := PLAY_IDLE_MS if game.active and game.winner < 0 else IDLE_MS
+		var arena: Arena = _rooms[client.number]
+		var game: Game = arena.room.game
+		var in_combat := game.active and game.winner < 0
+		if arena.room.is_hextech():
+			in_combat = arena.room.tournament.stage == HexTournament.Stage.FIGHT and not arena.room.tournament.is_spectating(int(arena.room.seats.get(client.id, 0)))
+		var limit := PLAY_IDLE_MS if in_combat else IDLE_MS
 		if now - client.activity > limit:
 			client.reject("closed")
 			return false

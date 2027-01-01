@@ -72,7 +72,8 @@ func run_after_damage_hooks(ctx: TraitHook.HitContext) -> void:
 
 func apply_hit(f: Fighter, g: Fighter, dir: Vector3, damage: int, force: float,
 		pause: float = 0.0, stop_attacker: bool = true, wall_launch: bool = false,
-		fixed_stun: float = 0.0, source: int = TraitHook.HitSource.PUNCH, depth: int = 0) -> int:
+		fixed_stun: float = 0.0, source: int = TraitHook.HitSource.PUNCH, depth: int = 0,
+		heavy_punch: bool = false, hammer_hit: bool = false) -> int:
 	var self_blast := f == g
 	var blocked_by_invuln: bool = (not g.active or g.dead > 0.0 or g.shield > 0.0 or g.dash > 0.025) if depth > 0 else game.invulnerable(g)
 	if game.winner >= 0 or not f.active or g.dead > 0.0 or (not self_blast and blocked_by_invuln):
@@ -93,6 +94,8 @@ func apply_hit(f: Fighter, g: Fighter, dir: Vector3, damage: int, force: float,
 	ctx.self_hit = self_blast
 	ctx.protected = game.armored(g) and not self_blast
 	ctx.cracked_ice = g.frozen > 0.0 and not g.ice_cracked
+	ctx.heavy_punch = heavy_punch
+	ctx.hammer_hit = hammer_hit
 	if ctx.cracked_ice:
 		g.ice_cracked = true
 	elif not ctx.protected:
@@ -120,11 +123,11 @@ func apply_hit(f: Fighter, g: Fighter, dir: Vector3, damage: int, force: float,
 		if ctx.fixed_stun <= 0.0 and eff_force <= 6.2:
 			var jab := minf(0.10, 0.06 + growth * 0.22)
 			duration = lerpf(jab, duration, smoothstep(90.0, 235.0, g.hp))
-		g.stun = maxf(g.stun, duration)
+		g.stun = maxf(g.stun, duration * g.stats.cc_duration_scale)
 		g.wall_armed = ctx.wall_launch
 		g.v = ctx.dir * speed + Vector3.UP * lift
 		g.grounded = false
-		g.jumps = mini(g.jumps, 1)
+		g.jumps = mini(g.jumps, maxi(1, g.stats.max_jumps - 1))
 	game.emit_cue(game.HIT, g.p + Vector3.UP, f.id, dealt, g.id)
 	run_after_damage_hooks(ctx)
 	return dealt
@@ -148,7 +151,7 @@ func electrify(f: Fighter, g: Fighter, charged: bool) -> void:
 		return
 	f.bolt = 0.0
 	g.clear_buffers()
-	g.paralysis = maxf(g.paralysis, game.PARALYSIS_TIME)
+	g.paralysis = maxf(g.paralysis, game.PARALYSIS_TIME * g.stats.cc_duration_scale)
 
 
 func drop_ice(f: Fighter) -> void:
@@ -250,15 +253,15 @@ func throw_enemy(f: Fighter) -> void:
 	f.strike_delay = 0.0
 	f.strike_kind = 1
 	f.strike_angle = minf(game.angle_for_fighter(f, 1), rad_to_deg(acos(game.THROW_DOT)))
-	f.strike_reach = game.THROW_RANGE
-	f.strike_offset = f.facing * game.THROW_RANGE
+	f.strike_reach = f.stats.throw_range
+	f.strike_offset = f.facing * f.stats.throw_range
 	f.strike_bomb = false
 	f.strike_kick = false
 	fire_action_hooks(f, TraitHook.ActionKind.THROW)
 	if handle_ice(f):
 		return
 	var grabbed: Fighter
-	var nearest: float = game.THROW_RANGE + 0.001
+	var nearest: float = f.stats.throw_range + 0.001
 	for g in game.players:
 		if game.armored(g) or absf(g.p.y - f.p.y) > 1.65 or not game.in_sector(f, g, 1, f.facing):
 			continue
@@ -267,13 +270,13 @@ func throw_enemy(f: Fighter) -> void:
 			nearest = d.length()
 			grabbed = g
 	if not grabbed:
-		f.throw_cd = 0.48 * f.stats.cooldown_scale
+		f.throw_cd = 0.48 * f.stats.cooldown_scale * (f.stats.throw_cd / Fighter.FighterStats.BASE_THROW_CD)
 		game.emit_cue(game.SWING, f.p + Vector3.UP, f.id, 0)
 		return
 	apply_hit(f, grabbed, f.facing, 14, 15.5, 0.0, true, false, 0.0, TraitHook.HitSource.THROW)
 	if grabbed.dead <= 0.0 and grabbed.frozen <= 0.0:
 		grabbed.v.y = maxf(grabbed.v.y, 8.4)
-		grabbed.stun = maxf(grabbed.stun, 0.32)
+		grabbed.stun = maxf(grabbed.stun, 0.32 * grabbed.stats.cc_duration_scale)
 	electrify(f, grabbed, f.bolt > 0.0)
 	game.emit_cue(game.THROW, grabbed.p + Vector3.UP, f.id, grabbed.id)
 
@@ -288,13 +291,15 @@ func slam(f: Fighter) -> void:
 	game.emit_cue(game.SLAM, f.p, f.id, 0)
 	var charged := f.bolt > 0.0
 	f.shadow_strike = f.stealth > 0.0
+	var slam_radius: float = game.SLAM_RADIUS * f.stats.slam_radius_mult
+	var v_limit: float = 1.25 * maxf(1.0, f.stats.slam_radius_mult * 0.75)
 	for g in game.players:
 		if game.winner >= 0:
 			break
 		if f == g or game.invulnerable(g):
 			continue
 		var d: Vector3 = game.flat(g.p - f.p)
-		if d.length() > game.SLAM_RADIUS or absf(g.p.y - f.p.y) > 1.25 or Cover.blocked(f.p + Vector3.UP, g.p + Vector3.UP):
+		if d.length() > slam_radius or absf(g.p.y - f.p.y) > v_limit or Cover.blocked(f.p + Vector3.UP, g.p + Vector3.UP):
 			continue
 		apply_hit(f, g, d.normalized() if d.length() > 0.01 else f.facing,
 			roundi(15 + 11 * power), 9.5 + 5.5 * power, game.HEAVY_STOP, true, false, 0.0, TraitHook.HitSource.SLAM)
@@ -314,7 +319,9 @@ func deflect(f: Fighter, kind: int, old = null, path: Vector3 = Vector3.ZERO) ->
 		heading = f.facing
 	var pos: Vector3 = old.position()
 	f.strike_kick = f.grounded and old.grounded()
-	game.bombs[game.bombs.find(old)] = game.bomb_for(f, heading, game.BOMB_BAT_DISTANCE[kind], pos - Vector3.UP * game.BOMB_RADIUS, old.age)
+	var batted = game.bomb_for(f, heading, game.BOMB_BAT_DISTANCE[kind], pos - Vector3.UP * game.BOMB_RADIUS, old.age)
+	batted.safe_owner = old.safe_owner if f.id == old.owner else false
+	game.bombs[game.bombs.find(old)] = batted
 	f.lunge_pending = false
 	f.hitstop = maxf(f.hitstop, 0.033)
 	game.emit_cue(game.REFLECT, pos, f.id, old.owner)
@@ -399,8 +406,8 @@ func strike(f: Fighter) -> void:
 	f.hand *= -1
 	f.fist = game.RETURN_TIME + f.strike_delay
 	aim_punch(f)
-	var reset := 0.083 if kind == 0 else 0.103
-	f.recovery = maxf(f.strike_delay + reset, f.stats.fist_time + 0.105 * strength)
+	var reset := (0.083 if kind == 0 else 0.103) / maxf(0.1, f.stats.punch_speed_scale)
+	f.recovery = maxf(f.strike_delay + reset, f.stats.fist_time + 0.105 * strength / maxf(0.1, f.stats.punch_speed_scale))
 	f.charging = false
 	f.jab_buffer = 0.0
 	f.shield = 0.0
@@ -461,7 +468,7 @@ func punch_contact(f: Fighter, kind: int, strength: float, rushing: bool) -> voi
 			damage = roundi(damage * 0.83)
 		var force := (17.0 if finisher else 6.2) + strength * 12.0 + (5.6 if long_arm else 0.0) + (6.0 if rushing else 0.0)
 		var pause: float = game.HEAVY_STOP if kind != 0 or force > 11.0 else game.LIGHT_STOP
-		apply_hit(f, g, dir, damage, force, pause, true, false, 0.0, TraitHook.HitSource.PUNCH)
+		apply_hit(f, g, dir, damage, force, pause, true, false, 0.0, TraitHook.HitSource.PUNCH, 0, strength > 0.0 or rushing, long_arm)
 		electrify(f, g, charged)
 	f.shadow_strike = false
 	if landed and f.stun <= 0.0:

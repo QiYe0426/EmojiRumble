@@ -1,9 +1,9 @@
 extends RefCounted
-## Single source of truth for network protocol v16 opcodes, limits, and frame
+## Single source of truth for network protocol v17 opcodes, limits, and frame
 ## classification shared by online.gd, room.gd, snapshot_codec.gd, and authority.gd.
 
-const VERSION := 16
-const MAX_PACKET_BYTES := 1600
+const VERSION := 17
+const MAX_PACKET_BYTES := 4096
 const FRAME_PREFIX_BYTES := 6
 
 # Snapshot header flags byte sits at payload offset 4 (frame offset 6 + 4 = 10).
@@ -23,7 +23,7 @@ const CHOICE := 10
 const POLL := 11
 const START_DENIED := 12
 const KICK := 13
-# Low-frequency reliable opcodes reserved for Hextech / mode sync
+# Low-frequency reliable opcodes for Hextech mode / draft / loadout sync
 const MODE_SYNC := 14
 const DRAFT_OFFER := 15
 const DRAFT_PICK := 16
@@ -33,6 +33,7 @@ const LOADOUT_SYNC := 18
 const KICK_BYTES := 11
 const INPUT_BYTES := 36
 const CUE_BYTES := 35
+const DRAFT_PICK_BYTES := 9
 
 
 static func is_droppable_state(packet: PackedByteArray) -> bool:

@@ -139,7 +139,7 @@ static func ground_node(node: Node3D, p: Vector3, lift: float) -> void:
 
 
 func concealed(w, f: Game.Fighter) -> bool:
-	return f.id != w.me and f.stealth > 0. and f.dead <= 0.
+	return f.id != w.view_slot() and f.stealth > 0. and f.dead <= 0.
 
 
 func _glove_target(f: Game.Fighter, dt: float) -> Vector3:
@@ -226,7 +226,8 @@ func _show_reaction(a: Face, f: Game.Fighter, dt: float) -> void:
 func update(w, dt: float) -> void:
 	var game: Game = w.game
 	w.ui.update_health(game, dt)
-	var viewer: Game.Fighter = game.players[w.me]
+	var viewer_id: int = w.view_slot()
+	var viewer: Game.Fighter = game.players[viewer_id]
 	var first_snapshot: bool = w.room.mode == Room.GUEST and _snapshot_id < 0 and w.room.updates > 0
 	var subframe := _pose_offset(w, dt)
 	for f in game.players:
@@ -272,9 +273,11 @@ func _sync_fighter(w, f: Game.Fighter, viewer: Game.Fighter, first_snapshot: boo
 		_launch_handoff.erase(f.id)
 		a.reset_reaction()
 		_reaction_kind[f.id] = -1
+	var spectating: bool = w.is_spectating()
+	var viewer_id: int = viewer.id
 	w.shadows[f.id].visible = a.visible and f.ledge == 0 and Game.flat(f.p).length() < Land.RADIUS
-	if f.id == w.me:
-		w.focus_ring.visible = w.shadows[f.id].visible
+	if f.id == viewer_id:
+		w.focus_ring.visible = w.shadows[f.id].visible and not spectating
 	w.hammers[f.id].visible = f.hammer > 0 and a.visible and f.ledge == 0 and f.frozen <= 0 and f.carrying < 0
 	var streak = w.exits[f.id]
 	streak.visible = false
@@ -307,7 +310,7 @@ func _sync_fighter(w, f: Game.Fighter, viewer: Game.Fighter, first_snapshot: boo
 		if blink or entering or first_snapshot or dt <= 0. or game.winner >= 0:
 			a.position = f.p
 		else:
-			a.position = _guest_motion.sample(f, f.id == w.me, a.position, _snapshot_time, dt)
+			a.position = _guest_motion.sample(f, not spectating and f.id == w.me, a.position, _snapshot_time, dt)
 	else:
 		a.position = _local_position(f, subframe)
 	a.position = _continue_launch(f, a.position, dt)
@@ -321,7 +324,7 @@ func _sync_fighter(w, f: Game.Fighter, viewer: Game.Fighter, first_snapshot: boo
 			a.position = lift.start.lerp(a.position, u) + Vector3.UP * (0.43 * sin(PI * u))
 	w.smoke.trace(f.id, a.position + Vector3.UP, dt)
 	if f.grounded:
-		if _air_time[f.id] > 0.27 and a.position.distance_squared_to(game.players[w.me].p) < 77.0:
+		if _air_time[f.id] > 0.27 and a.position.distance_squared_to(viewer.p) < 77.0:
 			w.smoke.plant(a.position, Vector3.ZERO, 0.81)
 		_air_time[f.id] = 0.0
 	else:
@@ -330,11 +333,11 @@ func _sync_fighter(w, f: Game.Fighter, viewer: Game.Fighter, first_snapshot: boo
 	var fist := pose.x
 	var windup := pose.y
 	if f.punch_pending and fist >= 0.21 and a.last_strike < 0.21:
-		if f.id == w.me or a.position.distance_squared_to(game.players[w.me].p) < 12.25:
-			w.audio.play_cue("sweep" if f.strike_kind > 0 or f.combo == 2 else "slice", 1.0 if f.id == w.me else 0.33)
+		if f.id == viewer_id or a.position.distance_squared_to(viewer.p) < 12.25:
+			w.audio.play_cue("sweep" if f.strike_kind > 0 or f.combo == 2 else "slice", 1.0 if f.id == viewer_id else 0.33)
 	var progress := -1.0
 	var rocket := 0.0
-	var forward := Game.flat(w.crosshair_axis()).normalized() if f.id == w.me and Game.can_turn(f) else f.facing
+	var forward := Game.flat(w.crosshair_axis()).normalized() if (not spectating and f.id == w.me and Game.can_turn(f)) else f.facing
 	if f.cast_pending or f.skin == 3:
 		w.impact.follow_cast(f, f.p if f.skin == 3 else a.position)
 	if f.cast > 0:
@@ -388,14 +391,16 @@ func _sync_fighter(w, f: Game.Fighter, viewer: Game.Fighter, first_snapshot: boo
 		a.grip_ledge(f.ledge_top, f.facing, f.v)
 	if f.skin == 3 and game.winner < 0 and w.finale <= SweepCut.BANNER:
 		w.ice_foci[f.id].sample(f, a, w.t)
-	a.scale = Vector3.ONE * w.smoke.flight_scale(f.id)
+	var bs: float = f.stats.body_scale
+	a.scale = Vector3.ONE * bs * w.smoke.flight_scale(f.id)
 	_swing[f.id] = Vector2(fist, rocket)
 	if w.shadows[f.id].visible:
 		var s: MeshInstance3D = w.shadows[f.id]
 		ground_node(s, a.position, 0.054)
-		s.scale = Vector3.ONE * clampf(1.0 - (a.position.y - s.position.y) * 0.14, 0.45, 1.0)
-		if f.id == w.me:
+		s.scale = Vector3.ONE * bs * clampf(1.0 - (a.position.y - s.position.y) * 0.14, 0.45, 1.0)
+		if f.id == viewer_id and not spectating:
 			ground_node(w.focus_ring, a.position, 0.08)
+			w.focus_ring.scale = Vector3.ONE * bs
 
 
 func _stop_punch(w, f: Game.Fighter, a: Face) -> void:
@@ -446,7 +451,7 @@ func _finish_gloves(w, dt: float, subframe: float) -> void:
 		var between := subframe if f.hitstop <= 0. else .0
 		var fist := _swing[f.id].x
 		var rocket := _swing[f.id].y
-		var forward := Game.flat(w.crosshair_axis()).normalized() if f.id == w.me and Game.can_turn(f) else f.facing
+		var forward := Game.flat(w.crosshair_axis()).normalized() if (not w.is_spectating() and f.id == w.me and Game.can_turn(f)) else f.facing
 		var kicking := f.strike_kick and f.fist > 0.
 		if kicking:
 			var point := f.p + Vector3.UP + f.strike_offset
@@ -471,7 +476,7 @@ func _finish_gloves(w, dt: float, subframe: float) -> void:
 			var shaft := (Vector3.UP * (1.2 - fist) + side * 0.64 + forward * (1.2 * fist - 0.18 - f.power)).normalized()
 			tool.position = grip + shaft * 0.50
 			tool.basis = Basis(Quaternion(Vector3(1, 1, 0).normalized(), shaft))
-			tool.scale = Vector3.ONE * 1.28
+			tool.scale = Vector3.ONE * 1.28 * f.stats.body_scale
 
 
 func _sync_clouds(w, dt: float) -> void:
@@ -503,6 +508,7 @@ func _sync_drops_and_hazards(w, viewer: Game.Fighter) -> void:
 			view.visible = true
 			view.position = d.p
 			view.setup(d.kind, surface_normal(d.p))
+	w.ensure_bomb_pool(game.bombs.size())
 	for i in w.projectiles.size():
 		if i >= game.bombs.size():
 			w.projectiles[i].hide()
@@ -510,16 +516,20 @@ func _sync_drops_and_hazards(w, viewer: Game.Fighter) -> void:
 			continue
 		var b: Game.Bomb = game.bombs[i]
 		var remaining := Game.BOMB_FUSE - b.age
+		var blast_r: float = Game.BLAST_RADIUS * game.players[b.owner].stats.bomb_radius_mult
 		w.hazards[i].visible = game.visible_to(viewer, b.end) and (remaining > 1.0 or cos(remaining * TAU * 7.0) > -0.55)
-		if w.hazards[i].visible and (w.hazards[i].position.distance_squared_to(b.end) > 0.0001 or not w.hazards[i].mesh is ImmediateMesh):
-			_warning_ring(w.hazards[i], b.end)
+		var prev_r: float = float(w.hazards[i].get_meta("blast_r", 0.0))
+		if w.hazards[i].visible and (w.hazards[i].position.distance_squared_to(b.end) > 0.0001 or not w.hazards[i].mesh is ImmediateMesh or absf(prev_r - blast_r) > 0.01):
+			_warning_ring(w.hazards[i], b.end, blast_r)
 
 
 func update_camera_props(w, f: Game.Fighter, inside: bool, ice_tip: Vector3, ice_kick: float,
 		follow: Vector3, dt: float) -> void:
 	var game: Game = w.game
 	var cam: Camera3D = w.camera
-	var playable: bool = w.page == "game" and f.active and f.dead <= 0. and game.winner < 0 and f.ledge == 0 and not Game.hard_controlled(f) and f.carrying < 0 and f.cast <= .065
+	var spectating: bool = w.is_spectating()
+	var viewer_id: int = f.id
+	var playable: bool = not spectating and w.page == "game" and f.active and f.dead <= 0. and game.winner < 0 and f.ledge == 0 and not Game.hard_controlled(f) and f.carrying < 0 and f.cast <= .065
 	w.guide.visible = playable and (w.debug_mode or f.held == Game.BOMB) and Game.flat(f.p).length() < Land.RADIUS
 	if w.guide.visible:
 		w.guide.update_guide(game, f, w.crosshair_axis(), w.throw_distance(), w.debug_mode)
@@ -527,28 +537,29 @@ func update_camera_props(w, f: Game.Fighter, inside: bool, ice_tip: Vector3, ice
 		w.guide.predict_punch(game, f, w.crosshair_axis())
 	else:
 		w.guide.clear_prediction()
-	w.telegraph.visible = w.page == "game" and f.dead <= 0.
+	w.telegraph.visible = not spectating and w.page == "game" and f.dead <= 0.
 	var preview: Vector3 = w.input_ctrl.preview_direction(w, f) if w.telegraph.visible else Vector3.ZERO
 	w.input_ctrl.update_preview(w, f, preview)
-	if f.skin == 3 and preview != Vector3.ZERO:
-		w.ice_projection.update_aim(game, w.me, cam, ice_tip)
+	if not spectating and f.skin == 3 and preview != Vector3.ZERO:
+		w.ice_projection.update_aim(game, viewer_id, cam, ice_tip)
 		w.camera_rig.set_ice_draw(game.clock, preview)
 		w.ice_frame.sample(f, w.t, w.ui.ice_reticle(f, ice_tip), 0.0)
 	else:
 		w.camera_rig.clear_ice_draw()
 		w.ice_projection.clear()
-		if ice_kick > 0. and f.skin == 3 and not f.cast_pending and w.popup == "":
+		if not spectating and ice_kick > 0. and f.skin == 3 and not f.cast_pending and w.popup == "":
 			w.ice_frame.sample(f, w.t, Vector2.ZERO, ice_kick)
 		else:
 			w.ice_frame.reset()
 	if w.telegraph.visible:
-		w.telegraph.update(game, w.me, w.debug_mode, preview)
-	w.input_ctrl.step_spot = AbilityTarget.ice_point(cam, w.sight_pixel()) if f.ice_steps > 0 and Game.can_ice_step(f) else Vector3.INF
+		w.telegraph.update(game, viewer_id, w.debug_mode, preview)
+	w.input_ctrl.step_spot = AbilityTarget.ice_point(cam, w.sight_pixel()) if not spectating and f.ice_steps > 0 and Game.can_ice_step(f) else Vector3.INF
 	if w.page == "game" and game.winner < 0:
-		w.vortex_view.sample(game, w.me, cam, dt, follow)
+		w.vortex_view.sample(game, viewer_id, cam, dt, follow)
 	for item in w.goodies:
 		if item.visible:
 			item.face_camera(cam)
+	w.ensure_bomb_pool(game.bombs.size())
 	for i in game.bombs.size():
 		var lead := minf(_snapshot_time, 1. / 30.) if w.room.mode == Room.GUEST else 0.0
 		var bomb = game.bombs[i]
@@ -563,15 +574,15 @@ func update_camera_props(w, f: Game.Fighter, inside: bool, ice_tip: Vector3, ice
 			held.show_held(w.avatars[player.id], player.bomb_age, cam)
 
 
-static func _warning_ring(node: MeshInstance3D, location: Vector3) -> void:
+static func _warning_ring(node: MeshInstance3D, location: Vector3, radius: float = Game.BLAST_RADIUS) -> void:
 	# Bend the fuse warning onto the hills, once per bomb.
 	node.position = location
+	node.set_meta("blast_r", radius)
 	var band := ImmediateMesh.new()
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat.albedo_color = Color("ff5134")
-	var radius := Game.BLAST_RADIUS
 	band.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP, mat)
 	for i in 73:
 		var a := TAU * i / 72.0

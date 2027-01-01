@@ -1,33 +1,47 @@
 extends RefCounted
-## Binary serializer, deserializer, and strict validator for protocol v16.
-## Replaces manual byte-offset arithmetic and hero-union bit-packing with clean,
-## readable sequential fields within the 1600-byte packet budget.
+## Binary serializer, deserializer, and strict validator for protocol v17.
+## Supports sparse arena active_mask (parallel Hextech arenas), unlimited
+## Demolitionist bombs, Hextech tournament state sync, and augment loadouts.
 
 const Game = preload("res://scripts/sim/match.gd")
 const HeroRegistry = preload("res://scripts/sim/heroes/hero_registry.gd")
+const AugmentCatalog = preload("res://scripts/sim/augments/catalog.gd")
 const Protocol = preload("res://scripts/net/protocol.gd")
 const ByteStream = preload("res://scripts/net/byte_stream.gd")
 
 const SWEEP_CUE := 255
-const HEADER_BYTES := 24
+const HEADER_BYTES := 28
+
+
+static func _active_mask_of(game: Game) -> int:
+	var mask := 0
+	for slot in Game.MAX_SEATS:
+		if slot < game.players.size() and game.players[slot].active:
+			mask |= 1 << slot
+	return mask
 
 
 static func pack_snapshot(game: Game, sweep_id: int) -> PackedByteArray:
 	var replay := game.winning_victim >= 0
 	var critical := game.winner >= 0 or game.sweep_left > 0.0 or game.draft_left > 0.0
 	var flags := Protocol.SNAP_FLAG_CRITICAL if critical else 0
+	var mask := _active_mask_of(game)
 	var w := ByteStream.Writer.new(1500)
 
-	# --- Header (24 bytes) ---
+	# --- Header (28 bytes) ---
 	w.u8(Protocol.VERSION)
 	w.u8(game.player_count)
 	w.u8(game.ruleset.mode)
 	w.u8(game.phase)
 	w.u8(flags)                                     # offset 4: Protocol.SNAPSHOT_FLAGS_OFFSET
+	w.u8(mask)
+	w.u8(game.arena_id)
+	w.u8(game.ruleset.round_index)
+	w.u8(game.ruleset.target_score)
 	w.u8(game.winner + 1)
 	w.u8(game.winning_victim + 1)
 	w.u8(game.sweep_owner + 1)
-	w.u8(0 if replay else game.bombs.size())
+	w.u8(0 if replay else mini(game.bombs.size(), Game.MAX_BOMBS))
 	w.u8(0 if replay else game.clouds.size())
 	w.u16(sweep_id)
 	w.f32(game.clock)
@@ -35,9 +49,10 @@ static func pack_snapshot(game: Game, sweep_id: int) -> PackedByteArray:
 	w.f16(game.sweep_left)
 	w.f16(game.draft_left)
 
-	# --- Active Fighters (only player_count seats, 178 bytes each) ---
-	for slot in game.player_count:
-		_write_fighter(w, game.players[slot])
+	# --- Active Fighters (only seats set in active_mask, 178 bytes each) ---
+	for slot in Game.MAX_SEATS:
+		if mask & (1 << slot):
+			_write_fighter(w, game.players[slot])
 
 	# --- Pickups (6 drops, 10 bytes each) ---
 	for d in game.drops:
@@ -57,11 +72,13 @@ static func pack_snapshot(game: Game, sweep_id: int) -> PackedByteArray:
 		return w.finish()
 
 	# --- Live Bombs ---
-	for b in game.bombs:
+	var bomb_cap := mini(game.bombs.size(), Game.MAX_BOMBS)
+	for i in bomb_cap:
+		var b := game.bombs[i]
 		w.vec3(b.start)
 		w.vec3(b.velocity)
 		w.u8(b.owner)
-		w.u8(b.mode)
+		w.u8((b.mode & 3) | (0x80 if b.safe_owner else 0))
 		w.u16(roundi(b.thrown_at * 60.0))
 		w.u16(roundi(b.age * 60.0))
 
@@ -182,6 +199,10 @@ static func _parse_snapshot(data: PackedByteArray) -> Dictionary:
 	var mode := r.u8()
 	var _phase := r.u8()
 	var _flags := r.u8()
+	var active_mask := r.u8()
+	var arena_id := r.u8()
+	var round_index := r.u8()
+	var target_score := r.u8()
 	var winner_plus := r.u8()
 	var victim_plus := r.u8()
 	var sweep_owner_plus := r.u8()
@@ -194,7 +215,11 @@ static func _parse_snapshot(data: PackedByteArray) -> Dictionary:
 	var draft_left := r.f16()
 	if not r.ok or ver != Protocol.VERSION or count < 2 or count > Game.MAX_SEATS:
 		return {}
-	if mode > Game.Mode.HEXTECH or winner_plus > count or victim_plus > count:
+	if mode > Game.Mode.HEXTECH or active_mask == 0 or active_mask >= (1 << count) or arena_id > 1:
+		return {}
+	if round_index > 3 or target_score < 1 or target_score > 20:
+		return {}
+	if winner_plus > count or victim_plus > count:
 		return {}
 	if victim_plus != 0 and (winner_plus == 0 or winner_plus == victim_plus):
 		return {}
@@ -202,15 +227,17 @@ static func _parse_snapshot(data: PackedByteArray) -> Dictionary:
 		return {}
 	if sweep_left > 0.0 and sweep_owner_plus == 0:
 		return {}
-	if bomb_count > Game.DROP_COUNT or zone_count > Game.MAX_SEATS:
+	if bomb_count > Game.MAX_BOMBS or zone_count > Game.MAX_SEATS:
 		return {}
 
-	var fighters: Array = []
-	for slot in count:
+	var fighters: Dictionary = {}
+	for slot in Game.MAX_SEATS:
+		if not (active_mask & (1 << slot)):
+			continue
 		var fd := _read_fighter_dict(r, slot, count)
 		if fd.is_empty():
 			return {}
-		fighters.append(fd)
+		fighters[slot] = fd
 
 	var drops: Array = []
 	for _d in Game.DROP_COUNT:
@@ -246,14 +273,16 @@ static func _parse_snapshot(data: PackedByteArray) -> Dictionary:
 			var b_start := r.vec3()
 			var b_vel := r.vec3()
 			var b_owner := r.u8()
-			var b_mode := r.u8()
+			var b_mode_raw := r.u8()
 			var b_thrown := r.u16()
 			var b_age := r.u16()
-			if not r.ok or b_owner >= count or b_mode > 3 or b_age > roundi(Game.BOMB_FUSE * 60.0) or b_thrown > b_age:
+			var b_safe := (b_mode_raw & 0x80) != 0
+			var b_mode := b_mode_raw & 3
+			if not r.ok or b_owner >= count or (b_mode_raw & 0x7c) != 0 or b_age > roundi(Game.BOMB_FUSE * 60.0) or b_thrown > b_age:
 				return {}
 			bombs.append({
 				"start": b_start, "velocity": b_vel, "owner": b_owner,
-				"mode": b_mode, "thrown_at": b_thrown / 60.0, "age": b_age / 60.0,
+				"mode": b_mode, "safe_owner": b_safe, "thrown_at": b_thrown / 60.0, "age": b_age / 60.0,
 			})
 		for _z in zone_count:
 			var z_kind := r.u8()
@@ -276,6 +305,10 @@ static func _parse_snapshot(data: PackedByteArray) -> Dictionary:
 	return {
 		"count": count,
 		"mode": mode,
+		"active_mask": active_mask,
+		"arena_id": arena_id,
+		"round_index": round_index,
+		"target_score": target_score,
 		"winner": winner_plus - 1,
 		"winning_victim": victim_plus - 1,
 		"sweep_owner": sweep_owner_plus - 1,
@@ -432,6 +465,15 @@ static func apply_snapshot(game: Game, data: PackedByteArray, sweep_id_in: int, 
 	if game.players.size() != Game.MAX_SEATS or game.drops.size() != Game.DROP_COUNT:
 		return {"ok": false}
 
+	game.active_mask = parsed.active_mask
+	game.arena_id = parsed.arena_id
+	game.ruleset.mode = parsed.mode
+	game.ruleset.round_index = parsed.round_index
+	game.ruleset.round_total = 3 if parsed.mode == Game.Mode.HEXTECH else 1
+	game.ruleset.target_score = parsed.target_score
+	game.ruleset.match_duration = 60.0 if (parsed.mode == Game.Mode.HEXTECH and parsed.round_index in [1, 2]) else 120.0
+	game.ruleset.sweep_enabled = not (parsed.mode == Game.Mode.HEXTECH and parsed.round_index in [1, 2])
+	game.ruleset.victory_replay_enabled = game.ruleset.sweep_enabled
 	game.clock = parsed.clock
 	game.countdown = parsed.countdown
 	game.draft_left = parsed.draft_left
@@ -449,7 +491,7 @@ static func apply_snapshot(game: Game, data: PackedByteArray, sweep_id_in: int, 
 
 	for slot in Game.MAX_SEATS:
 		var f := game.players[slot]
-		if slot >= parsed.count:
+		if not parsed.fighters.has(slot):
 			f.active = false
 			continue
 		var d: Dictionary = parsed.fighters[slot]
@@ -579,6 +621,7 @@ static func apply_snapshot(game: Game, data: PackedByteArray, sweep_id_in: int, 
 			b.velocity = bd.velocity
 			b.owner = bd.owner
 			b.mode = bd.mode
+			b.safe_owner = bd.safe_owner
 			b.thrown_at = bd.thrown_at
 			b.reflected_at = bd.thrown_at if b.mode >= 2 else -1.0
 			b.age = bd.age
@@ -600,7 +643,7 @@ static func apply_snapshot(game: Game, data: PackedByteArray, sweep_id_in: int, 
 			z.pulse = zd.pulse
 			z.left = zd.left
 
-	return {"ok": true, "snapshot_sweep_id": next_snapshot_sweep_id}
+	return {"ok": true, "snapshot_sweep_id": next_snapshot_sweep_id, "arena_id": parsed.arena_id}
 
 
 static func pack_sweep(game: Game, sweep_id: int) -> PackedByteArray:
@@ -710,6 +753,7 @@ static func pack_loadouts(game: Game) -> PackedByteArray:
 
 
 static func apply_loadouts(game: Game, data: PackedByteArray) -> bool:
+	AugmentCatalog.ensure_registered()
 	var r := ByteStream.Reader.new(data)
 	var count := r.u8()
 	if not r.ok or count != game.player_count:
@@ -729,3 +773,95 @@ static func apply_loadouts(game: Game, data: PackedByteArray) -> bool:
 		game.players[slot].augments.set_picked(lists[slot])
 		game.players[slot].recompute_stats()
 	return true
+
+
+static func pack_loadouts_from_array(player_count: int, loadouts: Array, visible_mask: int = -1) -> PackedByteArray:
+	var w := ByteStream.Writer.new(64)
+	w.u8(player_count)
+	for slot in player_count:
+		var show := visible_mask < 0 or bool(visible_mask & (1 << slot))
+		var picked: PackedInt32Array = loadouts[slot].picked if show and slot < loadouts.size() and loadouts[slot] != null else PackedInt32Array()
+		w.u8(picked.size())
+		for aug_id in picked:
+			w.u16(aug_id)
+	return w.finish()
+
+
+## Reliable Hextech tournament meta-state packet tailored per viewer slot.
+## Sends only the recipient's own draft offer and picked cards (no peeking!).
+static func pack_hex_state(tournament, viewer_slot: int) -> PackedByteArray:
+	var w := ByteStream.Writer.new(64)
+	w.u8(tournament.stage)
+	w.u8(tournament.round_num)
+	w.f16(tournament.stage_left)
+	w.u8(tournament.confirmed_mask())
+	w.u8(tournament.human_mask)
+	w.u8(tournament.arena_masks[0])
+	w.u8(tournament.arena_masks[1])
+	w.u8(tournament.last_round_winners[0] + 1)
+	w.u8(tournament.last_round_winners[1] + 1)
+	w.u8(tournament.arenas[0].winner + 1)
+	w.u8(tournament.arenas[1].winner + 1)
+	for slot in Game.MAX_SEATS:
+		w.u8(tournament.bonus_points[slot])
+	var has_slot: bool = viewer_slot >= 0 and viewer_slot < tournament.loadouts.size()
+	var picked: PackedInt32Array = tournament.loadouts[viewer_slot].picked if has_slot else PackedInt32Array()
+	var offer: PackedInt32Array = tournament.loadouts[viewer_slot].offer if has_slot else PackedInt32Array()
+	w.u8(picked.size())
+	for aug_id in picked:
+		w.u16(aug_id)
+	w.u8(offer.size())
+	for aug_id in offer:
+		w.u16(aug_id)
+	return w.finish()
+
+
+static func unpack_hex_state(data: PackedByteArray, player_count: int) -> Dictionary:
+	AugmentCatalog.ensure_registered()
+	var r := ByteStream.Reader.new(data)
+	var stage := r.u8()
+	var round_num := r.u8()
+	var stage_left := r.f16()
+	var confirmed_mask := r.u8()
+	var human_mask := r.u8()
+	var mask_a := r.u8()
+	var mask_b := r.u8()
+	var last_w0 := r.u8() - 1
+	var last_w1 := r.u8() - 1
+	var live_w0 := r.u8() - 1
+	var live_w1 := r.u8() - 1
+	var bonus := PackedInt32Array()
+	bonus.resize(Game.MAX_SEATS)
+	for slot in Game.MAX_SEATS:
+		bonus[slot] = r.u8()
+	var picked_n := r.u8()
+	if not r.ok or picked_n > 16:
+		return {}
+	var picked := PackedInt32Array()
+	for _i in picked_n:
+		picked.append(r.u16())
+	var offer_n := r.u8()
+	if not r.ok or offer_n > 8:
+		return {}
+	var offer := PackedInt32Array()
+	for _i in offer_n:
+		offer.append(r.u16())
+	if not r.ok or r.remaining() != 0:
+		return {}
+	if stage > 4 or round_num > 3 or stage_left < 0.0:
+		return {}
+	if last_w0 >= player_count or last_w1 >= player_count or live_w0 >= player_count or live_w1 >= player_count:
+		return {}
+	return {
+		"stage": stage,
+		"round_num": round_num,
+		"stage_left": stage_left,
+		"confirmed_mask": confirmed_mask,
+		"human_mask": human_mask,
+		"arena_masks": PackedInt32Array([mask_a, mask_b]),
+		"last_winners": PackedInt32Array([last_w0, last_w1]),
+		"live_winners": PackedInt32Array([live_w0, live_w1]),
+		"bonus_points": bonus,
+		"picked": picked,
+		"offer": offer,
+	}

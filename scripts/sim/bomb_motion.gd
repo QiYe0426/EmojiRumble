@@ -24,6 +24,7 @@ var end: Vector3
 var velocity: Vector3
 var owner: int
 var mode := HIGH
+var safe_owner := false
 var age := 0.0
 var thrown_at := 0.0
 var reflected_at := -1.0

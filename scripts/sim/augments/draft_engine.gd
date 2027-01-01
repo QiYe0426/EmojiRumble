@@ -49,21 +49,21 @@ class Loadout:
 		return list
 
 
-static func roll_offer(fighter, tier: int, count: int, rng: RandomNumberGenerator, exclude_ids: PackedInt32Array = PackedInt32Array()) -> PackedInt32Array:
+static func roll_offer_for_loadout(loadout: Loadout, skin: int, tier: int, count: int, rng: RandomNumberGenerator, exclude_ids: PackedInt32Array = PackedInt32Array()) -> PackedInt32Array:
 	var pool: Array[int] = []
 	for def in Registry.all():
 		if tier >= 0 and def.tier != tier:
 			continue
 		if def.id in exclude_ids:
 			continue
-		if def.is_eligible(fighter):
+		if def.is_eligible_loadout(loadout, skin):
 			pool.append(def.id)
 	# Fall back across all tiers if a specific tier runs dry.
 	if pool.size() < count and tier >= 0:
 		for def in Registry.all():
 			if def.id in pool or def.id in exclude_ids:
 				continue
-			if def.is_eligible(fighter):
+			if def.is_eligible_loadout(loadout, skin):
 				pool.append(def.id)
 	var result := PackedInt32Array()
 	while result.size() < count and not pool.is_empty():
@@ -71,6 +71,10 @@ static func roll_offer(fighter, tier: int, count: int, rng: RandomNumberGenerato
 		result.append(pool[idx])
 		pool.remove_at(idx)
 	return result
+
+
+static func roll_offer(fighter, tier: int, count: int, rng: RandomNumberGenerator, exclude_ids: PackedInt32Array = PackedInt32Array()) -> PackedInt32Array:
+	return roll_offer_for_loadout(fighter.augments, fighter.skin, tier, count, rng, exclude_ids)
 
 
 static func start_draft(fighters: Array, tier: int, choices: int, rerolls: int, rng: RandomNumberGenerator) -> void:
@@ -81,7 +85,7 @@ static func start_draft(fighters: Array, tier: int, choices: int, rerolls: int, 
 		f.augments.confirmed = false
 		f.augments.offer = roll_offer(f, tier, choices, rng)
 		if not f.human and not f.augments.offer.is_empty():
-			pick(f, f.augments.offer[0])
+			pick(f, f.augments.offer[rng.randi_range(0, f.augments.offer.size() - 1)])
 
 
 static func reroll(fighter, tier: int, choices: int, rng: RandomNumberGenerator) -> bool:

@@ -299,8 +299,8 @@ func predict_punch(game: Rules, user: Rules.Fighter, facing: Vector3) -> void:
 	if direction.is_zero_approx(): return
 	var locked:=user.fist>.103
 	kind=user.strike_kind if locked else Rules.attack_type(user)
-	display_reach=user.strike_reach if locked else Rules.reach_for(user.skin,kind)
-	if is_equal_approx(display_reach,Rules.THROW_RANGE): return
+	display_reach=user.strike_reach if locked else Rules.reach_for_fighter(user,kind)
+	if is_equal_approx(display_reach,user.stats.throw_range): return
 	var start:=origin+Vector3.UP
 	var direct:=not Rules.follows_target(user)
 	var focus:Rules.Fighter
@@ -357,11 +357,11 @@ func update_guide(game: Rules, user: Rules.Fighter, facing: Vector3, distance: f
 			arc_points.append(b.point(i / 18.0))
 		origin = b.end
 		_arc(b.end,Vector3.FORWARD,0.47,PI,0.11,Color("ff6e38"),20)
-		_arc(b.end,Vector3.FORWARD,Rules.BLAST_RADIUS,PI,0.067,Color(1.0,0.84,0.25,0.92),72)
+		_arc(b.end,Vector3.FORWARD,Rules.BLAST_RADIUS * user.stats.bomb_radius_mult,PI,0.067,Color(1.0,0.84,0.25,0.92),72)
 
 func _attack_guide(game: Rules, user: Rules.Fighter) -> void:
-	var grabbing:=is_equal_approx(display_reach,Rules.THROW_RANGE)
-	var half_angle:=deg_to_rad(user.strike_angle if user.fist>.103 else Rules.angle_for(user.skin,kind))
+	var grabbing:=is_equal_approx(display_reach,user.stats.throw_range)
+	var half_angle:=deg_to_rad(user.strike_angle if user.fist>.103 else Rules.angle_for_fighter(user,kind))
 	if grabbing:
 		half_angle=minf(half_angle,acos(Rules.THROW_DOT))
 	var heading := Rules.flat(direction).normalized()
