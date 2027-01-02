@@ -11,6 +11,8 @@ const KICK := 3
 const DT := 1.0/60.0
 const GRAVITY := 24.0
 const ROLL_DRAG := 8.0
+const HIGH_RELEASE := 2.09 # Height of the centre at the end of the overhead throw.
+const LOW_RELEASE := 1.33
 const HIGH_TIME := 57*DT
 const LOW_TIME := 15*DT
 const BOUNCE_LIFT := 5.2
@@ -36,16 +38,18 @@ var _ground := false
 var _bounces := 0
 var _hop_limit := BOUNCE_LIFT
 
-func launch(heading:Vector3, distance:float) -> void:
+# Release height is relative to the feet and excludes the radius. Under a
+# low ceiling the carrier releases lower. Solve vy for the same landing mark.
+func launch(heading:Vector3, distance:float, release_height:float=LOW_RELEASE-RADIUS) -> void:
 	var lift := 0.0
 	var speed_xz := 0.0
 	match mode:
 		HIGH:
-			lift = GRAVITY*HIGH_TIME*0.5-0.88/HIGH_TIME
+			lift = GRAVITY*HIGH_TIME*0.5-release_height/HIGH_TIME
 			# A high throw plants at the first landing, then rebounds vertically.
 			speed_xz = distance/HIGH_TIME
 		LOW:
-			lift = GRAVITY*LOW_TIME*0.5-0.88/LOW_TIME
+			lift = GRAVITY*LOW_TIME*0.5-release_height/LOW_TIME
 			var drag := ROLL_DRAG*LOW_TIME
 			speed_xz = sqrt(drag*drag+2.0*ROLL_DRAG*distance)-drag
 		KICK, BAT:

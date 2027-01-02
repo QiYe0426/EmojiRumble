@@ -1,191 +1,206 @@
 extends Node3D
-## One reusable live bomb per carrier or projectile. The node origin is
-## always the centre of the ball, including during squash and roll.
+## BombView's origin always tracks the authoritative centre. The deformation,
+## spinning shell and handoff are visual offsets only. All warning cues use
+## the original fuse age, never time since this view was created or reused.
 const Game = preload("res://scripts/sim/match.gd")
-const Pickup = preload("res://scripts/objects/pickup_view.gd")
 const Cover = preload("res://scripts/sim/cover.gd")
-static var _shell_mesh: SphereMesh
-static var _paint: Shader
-static var _ember_mesh: ArrayMesh
-static var _shadow_mesh: ArrayMesh
-var _shell := MeshInstance3D.new()
-var _shadow := MeshInstance3D.new()
-var _heat := ShaderMaterial.new()
+const Pickup = preload("res://scripts/objects/pickup_view.gd")
+const Spring = preload("res://scripts/objects/bomb_spring.gd")
+const Burst = preload("res://scripts/objects/bomb_burst.gd")
+const MODEL = preload("res://assets/items/bomb_live.scn")
+const PAINT = preload("res://scripts/objects/bomb_paint.gdshader")
+
+var _shell: MeshInstance3D
 var _fuse: MeshInstance3D
-var _embers: Array[MeshInstance3D] = []
+var _char: MeshInstance3D
+var _flame: MeshInstance3D
+var _embers: MultiMesh
+var _shadow: MeshInstance3D
+var _digits: Array[MeshInstance3D] = []
+var _digit: MeshInstance3D
+var _heat := ShaderMaterial.new()
+var _spring := Spring.new()
 var _spin := Basis.IDENTITY
-var _previous := -1.
-var _launch := -1.
-var _owner := -1
-var _contacts := 0
-var _impact := -1.
 
 
 func _init() -> void:
-	visible=false
-	if not _shell_mesh:
-		_shell_mesh=SphereMesh.new()
-		_shell_mesh.radius=1.
-		_shell_mesh.height=2.
-		_shell_mesh.radial_segments=28
-		_shell_mesh.rings=16
-		_paint=Shader.new()
-		_paint.code="""
-shader_type spatial;
-render_mode diffuse_lambert, specular_schlick_ggx;
-uniform float heat = 0.;
-varying vec3 axis;
-void vertex() {
-	axis = NORMAL;
-}
-void fragment() {
-	// A brass belt, rivets and enamel warning badge make rolling legible.
-	vec3 n = normalize(axis);
-	float y = abs(n.y);
-	float edge = 1.-smoothstep(.020,.034,abs(y-.15));
-	float stud = 1.-smoothstep(.041,.074,length(vec2(y,min(abs(n.x),abs(n.z)))));
-	float badge = 1.-smoothstep(.42,.46,length(n.xy));
-	float dash = max(abs(n.x)-(.054+.032*n.y),abs(n.y-.09)-.166);
-	float sign_mark = min(dash,length(n.xy-vec2(0.,-.204))-.068);
-	float mark = 1.-smoothstep(.0,.020,sign_mark);
-	vec3 iron = mix(vec3(.045,.075,.16),vec3(.15,.20,.31),.5+.5*n.y);
-	iron *= .59+.41*smoothstep(.11,.14,y);
-	vec3 base = mix(iron,vec3(1.,.035,.018),heat);
-	base = mix(base,vec3(1.,.62,.08),max(edge,stud));
-	base = mix(base,vec3(1.,.54,.055),badge);
-	base = mix(base,mix(vec3(.26,.025,.035),vec3(.98,.025,.008),heat),
-		1.-smoothstep(.33,.36,length(n.xy)));
-	base = mix(base,vec3(1.,.98,.83),mark);
-	if (!OUTPUT_IS_SRGB) { base=pow(base,vec3(2.2)); }
-	ALBEDO = base*.88;
-	EMISSION = base*(.26+.48*heat+.28*mark);
-	ROUGHNESS = .26;
-}
-"""
-		var parts:=Pickup.Parts.new()
-		parts.star(Vector3.ZERO,1.,4,Color("#fff68e"))
-		_ember_mesh=parts.finish(true)
-		parts=Pickup.Parts.new()
-		for i in 24:
-			var edge:=Vector3.RIGHT.rotated(Vector3.UP,TAU*i/24.)
-			var next:=Vector3.RIGHT.rotated(Vector3.UP,TAU*(i+1)/24.)
-			parts.tri(Vector3.ZERO,edge,next,Color(.05,.08,.15,.32),Vector3.UP)
-		_shadow_mesh=parts.finish(true)
-	_shell.mesh=_shell_mesh
-	_heat.shader=_paint
-	_shell.material_override=_heat
-	add_child(_shell)
-	_shadow.mesh=_shadow_mesh
-	_shadow.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(_shadow)
-	_fuse=Pickup.make_fuse()
-	add_child(_fuse)
-	for i in 3:
-		var spark:=MeshInstance3D.new()
-		spark.mesh=_ember_mesh
-		spark.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_embers.append(spark)
-		add_child(spark)
+	visible = false
+	var art := MODEL.instantiate()
+	add_child(art)
+	_shell = art.get_node("Shell")
+	_fuse = _shell.get_node("Socket")
+	_char = _fuse.get_node("Char")
+	_flame = art.get_node("Flame")
+	_embers = art.get_node("Embers").multimesh
+	_embers.instance_count = 7
+	_shadow = art.get_node("Shadow")
+	for i in 5:
+		_digits.append(art.get_node("Digit" + str(i + 1)))
+	_heat.shader = PAINT
+	_shell.material_override = _heat
+	_fuse.get_node("Cord").material_override = _heat
+	_char.scale = Vector3.ONE * .033
 
 
-# Integrate a rising beat frequency so the flash stays in phase on pickup,
-# release, reflection and late joins. The last pulse peaks at detonation.
-static func pulse(age:float) -> float:
-	var t:=clampf(age/Game.BOMB_FUSE,0.,1.)
-	var beats:=4.6*t+3.4*t*t*t
-	var flash:=.5+.5*cos(TAU*beats)
-	return flash*flash
+# Integrate .68 -> 2.78 Hz with a growing duty cycle. The casing stays
+# solid red for the last .34 seconds, rather than going dark on impact.
+static func pulse(age: float) -> float:
+	var t := clampf(age / Game.BOMB_FUSE, 0., 1.)
+	var d := t * 5.
+	var threshold := lerpf(.67, -.48, t)
+	var beat := cos(TAU * d * (.68 + d * (.09 + .016 * d)))
+	return maxf(smoothstep(threshold - .13, threshold + .13, beat), smoothstep(4.60, 4.66, d))
 
 
-static func radius(age:float) -> float:
-	return Pickup.BOMB_SIZE*(.968+.074*pulse(age))
+static func radius(age: float) -> float:
+	return Pickup.BOMB_SIZE * (.985 + .027 * pulse(age))
 
 
-func _toward(cam:Camera3D) -> Basis:
-	var v:=cam.global_position-global_position
-	return Basis.looking_at(v,Vector3.UP,true) if v.length_squared()>.0001 and absf(v.normalized().y)<.999 else cam.global_basis
+static func grip_point(actor, age: float, origin: Vector3 = Vector3.INF) -> Vector3:
+	var head: MeshInstance3D = actor.head
+	var forward: Vector3 = actor.rig.global_basis.z.normalized()
+	var right: Vector3 = actor.rig.global_basis.x.normalized()
+	var extent := head.global_basis.transposed().y.length()
+	var flinch := smoothstep(Game.BOMB_FUSE - .56, Game.BOMB_FUSE, age)
+	var catch := .09 * sin(29. * age) * exp(-age * 5.)
+	var lift := extent + radius(age) + .21 + catch + .05 * sin(age * 5.3) - .12 * flinch
+	var center := head.global_position + Vector3.UP * lift + forward * .29 + right * (.025 * flinch * sin(47. * age))
+	var cap := Cover.ceiling(actor.global_position, actor.global_position.y + 1.7)
+	if actor.lifting or center.y + radius(age) > cap:
+		center = head.global_position - forward * lift + Vector3.UP * .12
+	if origin != Vector3.INF and age < .18:
+		var t := smoothstep(0., .18, age)
+		center = origin.lerp(center, t) + (.48 * right + .30 * forward) * sin(PI * t)
+	return center
 
 
-func show_held(actor, age:float, cam:Camera3D) -> void:
-	visible=true
-	_shadow.visible=false
-	_previous=-1.
-	var head:MeshInstance3D=actor.head
-	var extent:=head.global_basis.transposed().y.length()
-	var bob:=.036*sin(age*9.)+.042
-	var lift:=extent+radius(age)+bob
-	var offset:=Vector3.UP*lift
-	# At low ceilings or while lifting a frozen rival, use the back instead.
-	var cap:=Cover.ceiling(actor.global_position,actor.global_position.y+1.7)
-	if actor.lifting or head.global_position.y+lift+radius(age)>cap:
-		offset=-actor.rig.global_basis.z.normalized()*lift+Vector3.UP*.12
-	global_position=head.global_position+offset
-	_spin=_toward(cam)*Basis(Vector3.BACK,.14*sin(age*5.))
-	_draw_fuse(cam,age,.12*cos(age*6.),0.)
+func _toward(cam: Camera3D) -> Basis:
+	var v := cam.global_position - global_position
+	if v.length_squared() < .0001 or absf(v.normalized().y) > .999:
+		return cam.global_basis
+	return Basis.looking_at(v, Vector3.UP, true)
 
 
-func show_projectile(b:Game.Bomb, cam:Camera3D, lead:float=0.) -> void:
-	visible=true
-	var age:=minf(Game.BOMB_FUSE,b.age+lead)
-	var center:=b.position(lead)
-	var travel:=center-global_position
-	var dt:=age-_previous
-	global_position=center
-	var hits:=b.bounces(lead)
-	var rolling:=b.grounded(lead)
-	var speed:=b.speed(lead)
-	# The view pool is compacted on explosion. Reset rotation/history if
-	# this slot has been reused for a different flight.
-	if _owner!=b.owner or _launch!=b.thrown_at or dt<-.001 or dt>.18 or travel.length_squared()>9.:
-		_spin=_toward(cam)
-		_impact=-1.
-	elif dt>0.:
-		var axis:=Vector3.UP.cross(travel)
-		if axis.length_squared()>.000001:
-			var angle:=travel.length()/Pickup.BOMB_SIZE
-			if not rolling:
-				angle=minf(angle,dt*(9. if b.mode>=Game.Bomb.BAT else 6.))
-			_spin=(Basis(axis.normalized(),angle)*_spin).orthonormalized()
-		if hits>_contacts:
-			_impact=age
-	_owner=b.owner
-	_launch=b.thrown_at
-	_previous=age
-	_contacts=hits
-	var squash:=1.-smoothstep(.0,.13,age-_impact)
-	var drag:=clampf(speed.dot(cam.global_basis.x)*.028,-.42,.42)
-	_draw_fuse(cam,age,drag+.26*squash,squash)
-	# A separate contact shadow keeps the height of each hop readable.
-	var floor_y:=Cover.floor_at(center,center.y-Game.BOMB_RADIUS+.06,Game.BOMB_RADIUS)
-	var height:=maxf(0.,center.y-floor_y-Game.BOMB_RADIUS)
-	var normal:=Vector3.UP
-	if floor_y<Game.level(center)+.08:
-		var dx:=Vector3.RIGHT*.08
-		var dz:=Vector3.BACK*.08
-		normal=Vector3(Game.level(center-dx)-Game.level(center+dx),.16,
-			Game.level(center-dz)-Game.level(center+dz)).normalized()
-	_shadow.visible=true
-	_shadow.position=Vector3.UP*(floor_y+.04-center.y)
-	_shadow.basis=Basis(Quaternion(Vector3.UP,normal))*lerpf(.42,.18,smoothstep(0.,3.,height))
+func show_held(actor, age: float, cam: Camera3D, origin: Vector3 = Vector3.INF) -> void:
+	visible = true
+	_shadow.visible = false
+	global_position = grip_point(actor, age, origin)
+	var eye := _toward(cam)
+	var flinch := smoothstep(Game.BOMB_FUSE - .58, Game.BOMB_FUSE, age)
+	var load := .18 * exp(-8. * age) * cos(age * 31.) + .12 * exp(-pow((age - .18) / .05, 2.))
+	var sy := 1. - load + .026 * sin(age * 5.3) + .104 * flinch * sin(age * 19.)
+	var sx := 1. / sqrt(sy)
+	_spin = eye * Basis(Vector3.BACK, .10 * cos(age * 5.3) + .12 * load)
+	_shell.position = Vector3.ZERO
+	_shell.basis = Basis.from_scale(Vector3(sx, sy, sx)) * _spin * radius(age)
+	_burn(cam, eye, age, -INF)
 
 
-func _draw_fuse(cam:Camera3D, age:float, sway:float, squash:float) -> void:
-	var flash:=pulse(age)
-	var hurry:=smoothstep(0.,Game.BOMB_FUSE,age)
-	_heat.set_shader_parameter("heat",lerpf(.045+.17*hurry,1.,flash))
-	var size:=radius(age)
-	var stretch:=1.-.18*squash
-	var width:=size/sqrt(stretch)
-	_shell.basis=Basis.from_scale(Vector3(width,size*stretch,width))*_spin
-	# Keep the lit tip above the silhouette even as the shell rolls.
-	var eye:=_toward(cam)
-	_fuse.basis=eye*Basis(Vector3.BACK,sway+.075*sin(age*29.))* (size/Pickup.BOMB_SIZE)
-	_fuse.position=Vector3.DOWN*(size*.17*squash)
-	var source:=_fuse.transform*Pickup.FUSE_TIP
-	for i in _embers.size():
-		var t:=fposmod(age*(3.+.20*i)+i*.333,1.)
-		var drift:=Vector3((i-1)*.21,.19+.11*(i%2),.03)
-		var scale_by:=.001+(.054+.044*flash+.025*hurry)*sin(t*PI)
-		var ember:=_embers[i]
-		ember.position=source+eye*(drift*t+Vector3.UP*(.11*sin(t*PI)))
-		ember.basis=eye*Basis(Vector3.BACK,TAU*t+i)*scale_by
+func show_projectile(b: Game.Bomb, cam: Camera3D, lead: float = 0., release_origin: Vector3 = Vector3.INF) -> void:
+	visible = true
+	var age := clampf(b.age + lead, b.thrown_at, Game.BOMB_FUSE)
+	var center := b.position(lead)
+	global_position = center
+	var floor_y := Cover.floor_at(center, center.y - Game.BOMB_RADIUS + .06, Game.BOMB_RADIUS)
+	var height := maxf(0., center.y - floor_y)
+	var eye := _toward(cam)
+	_spring.sample(b, age, eye)
+	_spin = _spring.spin
+	_shell.basis = _spring.shape * _spin * radius(age)
+	_shell.position = Vector3.UP * _spring.contact_offset(age, height, radius(age))
+	var elapsed := age - b.thrown_at
+	if release_origin != Vector3.INF and elapsed < .085 and b.mode < Game.Bomb.BAT:
+		_shell.position += (release_origin - b.point(0.)) * (1. - smoothstep(0., .085, elapsed))
+	_burn(cam, eye, age, floor_y - center.y)
+	# Keep a soft contact shadow on the floor, not on a plane in midair.
+	var normal := Vector3.UP
+	if floor_y < Game.level(center) + .08:
+		var dx := Vector3.RIGHT * .08
+		var dz := Vector3.BACK * .08
+		normal = Vector3(Game.level(center - dx) - Game.level(center + dx), .16,
+			Game.level(center - dz) - Game.level(center + dz)).normalized()
+	_shadow.visible = true
+	_shadow.position = Vector3.UP * (floor_y + .035 - center.y)
+	_shadow.basis = Basis(Quaternion(Vector3.UP, normal)) * lerpf(.711, .21, smoothstep(.45, 3.4, height))
+
+
+func _burn(cam: Camera3D, eye: Basis, age: float, floor_y: float) -> void:
+	var u := clampf(1. - age / Game.BOMB_FUSE, 0., 1.)
+	_heat.set_shader_parameter("heat", pulse(age))
+	_heat.set_shader_parameter("cord_left", u)
+	# Match the plait's parameterization in bomb_paint.gdshader. The socket
+	# retracts under load when the cap rolls against the floor.
+	_char.position = Vector3(.208 * u * u * (2.2 - 1.2 * u), .565 + .351 * u - .185 * u * u * u, .022 * sin(PI * u))
+	var tip := _shell.basis * _fuse.basis * _char.position
+	var axis := _shell.basis * _fuse.basis.y
+	var press := clampf((floor_y + .096 - _shell.position.y - tip.y) / maxf(.26, -axis.y), 0., .44)
+	_fuse.position = -_fuse.basis.y * press
+	var spark := _shell.transform * (_fuse.transform * _char.position)
+	var amp := minf(1. + .18 * sin(age * 55.) + .16 * sin(age * 37.), maxf(0., (spark.y - floor_y) * 4.7))
+	_flame.transform = Transform3D(eye * Basis(Vector3.BACK, age * 8.) * maxf(.0001, amp), spark)
+	for i in 7:
+		var t := fposmod(age * (2.9 + .26 * (i % 3)) + i * .381, 1.)
+		var az := TAU * i / 7. + .51 * sin(age * 4. + i)
+		var dir := eye * Vector3(cos(az), sin(az), .27 * sin(i * 4.))
+		var p := spark + dir * (.055 + .222 * t) - Vector3.UP * .055 * t * t
+		var size := Vector3(.052, .016, .016) * maxf(.0001, sin(PI * t))
+		p.y = maxf(p.y, floor_y + size.x + .006)
+		_embers.set_instance_transform(i, Transform3D(eye * Basis(Vector3.BACK, az) * Basis.from_scale(size), p))
+	# A depth-tested counter independent of the rotating shell. Keep it
+	# legible at range, but never reveal a bomb through walls.
+	var left := clampi(ceili(Game.BOMB_FUSE - age - .00001), 1, 5)
+	if _digit != _digits[left - 1]:
+		if _digit:
+			_digit.hide()
+		_digit = _digits[left - 1]
+		_digit.show()
+	var frac := fposmod(age + .00001, 1.)
+	var jump := smoothstep(-.03, .046, frac) * (1. - smoothstep(.046, .26, frac))
+	var distance := cam.global_position.distance_to(global_position)
+	var scale_by := clampf(distance * .078, 1.17, 2.12) * (1. + .182 * jump + .17 * smoothstep(2.92, 4.98, age))
+	_digit.position = _shell.position + eye.y * (.84 + .212 * scale_by + .077 * jump) + eye.z * .20
+	_digit.basis = eye * scale_by
+
+
+static func explode(parent: Node3D, at: Vector3, cam: Camera3D) -> void:
+	# The pool belongs to this match's impact node, not to global state.
+	var pool := parent.get_node_or_null("BombBursts")
+	if not pool:
+		pool = Node3D.new()
+		pool.name = "BombBursts"
+		parent.add_child(pool)
+	var blast: Burst
+	for child: Burst in pool.get_children():
+		if not child.visible:
+			blast = child
+			break
+	if not blast:
+		blast = Burst.new()
+		pool.add_child(blast)
+	blast.play(at, cam, Cover.floor_at(at, at.y + .01, Game.BOMB_RADIUS))
+
+
+# A single explosion may hit all six fighters. Let its open-centred
+# silhouette replace overlapping opaque punch flashes on the impact frame.
+static func covers_hit(parent: Node3D, at: Vector3, radius: float) -> bool:
+	var pool := parent.get_node_or_null("BombBursts")
+	if pool:
+		for blast: Burst in pool.get_children():
+			if blast.visible and blast.age < .08 and blast.global_position.distance_squared_to(at) <= radius * radius:
+				return true
+	return false
+
+
+static func tick_bursts(parent: Node3D, dt: float) -> void:
+	var pool := parent.get_node_or_null("BombBursts")
+	if pool and dt > 0.:
+		for blast: Burst in pool.get_children():
+			if blast.visible:
+				blast.advance(dt)
+
+
+static func clear_bursts(parent: Node3D) -> void:
+	var pool := parent.get_node_or_null("BombBursts")
+	if pool:
+		for blast: Burst in pool.get_children():
+			blast.hide()

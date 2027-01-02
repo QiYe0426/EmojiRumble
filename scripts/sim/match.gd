@@ -1778,15 +1778,15 @@ func _collect_on_contact(d: Drop) -> void:
 		f.held = BOMB
 		f.bomb_age = 0.0
 		f.next_use = 0.22
-		emit_cue(TAKE, d.p + Vector3.UP, f.id, BOMB)
+		emit_cue(TAKE, d.p + Vector3.UP * .82, f.id, BOMB)
 	else:
-		_use_item(f, d.kind)
+		_use_item(f, d.kind, d.p + Vector3.UP * .82)
 
 
 static func bomb_for(f: Fighter, dir: Vector3, length: float, launch: Vector3 = Vector3.INF, reflected_at: float = -1.0) -> Bomb:
 	var b := Bomb.new()
 	b.owner = f.id
-	b.start = f.p + Vector3.UP * 0.88 if launch == Vector3.INF else launch
+	b.start = launch
 	b.age = reflected_at if reflected_at >= 0.0 else f.bomb_age
 	b.thrown_at = b.age
 	if reflected_at >= 0.0:
@@ -1794,7 +1794,12 @@ static func bomb_for(f: Fighter, dir: Vector3, length: float, launch: Vector3 = 
 	else:
 		b.mode = Bomb.HIGH if length >= HIGH_THROW else Bomb.LOW
 		length = clampf(length, 3.0, 13.0)
-	b.launch(flat(dir).normalized(), length)
+	if launch == Vector3.INF:
+		var height := Bomb.LOW_RELEASE
+		if b.mode == Bomb.HIGH and Cover.ceiling(f.p, f.p.y + 1.7) >= f.p.y + Bomb.HIGH_RELEASE + BOMB_RADIUS:
+			height = Bomb.HIGH_RELEASE
+		b.start = f.p + Vector3.UP * (height - BOMB_RADIUS)
+	b.launch(flat(dir).normalized(), length, b.start.y - f.p.y)
 	return b
 
 
@@ -1875,7 +1880,7 @@ func _tick_bombs(dt: float) -> void:
 				return
 
 
-func _use_item(f: Fighter, pickup: int = -1) -> void:
+func _use_item(f: Fighter, pickup: int = -1, source: Vector3 = Vector3.INF) -> void:
 	var kind := f.held if pickup < 0 else pickup
 	if kind != BOMB and not can_collect(f, kind):
 		return
@@ -1894,7 +1899,7 @@ func _use_item(f: Fighter, pickup: int = -1) -> void:
 			f.shield = 0.0
 	if pickup < 0:
 		f.held = -1
-	emit_cue(USE_ITEM, f.p + Vector3.UP, f.id, kind)
+	emit_cue(USE_ITEM, source if source.is_finite() else f.p + Vector3.UP, f.id, kind)
 	combat.fire_action_hooks(f, TraitHook.ActionKind.USE_ITEM)
 
 

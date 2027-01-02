@@ -5,6 +5,7 @@ extends RefCounted
 const Game = preload("res://scripts/sim/match.gd")
 const Face = preload("res://scripts/fighter/fighter_view.gd")
 const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
+const BombView = preload("res://scripts/objects/bomb_view.gd")
 const Pickup = preload("res://scripts/objects/pickup_view.gd")
 const Victory = preload("res://scripts/replay/victory_director.gd")
 const Room = preload("res://scripts/net/room.gd")
@@ -103,6 +104,7 @@ func dispatch(w, cue: int, at: Vector3, who: int, value: int, victim: int) -> vo
 	if cue in [Game.WINDUP, Game.SPECIAL, Game.FROST_FAN]:
 		direction = Game.skill_axis(f)
 	var contact := at
+	var blast_contact := cue == Game.HIT and BombView.covers_hit(w.impact, at, Game.BLAST_RADIUS * f.stats.bomb_radius_mult + .08)
 	if cue == Game.HIT and victim >= 0:
 		var target := game.players[victim]
 		var launch := not Game.armored(target) and (target.v.length() > 28.0 or target.hp >= 120)
@@ -112,7 +114,7 @@ func dispatch(w, cue: int, at: Vector3, who: int, value: int, victim: int) -> vo
 		if not axis.is_zero_approx():
 			direction = axis.normalized()
 		contact -= (at - f.p - Vector3.UP).normalized() * .62
-		if force >= 2:
+		if force >= 2 and not blast_contact:
 			sound = "heavy"
 			if involved and seen:
 				w.hit_frame.punch(contact, Face.tint(f.skin), 1.0 if launch else .78, .32 if launch else .22)
@@ -126,8 +128,23 @@ func dispatch(w, cue: int, at: Vector3, who: int, value: int, victim: int) -> vo
 		sound = "vortex"
 	if sound != "" and (involved or close or cue in [Game.BOOM, Game.SPECIAL, Game.KNOCKOUT]):
 		w.audio.play_cue(sound, volume)
-	if seen and cue <= Game.ICE_FORM:
-		w.impact.burst(cue, contact, who, value, direction, victim, force)
+	if seen:
+		match cue:
+			Game.TAKE:
+				if value == Game.BOMB:
+					w.bomb_gestures[who].take(at)
+			Game.USE_ITEM:
+				if value in [Game.BOLT, Game.HEART]:
+					w.charges[who].take(value, at)
+				elif value == Game.HAMMER:
+					w.hammers[who].take(at)
+			Game.SWING:
+				if value == 2:
+					w.hammers[who].strike()
+			Game.BOOM:
+				BombView.explode(w.impact, at, w.camera)
+		if cue <= Game.ICE_FORM and cue != Game.BOOM and not blast_contact:
+			w.impact.burst(cue, contact, who, value, direction, victim, force)
 	if seen and cue == Game.PIERCE and value > 0 and involved:
 		w.hit_frame.punch(at, Face.tint(1), .61, .17)
 	if seen and (involved or close):

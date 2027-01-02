@@ -893,19 +893,6 @@ func _draw_cue(c: Cue, t: float) -> void:
 				hue = Color("#bfff52")
 				span = 0.47
 			_contact(p+_eye*0.72,t,span,hue,c.phase,heavy)
-		Rules.BOOM:
-			_radius(p - Vector3.UP*0.60, lerpf(0.70,Rules.BLAST_RADIUS,minf(1.0,go*1.6)), Color("#ff6121"), k)
-			_ground_burst(p-Vector3.UP*.49,t,Rules.BLAST_RADIUS*.88,Color("#fa6020"),c.phase,true)
-			var blast := (1.10+1.32*go)
-			_stamp(HALATION,p,_right*blast*1.53,_up*blast,GOLD,k)
-			_stamp(BURST,p,_right*blast,_up*blast,Color("#ff5823"),k,c.phase,go*.73)
-			_scatter(p,_up,1.31,GOLD,t,c.phase,true,_weight<.48)
-			for i in 8:
-				var a := TAU*i/8.+c.phase
-				var jet := (_right*cos(a)+_up*sin(a))
-				var point := p+jet*blast*.71+_up*go*.27
-				_stamp(FLARE,point,jet*(.92-.56*t),_eye.cross(jet)*.41,Color("#fb3a05"),k,k*12.+i)
-			_contact(p+_eye*0.45,t,1.18,Color("#ff6121"),c.phase,true)
 		Rules.THROW:
 			# Lift through a pair of crescents along the enemy's flight.
 			for handed: int in [-1,1]:

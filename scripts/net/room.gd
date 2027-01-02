@@ -24,6 +24,9 @@ const POINT_STEP := 0x2000
 const POINT_UPPER := 0x3000
 const POINT_ACTIONS := [POINT_TORNADO,POINT_STEP,POINT_UPPER]
 const ICE_FRAME_BITS := 0xf120
+# The LAN transport must also deliver one-shot item gestures between snapshots.
+const ORDERED_CUES := [Game.WINDUP, Game.SPECIAL, Game.FROST_FAN, Game.PIERCE,
+	Game.SKILL_RESULT, Game.KNOCKOUT, Game.MILESTONE, Game.TAKE, Game.USE_ITEM, Game.BOOM]
 const FACING_CUES := [Game.SWING, Game.SPECIAL, Game.FROST_FAN,
 	Game.THROW, Game.SLAM, Game.REFLECT, Game.LUNGE, Game.WINDUP, Game.PIERCE,
 	Game.ICE_GRAB, Game.ICE_THROW, Game.ICE_FORM]
@@ -1069,7 +1072,7 @@ func _on_tournament_effect(arena_idx: int, cue: int, at: Vector3, who: int, valu
 			effect.emit(cue, at, who, value, victim)
 		elif online:
 			_relay.send(Online.event(round_id, cue, at, who, value, heading, victim, pitch, peer_id))
-		elif cue in [Game.WINDUP, Game.SPECIAL, Game.FROST_FAN, Game.PIERCE, Game.SKILL_RESULT, Game.KNOCKOUT, Game.MILESTONE]:
+		elif cue in ORDERED_CUES:
 			_ordered_event.rpc_id(peer_id, round_id, cue, at, who, value, heading, victim, pitch)
 		else:
 			_cue.rpc_id(peer_id, round_id, cue, at, who, value, heading, victim, pitch)
@@ -1267,7 +1270,7 @@ func send_effect(cue: int, at: Vector3, who: int, value: int, victim: int=-1) ->
 			heading = Vector2(direction.x, direction.z)
 		if online:
 			_relay.send(Online.event(round_id, cue, at, who, value, heading, victim,pitch))
-		elif cue in [Game.WINDUP, Game.SPECIAL, Game.FROST_FAN, Game.PIERCE, Game.SKILL_RESULT, Game.KNOCKOUT, Game.MILESTONE]:
+		elif cue in ORDERED_CUES:
 			_ordered_event.rpc(round_id, cue, at, who, value, heading, victim,pitch)
 		else:
 			_cue.rpc(round_id, cue, at, who, value, heading, victim,pitch)

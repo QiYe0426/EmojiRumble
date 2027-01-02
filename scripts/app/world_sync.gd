@@ -8,6 +8,7 @@ const Cover = preload("res://scripts/sim/cover.gd")
 const Face = preload("res://scripts/fighter/fighter_view.gd")
 const PoseInput = preload("res://scripts/fighter/pose_input.gd")
 const Pickup = preload("res://scripts/objects/pickup_view.gd")
+const HammerView = preload("res://scripts/objects/hammer_view.gd")
 const BombView = preload("res://scripts/objects/bomb_view.gd")
 const Poison = preload("res://scripts/objects/poison_view.gd")
 const Room = preload("res://scripts/net/room.gd")
@@ -43,7 +44,20 @@ func _init() -> void:
 	_reaction_remaining.resize(Game.COUNT)
 
 
+func reset_items(w) -> void:
+	BombView.clear_bursts(w.impact)
+	for i in Game.COUNT:
+		_reset_hands(w, i)
+
+
+func _reset_hands(w, i: int) -> void:
+	w.charges[i].reset()
+	w.hammers[i].reset()
+	w.bomb_gestures[i].reset()
+
+
 func reset_combat(w) -> void:
+	reset_items(w)
 	_seen_blink.fill(0)
 	w.vortex_view.reset()
 	for focus in w.ice_foci:
@@ -235,7 +249,8 @@ func update(w, dt: float) -> void:
 		_sync_fighter(w, f, viewer, first_snapshot, subframe, dt)
 	_finish_gloves(w, dt, subframe)
 	_sync_clouds(w, dt)
-	_sync_drops_and_hazards(w, viewer)
+	_sync_drops_and_hazards(w, viewer, dt)
+	BombView.tick_bursts(w.impact, dt)
 
 
 func _sync_fighter(w, f: Game.Fighter, viewer: Game.Fighter, first_snapshot: bool, subframe: float, dt: float) -> void:
@@ -284,7 +299,11 @@ func _sync_fighter(w, f: Game.Fighter, viewer: Game.Fighter, first_snapshot: boo
 	w.shadows[f.id].visible = a.visible and f.ledge == 0 and Game.flat(f.p).length() < Land.RADIUS
 	if f.id == viewer_id:
 		w.focus_ring.visible = w.shadows[f.id].visible and not spectating
-	w.hammers[f.id].visible = f.hammer > 0 and a.visible and f.ledge == 0 and f.frozen <= 0 and f.carrying < 0
+	var swinging_hammer := f.strike_kind == 2 and f.fist > 0.
+	var equipped := (f.hammer > 0. or swinging_hammer) and a.visible and f.ledge == 0 and f.frozen <= 0 and f.carrying < 0
+	if w.hammers[f.id].visible and not equipped:
+		w.hammers[f.id].reset()
+	w.hammers[f.id].visible = equipped
 	var streak = w.exits[f.id]
 	streak.visible = false
 	if not a.visible:
@@ -454,9 +473,10 @@ func _finish_gloves(w, dt: float, subframe: float) -> void:
 	var game: Game = w.game
 	for f in game.players:
 		if not f.active or f.dead > 0. or concealed(w, f) or not w.avatars[f.id].visible:
+			_reset_hands(w, f.id)
 			continue
 		var a: Face = w.avatars[f.id]
-		var tool: Node3D = w.hammers[f.id]
+		var tool = w.hammers[f.id]
 		var between := subframe if f.hitstop <= 0. else .0
 		var fist := _swing[f.id].x
 		var rocket := _swing[f.id].y
@@ -477,16 +497,16 @@ func _finish_gloves(w, dt: float, subframe: float) -> void:
 			origin.y = a.position.y + .25
 			bend = Vector3(.30 * f.hand, .22, .04)
 		var tip := a.foot_position(f.hand) if kicking else a.fist_position(f.hand)
-		w.ink.sample(f.id, origin, tip, forward, f.hand, maxf(fist, rocket), strong, dt, bend, a.head_world_position(), f.skin)
+		var strength := maxf(fist, rocket)
+		if f.strike_kind == 2 and f.fist > 0. and not kicking:
+			strength = rocket # The hammer carries its own two trails.
+		w.ink.sample(f.id, origin, tip, forward, f.hand, strength, strong, dt, bend, a.head_world_position(), f.skin)
 		if tool.visible:
-			var swap := 1.0 - smoothstep(0.0, Game.RETURN_TIME, maxf(0.0, f.fist - between))
-			var grip := a.fist_position(f.hand).lerp(a.fist_position(-f.hand), swap)
-			grip += Vector3.UP * (1.14 * sin(PI * swap))
-			var side := Vector3(forward.z, 0, -forward.x) * f.hand * (1.0 - 2.0 * swap)
-			var shaft := (Vector3.UP * (1.2 - fist) + side * 0.64 + forward * (1.2 * fist - 0.18 - f.power)).normalized()
-			tool.position = grip + shaft * 0.50
-			tool.basis = Basis(Quaternion(Vector3(1, 1, 0).normalized(), shaft))
-			tool.scale = Vector3.ONE * 1.28 * f.stats.body_scale
+			tool.sample(a, f, forward, dt, between)
+		var charge = w.charges[f.id]
+		charge.sample(a, f, dt)
+		w.bomb_gestures[f.id].sample(a, f, game, HammerView.occupied_hand(f), charge.occupied_hand())
+		charge.fit_charge(a)
 
 
 func _sync_clouds(w, dt: float) -> void:
@@ -507,7 +527,7 @@ func _sync_clouds(w, dt: float) -> void:
 			field.update_clouds(game, dt, owner)
 
 
-func _sync_drops_and_hazards(w, viewer: Game.Fighter) -> void:
+func _sync_drops_and_hazards(w, viewer: Game.Fighter, dt: float) -> void:
 	var game: Game = w.game
 	for i in w.goodies.size():
 		var d = game.drops[i]
@@ -518,6 +538,8 @@ func _sync_drops_and_hazards(w, viewer: Game.Fighter) -> void:
 			view.visible = true
 			view.position = d.p
 			view.setup(d.kind, surface_normal(d.p))
+		if view.visible:
+			view.advance(dt)
 	w.ensure_bomb_pool(game.bombs.size())
 	for i in w.projectiles.size():
 		if i >= game.bombs.size():
@@ -574,14 +596,14 @@ func update_camera_props(w, f: Game.Fighter, inside: bool, ice_tip: Vector3, ice
 		var lead := minf(_snapshot_time, 1. / 30.) if w.room.mode == Room.GUEST else 0.0
 		var bomb = game.bombs[i]
 		if game.visible_to(f, bomb.position(lead)):
-			w.projectiles[i].show_projectile(bomb, cam, lead)
+			w.projectiles[i].show_projectile(bomb, cam, lead, w.bomb_gestures[bomb.owner].release_origin(bomb))
 		else:
 			w.projectiles[i].hide()
 	for player in game.players:
 		var held: BombView = w.held_bombs[player.id]
 		held.visible = player.active and player.dead <= 0. and player.held == Game.BOMB and not concealed(w, player) and game.visible_to(f, player.p) and not (player == f and inside)
 		if held.visible:
-			held.show_held(w.avatars[player.id], player.bomb_age, cam)
+			held.show_held(w.avatars[player.id], player.bomb_age, cam, w.bomb_gestures[player.id].pickup)
 
 
 static func _warning_ring(node: MeshInstance3D, location: Vector3, radius: float = Game.BLAST_RADIUS) -> void:

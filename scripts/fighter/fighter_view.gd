@@ -17,6 +17,7 @@ var stroke := StrikePose.new()
 var _dive_age := 0.0
 var wall_stun := 0.0
 var bolt := 0.0
+var uses_charge_view := false
 var paralysis := 0.0
 var _shock_glow := 0.0
 var _armor := 0.0
@@ -327,6 +328,13 @@ func setup(skin: int) -> void:
 
 func fist_position(hand: int) -> Vector3:
 	return _fists[1 if hand > 0 else 0].global_position
+
+
+# Applied after the normal animation sample. The next pose restores both
+# hands even if the item is consumed, dropped or interrupted by an attack.
+func set_item_hand(hand: int, world_position: Vector3, weight := 1.) -> void:
+	var glove := _fists[1 if hand > 0 else 0]
+	glove.global_position = glove.global_position.lerp(world_position, clampf(weight, 0., 1.))
 
 
 func foot_position(hand: int) -> Vector3:
@@ -1122,7 +1130,7 @@ func _apply_action_overlays(pose: PoseInput) -> void:
 		SkillReaction.thaw(self, _thaw, s.squint, s.flash)
 	if _halo.visible:
 		_align_charge(s.draw_hand, true)
-	_signals.electricity(bolt > 0., paralysis, s.real_dt, _fists[0].position, _fists[1].position)
+	_signals.electricity(bolt > 0. and not uses_charge_view, paralysis, s.real_dt, _fists[0].position, _fists[1].position)
 	var signal_hand := pose.hand if pose.cast_pending else s.draw_hand
 	_signals.sample(_head.position, _fists[1 if signal_hand > 0 else 0].position, tint(_last_skin),
 		signal_hand, recovery, s.ready_dive if pose.diving and pose.dive_windup > 0. else 0., s.armor, s.pull if pose.preparing else .0,

@@ -11,6 +11,9 @@ const HexTournament = preload("res://scripts/sim/hex_tournament.gd")
 const Face = preload("res://scripts/fighter/fighter_view.gd")
 const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
 const PoseInput = preload("res://scripts/fighter/pose_input.gd")
+const ChargeView = preload("res://scripts/objects/charge_view.gd")
+const HammerView = preload("res://scripts/objects/hammer_view.gd")
+const BombGesture = preload("res://scripts/objects/bomb_gesture.gd")
 const BombView = preload("res://scripts/objects/bomb_view.gd")
 const Victory = preload("res://scripts/replay/victory_director.gd")
 const SweepCut = preload("res://scripts/replay/sweep_cut.gd")
@@ -71,7 +74,9 @@ var input_ctrl := InputController.new()
 
 var avatars: Array[Face] = []
 var shadows: Array[MeshInstance3D] = []
-var hammers: Array[Node3D] = []
+var hammers: Array[HammerView] = []
+var charges: Array[ChargeView] = []
+var bomb_gestures: Array[BombGesture] = []
 var goodies: Array[Pickup] = []
 var projectiles: Array[BombView] = []
 var held_bombs: Array[BombView] = []
@@ -265,7 +270,12 @@ func _build_scene_tree() -> void:
 		add_child(streak)
 		exits.append(streak)
 		shadows.append(_disc(0.66, Color(0.065, 0.116, 0.17, 0.32), false))
-		var tool := Pickup.make_icon(3)
+		var charge := ChargeView.new()
+		view.rig.add_child(charge)
+		view.uses_charge_view = true
+		charges.append(charge)
+		bomb_gestures.append(BombGesture.new())
+		var tool := HammerView.new()
 		add_child(tool)
 		hammers.append(tool)
 	for i in Game.DROP_COUNT:
@@ -500,6 +510,7 @@ func _on_hex_state_updated() -> void:
 		guide.visible = false
 		telegraph.visible = false
 		if changed:
+			world_sync.reset_items(self)
 			vortex_view.reset()
 			audio.play_cue("pickup" if stage == HexTournament.Stage.DRAFT else "go", 0.72)
 	elif stage == HexTournament.Stage.FIGHT:
@@ -1328,6 +1339,7 @@ func _tick_match_presentation(dt: float) -> void:
 	var showing_victory := game.winner >= 0 and game.ruleset.victory_replay_enabled and finale <= 0.
 	if showing_victory:
 		if victory.winner < 0:
+			world_sync.reset_items(self)
 			for actor in avatars:
 				actor.set_stealth(false)
 				actor.set_rig_visible(true)
