@@ -18,7 +18,109 @@ uniform vec4 suction;
 uniform float reach_extra;
 uniform mat4 world_to_head;
 
+// xy is scale around the print's pivot, zw is its offset on the face.
+// UV2.x is zero on the body, ice, heart props and the unanimated skin marks.
+uniform vec4 eye_l = vec4(1.,1.,0.,0.);
+uniform vec4 eye_r = vec4(1.,1.,0.,0.);
+uniform vec4 lip = vec4(1.,1.,0.,0.);
+uniform vec4 accent = vec4(1.,1.,0.,0.);
+uniform vec4 cant = vec4(0.);
+uniform float bow;
+// xy rotates each brow about its own center. zw lifts it without the eyelid.
+uniform vec4 brows = vec4(0.);
+// Independent curvature on the two eyelids and two mouth corners.
+uniform vec4 curl = vec4(0.);
+// xyz = lateral, vertical and angular spring displacement. w = peel / side.
+uniform vec4 ink_dark = vec4(0.);
+uniform vec4 ink_edge = vec4(0.);
+uniform mat4 ink_flight;
+// xy = far width and height, zw = near width and height.
+uniform vec4 ink_shape = vec4(1.);
+uniform float ink_fraction : hint_range(0.,1.) = .5;
+
 void vertex() {
+	if (part == 3 && UV2.x > .5) {
+		bool mouth = UV2.x > 2.5 && UV2.x < 3.5;
+		vec4 move = UV2.x < 1.5 ? eye_l : (UV2.x < 2.5 ? eye_r : (mouth ? lip : accent));
+		float angle = UV2.x < 1.5 ? cant.x : (UV2.x < 2.5 ? cant.y : (mouth ? cant.z : cant.w));
+		if (UV2.x > 6.5) {
+			move = UV2.x < 7.5 ? eye_l : eye_r;
+			angle = UV2.x < 7.5 ? cant.x : cant.y;
+		} else if (UV2.x > 4.5) {
+			bool left_brow = UV2.x < 5.5;
+			move = vec4(1.,1.,0.,left_brow ? brows.z : brows.w);
+			angle = left_brow ? brows.x : brows.y;
+		}
+		vec2 xy = (VERTEX.xy-UV)*move.xy;
+		if (mouth) {
+			xy.y += (bow + (xy.x < 0. ? curl.z : curl.w))*xy.x*xy.x;
+		} else if (UV2.x < 2.5) {
+			xy.y += (UV2.x < 1.5 ? curl.x : curl.y)*xy.x*xy.x;
+		}
+		float a = cos(angle);
+		float b = sin(angle);
+		xy = mat2(vec2(a,b),vec2(-b,a))*xy + UV + move.zw;
+		// Keep every paint layer at its authored radius even when the jaw stretches.
+		float radius = length(VERTEX);
+		xy *= min(1., .964/max(.001,length(xy)));
+		VERTEX = vec3(xy,sqrt(max(.001,radius*radius-dot(xy,xy))));
+		if (UV2.y > .5) {
+			bool prism = UV2.y > 1.5;
+			vec3 offset = prism ? ink_edge.xyz : ink_dark.xyz;
+			float gain = mouth ? 1.07 : (UV2.x > 4.5 ? .72 : .93);
+			vec3 axis = vec3(-offset.y,offset.x,offset.z)*gain;
+			vec3 p = VERTEX;
+			// Small changes around each feature as its shadow springs back.
+			vec2 rest = prism ? vec2(-.014,-.039) : vec2(-.008,-.021);
+			vec2 travel = abs(offset.xy-rest);
+			float stretch = clamp(.82*travel.x-.68*travel.y,-.12,.12);
+			vec3 stamp = p;
+			stamp.xy += (p.xy-UV-move.zw)*vec2(stretch,-.8*stretch);
+			vec3 tangent = cross(axis,stamp);
+			VERTEX = normalize(stamp+tangent+.5*cross(axis,tangent))*(prism ? 1.0021 : 1.0039);
+			if (UV2.x > 6.5) { VERTEX *= .74; }
+			if (ink_dark.w > 0.) {
+				// Keep the original long throw. The shorter echo travels a
+				// fraction of the way from the front print to the far silhouette.
+				float lift = ink_dark.w;
+				vec3 rim = vec3(.122*ink_edge.w,-.073,-.38);
+				vec3 pivot = vec3(0.,-.04,.86);
+				vec3 shape = p-pivot;
+				shape.xy *= prism ? ink_shape.zw : ink_shape.xy;
+				vec3 airborne = (ink_flight*vec4(pivot+shape+rim,1.)).xyz;
+				if (!prism) {
+					VERTEX = mix(VERTEX,airborne,lift);
+				} else {
+					vec3 center = (ink_flight*vec4(rim+pivot,1.)).xyz;
+					vec3 near_center = mix(pivot,center,ink_fraction);
+					vec3 target = near_center+(airborne-center)*.70;
+					vec3 q = mix(VERTEX,target,lift);
+					// Lift the short echo to the cheek along the viewing ray.
+					// Limit this correction to front views to avoid drawing on the back.
+					vec3 front = normalize(ink_flight[2].xyz);
+					vec3 eye = normalize(inverse(mat3(MODELVIEW_MATRIX))[2]);
+					front = normalize(mix(front,eye,smoothstep(.26,.77,dot(eye,front))));
+					float z = dot(q,front);
+					vec3 on_plane = q-z*front;
+					float r2 = dot(on_plane,on_plane);
+					float depth2 = 1.0021*1.0021-r2;
+					float surface = sqrt(max(0.,depth2));
+					// Continue along the tangent near the rim so the outline
+					// doesn't fold over as the print leaves the curved cheek.
+					if (depth2 < .49) {
+						surface = mix(surface,(.49+depth2)/1.4,lift);
+					}
+					if (UV2.x > 6.5) {
+						// The real heart props cover these stencils before release.
+						surface = (surface+.026)*smoothstep(.075,.39,lift);
+					}
+					VERTEX = q+front*max(0.,surface-z);
+					vec3 pigment = mix(COLOR.rgb,vec3(.145,.084,.235),.24);
+					COLOR.rgb = mix(COLOR.rgb,mix(pigment,midtone.rgb,.21),lift);
+				}
+			}
+		}
+	}
 	if (suction.w > 0.) {
 		// Move eyes, rear emblem and accessories in the same space as the
 		// sphere so the rift can't pull the surface out from under them.

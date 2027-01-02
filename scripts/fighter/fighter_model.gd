@@ -4,9 +4,11 @@ extends RefCounted
 ## part of a face (including a detached prop) on exactly the same frame.
 
 const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
+const FaceActing = preload("res://scripts/fighter/face_acting.gd")
 const Style = preload("res://scripts/fighter/fighter_style.gd")
 
 var root: Node3D
+var face: FaceActing
 var head: MeshInstance3D
 var ink: ShaderMaterial
 var fists: Array[MeshInstance3D]
@@ -42,6 +44,7 @@ func _init(skin: int, paints: Array[ShaderMaterial]) -> void:
 	shoes = [root.get_node("PuffL"), root.get_node("PuffR")]
 	parts = [head, fists[0], fists[1], shoes[0], shoes[1]]
 	ink = Style.apply(root, paints, head)
+	face = FaceActing.new(head, skin, paints[3])
 	# The arena renders a physical, carryable ice block of its own.
 	for node in root.get_children():
 		if String(node.name).begins_with("Ice"):
@@ -67,6 +70,7 @@ func seek(label: StringName, at: float) -> void:
 		player.play(clip)
 	time = clampf(at, 0., player.current_animation_length - .00001)
 	player.seek(time, true)
+	face.sample(clip,time)
 	effects.transform = Transform3D.IDENTITY
 	for node in _switches:
 		node.visible = node.scale.length_squared() > .000001

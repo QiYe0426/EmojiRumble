@@ -211,6 +211,7 @@ var _stored_hand := 0
 var _last_hurt := 0.0
 var _hurt_peak := 0.0
 var _hurt_age := 0.0
+var _frost_age := 0.0
 var _kick_age := 0.0
 var _last_kick := 0.0
 var _jolt_age := 0.0
@@ -624,6 +625,7 @@ func _ground_slope() -> Vector3:
 
 func reset_reaction() -> void:
 	reset_wall_pose()
+	_frost_age = 0.
 	_ice_frame=false
 	_thaw=null
 	_held_pose=false
@@ -640,6 +642,8 @@ func adopt_frozen_pose(other:Node3D) -> void:
 	set_pull(Vector3.ZERO, 0., false)
 	apply_pose(PoseInput.idle(0., other.rig.basis.z))
 	model.seek(other.model.clip, other.model.time)
+	_frost_age = other._frost_age
+	model.face.frozen(_frost_age)
 	_rig.transform = other.rig.transform
 	_head.transform = other.head.transform
 	for i in 2:
@@ -691,6 +695,16 @@ func apply_pose(pose: PoseInput) -> void:
 		_halo.hide()
 		_charge_time = 0.
 	_apply_action_overlays(pose)
+	# An attack, a wall stun or a custom grip can own the limbs at impact.
+	# Use the same hurt fraction as the Hit clip, without re-seeking the rig.
+	if pose.frozen:
+		model.face.frozen(_frost_age)
+	elif pose.hurt > 0. and not pose.showcase and model.clip != &"Hit":
+		var fraction := clampf(1. - pose.hurt / maxf(_hurt_peak, .001), 0., 1.)
+		if fraction < .84:
+			model.face.impact(fraction)
+	if pose.hurt > 0. and not pose.showcase and not pose.frozen:
+		model.face.ink.align(_frame.hit_axis.x)
 	_update_pull_space()
 
 
@@ -713,8 +727,12 @@ func _update_freeze_and_thaw(pose: PoseInput) -> bool:
 	# Freeze only the local rig. The root can still slide, be carried or fly
 	# with its block. A thaw or a new freeze supersedes any older hitstop.
 	if pose.frozen and _ice_frame:
-		# Holding attack continues to build power in the block. Only the
-		# charge indicator changes, never the frozen glove or its pose.
+		# Only the ink, attached hearts and charge indicator keep moving.
+		# Simulation delta is zero in a block. Respect replay speed and pause.
+		var dt := pose.render_dt if pose.render_dt >= 0. else pose.delta
+		if dt > 0. and not pose.hitstop:
+			_frost_age += dt
+			model.face.frozen(_frost_age)
 		if pose.power != _stored_power:
 			_stored_power = pose.power
 			_stored_hand = -pose.hand
@@ -735,6 +753,7 @@ func _update_freeze_and_thaw(pose: PoseInput) -> bool:
 		_thaw = null
 		_flash = -1.
 	if pose.frozen != _ice_frame:
+		_frost_age = 0.
 		_ice_frame = pose.frozen
 		_held_pose = false
 	# Sample the contact pose once, then hold every transform and shader clock.
@@ -1098,7 +1117,7 @@ func _apply_action_overlays(pose: PoseInput) -> void:
 		# frame. Only the free arm casts, including through hit stop.
 		if s.charging:
 			stroke.apply(self, _last_skin, s.draw_hand, s.pull, 0.0, false, 0.0)
-		if s.charging or _last_skin in [Visuals.HeroRegistry.Id.DEVIL, Visuals.HeroRegistry.Id.RAGE]:
+		if s.charging or _last_skin in [Rules.HeroRegistry.Id.DEVIL, Rules.HeroRegistry.Id.RAGE]:
 			SkillPose.apply(self, _last_skin, pose.cast_progress, pose.hand, s.charging, pose.cast_pitch)
 	elif stroke.kicking and (s.strike > 0. or pose.windup > 0.):
 		stroke.kick_ball(self, pose.hand, pose.windup, s.strike, _returning, _rig.basis.transposed() * pose.contact_point)

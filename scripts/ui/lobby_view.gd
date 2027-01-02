@@ -4,6 +4,7 @@ extends RefCounted
 const Game = preload("res://scripts/sim/match.gd")
 const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
 const FighterStyle = preload("res://scripts/fighter/fighter_style.gd")
+const FaceActing = preload("res://scripts/fighter/face_acting.gd")
 const Room = preload("res://scripts/net/room.gd")
 
 const IslandSkin = preload("res://scripts/ui/island_skin.gd")
@@ -19,6 +20,7 @@ const COLS := 3
 
 var _preview: SubViewport
 var _actor: Node3D
+var _portrait: FaceActing
 var _preview_skin := -1
 var _animated_parts: Array[Node3D] = []
 
@@ -51,6 +53,7 @@ func clear_preview() -> void:
 		_preview.queue_free()
 		_preview = null
 		_actor = null
+		_portrait = null
 		_preview_skin = -1
 		_animated_parts.clear()
 
@@ -78,7 +81,9 @@ func _preview_texture(ui, skin: int) -> Texture2D:
 		if _actor:
 			_actor.free()
 		_actor = Visuals.model(skin).instantiate()
-		FighterStyle.style_preview(_actor)
+		var paints := FighterStyle.make_paints()
+		FighterStyle.apply(_actor, paints, _actor.get_node("Bounce/Sunshine"))
+		_portrait = FaceActing.new(_actor.get_node("Bounce"), skin, paints[3])
 		_preview.add_child(_actor)
 		var player: AnimationPlayer = _actor.get_node("AnimationPlayer")
 		player.animation_set_next(&"Trick", &"Signature")
@@ -88,6 +93,8 @@ func _preview_texture(ui, skin: int) -> Texture2D:
 		player.play(&"Trick")
 		player.advance(0.)
 		_animated_parts = FighterStyle.switches(_actor, player.get_animation(&"Trick"), false)
+	var animation: AnimationPlayer = _actor.get_node("AnimationPlayer")
+	_portrait.sample(animation.current_animation, animation.current_animation_position)
 	for part in _animated_parts:
 		part.visible = part.scale.length_squared() > .000001
 	return _preview.get_texture()

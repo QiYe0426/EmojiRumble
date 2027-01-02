@@ -6,7 +6,7 @@ extends "res://scripts/fighter/fighter_model.gd"
 const Pose = preload("res://scripts/fighter/pose_input.gd")
 const Strike = preload("res://scripts/fighter/strike_pose.gd")
 const Game = preload("res://scripts/sim/match.gd")
-const Id = Visuals.HeroRegistry.Id
+const Id = Game.HeroRegistry.Id
 const SKILL_HIT := [.956, .893, .816, .977, .907, 1.477]
 const COMBO_START := [0., .505, 1.]
 const COMBO_HIT := [.30, .75, 1.30]
@@ -350,6 +350,8 @@ func sample(p: Pose, s, stroke: Strike, returning: bool, wall_stun: float,
 	else:
 		var previous := clip
 		_stride_pose(p, s.travel)
+		if not p.airborne and _land < .72 and clip in [&"Jump",&"Idle",&"Run"]:
+			face.ink.landed(_land,clip == &"Jump")
 		if previous in [&"Idle", &"Run", &"Jump", &"Bleed"] and p.dash <= 0. and p.bleeding <= 0.:
 			_blend(previous, s.dt, .083)
 		else:

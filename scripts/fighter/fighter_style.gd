@@ -24,9 +24,11 @@ static func make_paints() -> Array[ShaderMaterial]:
 static func apply(root: Node3D, paints: Array[ShaderMaterial], head: MeshInstance3D) -> ShaderMaterial:
 	var ink := ShaderMaterial.new()
 	ink.shader = Outline
-	paints[0].set_shader_parameter("midtone", MIDTONES[root.scene_file_path.get_file().get_basename()])
-	# The two offset colour plates sparkle around the eyes at arena scale.
-	# Keep the original expression track and its full range of mouth shapes.
+	var skin: Color = MIDTONES[root.scene_file_path.get_file().get_basename()]
+	paints[0].set_shader_parameter("midtone", skin)
+	paints[3].set_shader_parameter("midtone", skin)
+	# The baked plates describe the old facial shapes. FacePrint now builds
+	# both colours from the live print, including newly drawn expressions.
 	for plate in OFFSET_PLATES:
 		root.get_node("Bounce/" + String(plate)).hide()
 	for node: MeshInstance3D in root.find_children("*", "MeshInstance3D", true, false):
