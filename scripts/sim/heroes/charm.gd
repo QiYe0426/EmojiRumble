@@ -45,7 +45,11 @@ func on_cast_release(game, f, _freeze: float, _sample) -> void:
 		game.combat.apply_hit(f, g, -bearing, roundi(DAMAGE * factor), FORCE, 0.0, true, false, 0.25, TraitHook.HitSource.SKILL)
 		if g.dead <= 0.0 and not game.armored(g) and g.frozen <= 0.0:
 			g.v = -offset.normalized() * clampf((offset.length() - 1.5) * 3.32, 0.0, 17.4)
+			game.effects.record(Effect.ATTRACT, code, f.id, g.id)
+		var before: int = f.hp
 		f.hp = maxi(0, f.hp - SELF_HEAL)
+		if f.hp < before:
+			game.effects.record(Effect.HEAL, code, f.id, f.id)
 		if hit.stuck_in_ice:
 			hit.ice_cracked = g.ice_cracked
 		elif not hit.armored:

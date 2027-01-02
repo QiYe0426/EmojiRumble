@@ -5,6 +5,7 @@ extends RefCounted
 const AugmentDef = preload("res://scripts/sim/augments/augment_def.gd")
 const Registry = preload("res://scripts/sim/augments/augment_registry.gd")
 const TraitHook = preload("res://scripts/sim/augments/trait_hook.gd")
+const Effects = preload("res://scripts/sim/core/effect_catalog.gd")
 
 enum Id {
 	ONE_PUNCH = 1,
@@ -74,6 +75,7 @@ class WingChunAugment extends AugmentDef:
 			return
 		if ctx.source == TraitHook.HitSource.PUNCH and ctx.attacker.combo == 3 and ctx.attacker.augments.has_augment(id):
 			ctx.victim.slowed = maxf(ctx.victim.slowed, 1.2 * ctx.victim.stats.cc_duration_scale)
+			ctx.game.effects.record(Effects.Id.SLOW, code, ctx.attacker.id, ctx.victim.id)
 
 
 class ReaperAugment extends AugmentDef:
@@ -89,9 +91,12 @@ class ReaperAugment extends AugmentDef:
 			var bonus := clampf(float(ctx.victim.hp) / 300.0, 0.0, 1.0)
 			ctx.force *= 1.0 + bonus
 
-	func on_ko(_game, killer, _victim) -> void:
+	func on_ko(game, killer, _victim) -> void:
 		if killer.augments.has_augment(id):
+			var before: int = killer.hp
 			killer.hp = maxi(0, killer.hp - 35)
+			if killer.hp < before:
+				game.effects.record(Effects.Id.HEAL, code, killer.id, killer.id)
 
 
 class StaticGlovesAugment extends AugmentDef:
@@ -114,8 +119,10 @@ class StaticGlovesAugment extends AugmentDef:
 				ctx.victim.clear_buffers()
 				ctx.victim.paralysis = maxf(ctx.victim.paralysis, 0.45 * ctx.victim.stats.cc_duration_scale)
 				ctx.attacker.augments.stacks[idx] = 0
+				ctx.game.effects.record(Effects.Id.PARALYSIS, code, ctx.attacker.id, ctx.victim.id)
 		elif ctx.source == TraitHook.HitSource.PUNCH:
 			ctx.attacker.augments.stacks[idx] = mini(3, stacks + 1)
+			ctx.game.effects.record(Effects.Id.STATIC_CHARGE, code, ctx.attacker.id, ctx.attacker.id)
 
 
 class BerserkerAugment extends AugmentDef:
@@ -255,7 +262,10 @@ class LifeDrainAugment extends AugmentDef:
 
 	func on_after_damage(ctx: TraitHook.HitContext) -> void:
 		if not ctx.self_hit and ctx.final_damage > 0 and ctx.attacker.augments.has_augment(id):
+			var before: int = ctx.attacker.hp
 			ctx.attacker.hp = maxi(0, ctx.attacker.hp - roundi(float(ctx.final_damage) * 0.35))
+			if ctx.attacker.hp < before:
+				ctx.game.effects.record(Effects.Id.HEAL, code, ctx.attacker.id, ctx.attacker.id)
 
 
 class ThornsShieldAugment extends AugmentDef:
@@ -285,6 +295,7 @@ class ThornsShieldAugment extends AugmentDef:
 			return
 		defender.augments.timers[idx] = RECHARGE
 		var game = ctx.game
+		game.effects.record(Effects.Id.THORNS, code, defender.id, defender.id)
 		game.emit_cue(game.SLAM, defender.p, defender.id, 0)
 		var hit_attacker := false
 		for g in game.players:
@@ -346,8 +357,11 @@ class HammerTimeAugment extends AugmentDef:
 		if idx < 0:
 			return
 		if fighter.augments.timers[idx] <= 0.0:
+			var before: float = fighter.hammer
 			fighter.hammer = maxf(fighter.hammer, DURATION)
 			fighter.augments.timers[idx] = INTERVAL
+			if fighter.hammer > before:
+				game.effects.record(Effects.Id.HAMMER, code, fighter.id, fighter.id)
 			game.emit_cue(game.USE_ITEM, fighter.p + Vector3.UP, fighter.id, game.HAMMER)
 		else:
 			fighter.augments.timers[idx] = maxf(0.0, fighter.augments.timers[idx] - dt)

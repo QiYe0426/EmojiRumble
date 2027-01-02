@@ -4,11 +4,19 @@ extends RefCounted
 ## and the client share identical hero definitions.
 
 const TraitHook = preload("res://scripts/sim/augments/trait_hook.gd")
+const EffectCatalog = preload("res://scripts/sim/core/effect_catalog.gd")
+const Effect = EffectCatalog.Id
 const Cover = preload("res://scripts/sim/cover.gd")
 const Terrain = preload("res://scripts/sim/island_geo.gd")
 
 var id: int = 0
 var code: String = ""
+var effect_ids: Array:
+	get:
+		return EffectCatalog.BY_HERO.get(code, [])
+var tags: PackedStringArray:
+	get:
+		return EffectCatalog.tag_names_for(effect_ids)
 var skill_name: String = ""
 var skill_hint: String = ""
 var skill_cd: float = 4.2

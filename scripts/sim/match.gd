@@ -11,6 +11,9 @@ const Fighter = preload("res://scripts/sim/core/fighter.gd")
 const FighterStats = preload("res://scripts/sim/core/stats.gd")
 const Zone = preload("res://scripts/sim/core/zone.gd")
 const Combat = preload("res://scripts/sim/core/combat.gd")
+const Controls = preload("res://scripts/sim/core/control_system.gd")
+const Effects = preload("res://scripts/sim/core/effect_system.gd")
+const Effect = Effects.Id
 const BotAI = preload("res://scripts/sim/core/bot_ai.gd")
 const HeroRegistry = preload("res://scripts/sim/heroes/hero_registry.gd")
 const HeroDef = preload("res://scripts/sim/heroes/hero_def.gd")
@@ -158,11 +161,11 @@ const BOMB_BAT_DISTANCE := [3.60, 4.80, 5.60]
 const BOMB_CONTACT := 0.92
 
 # Item kinds
-const BOMB := 0
-const BOLT := 1
+const BOMB := Effects.Catalog.Item.BOMB
+const BOLT := Effects.Catalog.Item.BOLT
 const PARALYSIS_TIME := 0.50
-const HEART := 2
-const HAMMER := 3
+const HEART := Effects.Catalog.Item.HEART
+const HAMMER := Effects.Catalog.Item.HAMMER
 const HAMMER_TIME := 8.0
 const HAMMER_REFRESH := 2.0
 
@@ -282,6 +285,7 @@ var sweep_left := 0.0
 var rng := RandomNumberGenerator.new()
 var active := false
 var combat: Combat
+var effects := Effects.new()
 
 
 func _init() -> void:
@@ -608,7 +612,8 @@ static func invulnerable(f: Fighter) -> bool:
 
 
 static func hard_controlled(f: Fighter) -> bool:
-	return f.stun > 0.0 or f.wall_stun > 0.0 or f.paralysis > 0.0 or f.frozen > 0.0 or f.pull_left > 0.0 or f.dive_recovery > 0.0
+	# Preserve the existing action lock without classifying self-recovery as enemy CC.
+	return f.dive_recovery > 0.0 or (Controls.active_mask(f) & Controls.Rules.HARD) != 0
 
 
 static func armored(f: Fighter) -> bool:
@@ -843,6 +848,7 @@ func ice_step(id: int, point: Vector3, upper: bool) -> bool:
 	f.ice_steps -= 1
 	f.blink_serial = (f.blink_serial + 1) & 255
 	f.skill_buffer = 0.0
+	effects.record(Effect.BLINK, &"ice", id, id)
 	emit_cue(ICE_FORM, dest + Vector3.UP, id, 0, id)
 	return true
 
@@ -860,6 +866,7 @@ func place_vortex(id: int, point: Vector3) -> bool:
 		return false
 	f.vortex_center = Vector3(point.x, level(point), point.z)
 	f.vortex_left = VORTEX_DURATION
+	effects.record(Effect.VORTEX, &"devil", id, -1)
 	f.vortex_cycle = true
 	f.devil_energy = 0
 	f.stealth = 0.0
@@ -972,7 +979,7 @@ func knock_out(g: Fighter, finisher: bool = false) -> void:
 	g.ice_steps = 0
 	if g.held == BOMB:
 		_drop_bomb(g)
-	combat.interrupt(g)
+	combat.interrupt(g, true, &"knockout", g.attacker)
 	g.cancel_charge()
 	g.stun = 0.0
 	g.wall_stun = 0.0
@@ -1005,6 +1012,8 @@ func knock_out(g: Fighter, finisher: bool = false) -> void:
 				winning_victim = -1
 				winning_path.clear()
 			sync_phase()
+	if finisher:
+		effects.record(Effect.EXECUTE, &"rage", killer, g.id)
 	emit_cue(KNOCKOUT, g.p + Vector3.UP * 0.8, g.id, killer, g.id if finisher else -1)
 	if killer >= 0:
 		var score := players[killer].score
@@ -1125,16 +1134,21 @@ func _immediate(f: Fighter) -> void:
 		f.recovery = minf(f.recovery, 0.035)
 		f.v.y = maxf(0.0, f.v.y)
 		emit_cue(RUSH, f.p, f.id, 0)
+		effects.record(Effect.DASH, &"dash", f.id, f.id)
 		combat.fire_action_hooks(f, TraitHook.ActionKind.DASH)
 
 
 func _counter_cast(f: Fighter) -> void:
-	combat.interrupt(f)
+	var before := Controls.active_mask(f)
+	combat.interrupt(f, true, &"rage", f.id)
 	f.stun = 0.0
 	f.wall_stun = 0.0
 	f.paralysis = 0.0
 	f.dive_recovery = 0.0
 	f.v = Vector3.ZERO
+	if before != Controls.active_mask(f):
+		effects.record(Effect.COUNTER_CLEANSE, &"rage", f.id, f.id)
+	effects.record(Effect.COUNTER_CAST, &"rage", f.id, f.id)
 	_special(f)
 
 
@@ -1256,7 +1270,7 @@ func _advance_control(f: Fighter, dt: float) -> void:
 		f.wall_armed = false
 	if f.frozen > 0.0:
 		if f.cast_pending:
-			combat.interrupt(f, false)
+			combat.interrupt(f, false, &"ice", f.attacker)
 		if f.frozen <= dt + 0.00001:
 			combat.break_ice(f)
 		else:
@@ -1305,6 +1319,7 @@ func _kick(f: Fighter, inward: Vector3, dir: Vector3) -> bool:
 	f.grace = 0.0
 	f.recoil_velocity = Vector3.ZERO
 	f.v = Vector3.UP * Cover.KICK_RISE + (dir.slide(inward) - inward) * Cover.KICK_SPEED
+	effects.record(Effect.WALL_JUMP, &"wall_jump", f.id, f.id)
 	emit_cue(STEP, f.p, f.id, f.jumps)
 	return true
 
@@ -1485,6 +1500,7 @@ func _walk(f: Fighter, dt: float) -> void:
 			f.grounded = false
 			f.grace = 0.0
 			f.jumps -= 1
+			effects.record(Effect.JUMP, &"jump", f.id, f.id)
 			emit_cue(STEP, f.p, f.id, f.jumps)
 			combat.fire_action_hooks(f, TraitHook.ActionKind.JUMP)
 		var elev := f.p.y - Cover.floor_at(f.p, f.p.y + 0.02, 0.1)
@@ -1557,7 +1573,8 @@ func _walk(f: Fighter, dt: float) -> void:
 	if f.stun > 0.0 and f.v.dot(motion.wall_normal) < -0.25:
 		if f.wall_armed:
 			f.wall_armed = false
-			f.wall_stun = maxf(f.wall_stun, WALL_STUN_BONUS * f.stats.cc_duration_scale)
+			Controls.apply(f, Controls.Kind.WALL_STUN, WALL_STUN_BONUS, Controls.Origin.CONFIRMED_HIT)
+			effects.record(Effect.WALL_STUN, &"wall", f.attacker, f.id)
 			f.v = Vector3.UP * minf(0.0, f.v.y)
 		elif not pulled and f.ice_flight <= 0.0:
 			f.v = f.v.slide(motion.wall_normal)
@@ -1574,6 +1591,7 @@ func _walk(f: Fighter, dt: float) -> void:
 			f.grace = 0.0
 			f.jumps = mini(maxi(1, f.stats.max_jumps - 1), f.stats.max_jumps)
 			f.v.y = 18.1
+			effects.record(Effect.PAD_BOUNCE, &"pad", -1, f.id)
 			emit_cue(PAD, f.p, f.id, 0)
 	else:
 		if f.grace <= 0.0:
@@ -1622,7 +1640,10 @@ func _separate() -> void:
 				var normal := n if ice == g else -n
 				var speed := clampf(pusher.v.dot(normal), 0.0, 8.4)
 				if speed > 0.2 and not Cover.blocked(ice.p + Vector3.UP, pusher.p + Vector3.UP):
-					ice.v += normal * maxf(0.0, speed - ice.v.dot(normal))
+					var impulse := maxf(0.0, speed - ice.v.dot(normal))
+					ice.v += normal * impulse
+					if impulse > 0.0:
+						effects.record(Effect.ICE_PUSH, &"ice_push", pusher.id, ice.id)
 					credit_hit(pusher, ice)
 			var half := (spacing - dist) * 0.5
 			var a := minf(half, f.separation_left)
@@ -1661,10 +1682,11 @@ func _tick_zones(dt: float) -> void:
 			if cloud.record and not (cloud.hit_mask & (1 << g.id)):
 				hit = make_contact(g, cloud.record.origin, cloud.elapsed, Vector3.ZERO, true)
 			g.poisoned = 0.44
+			effects.record(Effect.POISONED, &"toxic", owner.id, g.id)
 			if not armored(g) and g.frozen <= 0.0 and g.pull_left <= 0.0 and g.stun <= 0.0:
 				set_reaction(g, HeroRegistry.Id.TOXIC)
 			if charged and not armored(g):
-				combat.interrupt(g, false)
+				combat.interrupt(g, false, &"bolt", owner.id)
 				combat.electrify(owner, g, true)
 			combat.apply_poison_damage(owner, g, 7)
 			if hit:
@@ -1778,6 +1800,7 @@ func _collect_on_contact(d: Drop) -> void:
 		f.held = BOMB
 		f.bomb_age = 0.0
 		f.next_use = 0.22
+		effects.record(Effect.HELD_BOMB, &"bomb", f.id, f.id)
 		emit_cue(TAKE, d.p + Vector3.UP * .82, f.id, BOMB)
 	else:
 		_use_item(f, d.kind, d.p + Vector3.UP * .82)
@@ -1818,6 +1841,7 @@ func spawn_dash_bomb(f: Fighter) -> void:
 	if bombs.size() >= MAX_BOMBS:
 		bombs.pop_front()
 	bombs.append(b)
+	effects.record(Effect.BOMB_SPAWN, &"demolitionist", f.id, -1)
 	emit_cue(USE_ITEM, f.p + Vector3.UP, f.id, BOMB)
 
 
@@ -1836,6 +1860,7 @@ func _drop_bomb(f: Fighter) -> void:
 
 
 func _explode(owner: Fighter, center: Vector3, safe_owner: bool = false) -> void:
+	effects.record(Effect.BOMB_EXPLOSION, &"bomb", owner.id, -1)
 	emit_cue(BOOM, center, owner.id, 0)
 	owner.shadow_strike = owner.stealth > 0.0
 	var blast_r := BLAST_RADIUS * owner.stats.bomb_radius_mult
@@ -1887,14 +1912,18 @@ func _use_item(f: Fighter, pickup: int = -1, source: Vector3 = Vector3.INF) -> v
 	match kind:
 		HEART:
 			f.hp = maxi(0, f.hp - 45)
+			effects.record(Effect.HEAL, &"heart", f.id, f.id)
 		BOLT:
 			f.bolt = 1.0
+			effects.record(Effect.BOLT, &"bolt", f.id, f.id)
 		HAMMER:
 			f.hammer = HAMMER_TIME
+			effects.record(Effect.HAMMER, &"hammer", f.id, f.id)
 		BOMB:
 			if bombs.size() >= MAX_BOMBS:
 				return
 			bombs.append(bomb_for(f, f.aim, f.throw_range))
+			effects.record(Effect.BOMB_THROW, &"bomb", f.id, -1)
 			f.bomb_age = 0.0
 			f.shield = 0.0
 	if pickup < 0:

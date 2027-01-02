@@ -56,3 +56,4 @@ func on_cast_release(game, f, _freeze: float, _sample) -> void:
 		if game.clouds[i].owner == f.id:
 			game.clouds.remove_at(i)
 	game.clouds.append(cloud)
+	game.effects.record(Effect.POISON_CLOUD, code, f.id, -1)

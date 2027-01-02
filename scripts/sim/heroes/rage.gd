@@ -71,6 +71,7 @@ func on_cast_release(game, f, _freeze: float, _sample) -> void:
 			f.reset_hunt()
 		game.combat.apply_hit(f, g, bearing, roundi(DAMAGE * factor), FORCE, 0.0, true, false, 0.0, TraitHook.HitSource.SKILL)
 		g.bleeding = BLEED_TIME
+		game.effects.record(Effect.BLEEDING, code, f.id, g.id)
 		if hit.stuck_in_ice:
 			hit.ice_cracked = g.ice_cracked
 		elif not hit.armored:
@@ -81,6 +82,7 @@ func on_cast_release(game, f, _freeze: float, _sample) -> void:
 		f.cast_hits += 1
 	if not record.hits.is_empty():
 		f.hunt = HUNT_TIME
+		game.effects.record(Effect.HUNT, code, f.id, f.id)
 	game.finish_skill_result(f, record)
 
 

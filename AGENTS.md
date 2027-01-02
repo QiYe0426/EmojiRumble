@@ -4,6 +4,14 @@
 
 - **先同步远端**：每次开始工作前，先检查 `git status` 并与远端仓库同步（`git fetch` / `git pull`），确保基于最新代码开展工作；若本地有未提交改动或与远端分叉，先确认状态再处理。
 
+## 控制与战斗效果系统
+
+《疯狂 emoji 乱斗》已有统一的控制与战斗效果系统。**所有 Agent 在新增或修改效果、游戏功能、英雄技能、道具、场地机制或海克斯前，都要先阅读[《战斗效果标签》](docs/战斗效果标签.md)**，按文档区分控制、强制位移、伤害、增益、保护、自身动作和属性修正等效果。
+
+- 优先复用 [效果总表](scripts/sim/core/effect_catalog.gd) 中的效果编号和标签。同一次命中的伤害、位移和控制应分别登记。流血属于易伤和追击标记，不计入控制。
+- 涉及控制时，先核对 [控制分类](scripts/sim/core/control_rules.gd) 和 [控制计时](scripts/sim/core/control_system.gd)。标签用于查询和记录，不能仅凭标签推导或更改霸体、免疫、解控和打断规则。
+- 新增或修改战斗效果时，同步维护效果总表、相应的来源映射、[状态查询与实际触发通知](scripts/sim/core/effect_system.gd)、分类文档和相关测试。海克斯的效果映射在 [海克斯效果表](scripts/sim/augments/augment_effects.gd)。区分来源可能产生的效果和实战中已生效的效果。
+
 ## 架构与维护约定
 
 - **服务端依赖收敛**：保持 `server/authority.gd` 的传递依赖全部留在 `scripts/sim/` 与 `scripts/net/` 内；双端共用的规则与计时逻辑统一沉淀在 `scripts/sim/`。
@@ -22,6 +30,11 @@ godot --headless --path . --import
 
 # 主场景无头启动冒烟
 godot --headless --audio-driver Dummy --path . --quit-after 3
+
+# 控制、战斗效果与海克斯回归检查
+godot --headless --audio-driver Dummy --path . --script res://tools/verify_controls.gd
+godot --headless --audio-driver Dummy --path . --script res://tools/verify_effects.gd
+godot --headless --audio-driver Dummy --path . --script res://tools/verify_augment_effects.gd
 
 # 权威房服启动与健康检查（在另一终端或同进程后台请求）
 $env:EMOJI_PORT = '28428'

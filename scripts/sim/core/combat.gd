@@ -4,6 +4,8 @@ extends RefCounted
 ## deflection, and interruptions cleanly isolated from the main tick loop.
 
 const Fighter = preload("res://scripts/sim/core/fighter.gd")
+const Controls = preload("res://scripts/sim/core/control_system.gd")
+const Effect = preload("res://scripts/sim/core/effect_catalog.gd").Id
 const TraitHook = preload("res://scripts/sim/augments/trait_hook.gd")
 const Cover = preload("res://scripts/sim/cover.gd")
 const Terrain = preload("res://scripts/sim/island_geo.gd")
@@ -55,6 +57,7 @@ func deal_damage(ctx: TraitHook.HitContext) -> int:
 	if not ctx.self_hit:
 		f.damage += ctx.final_damage
 		game.credit_hit(f, g)
+	game.effects.record_damage(ctx)
 	return ctx.final_damage
 
 
@@ -92,14 +95,15 @@ func apply_hit(f: Fighter, g: Fighter, dir: Vector3, damage: int, force: float,
 	ctx.fixed_stun = fixed_stun
 	ctx.depth = depth
 	ctx.self_hit = self_blast
-	ctx.protected = game.armored(g) and not self_blast
+	ctx.protected = not self_blast and Controls.is_immune(g, Controls.Kind.HIT_STUN)
 	ctx.cracked_ice = g.frozen > 0.0 and not g.ice_cracked
 	ctx.heavy_punch = heavy_punch
 	ctx.hammer_hit = hammer_hit
 	if ctx.cracked_ice:
 		g.ice_cracked = true
+		game.effects.record(Effect.ICE_CRACKED, ctx.effect_source(), f.id, g.id)
 	elif not ctx.protected:
-		interrupt(g)
+		interrupt(g, true, ctx.effect_source(), f.id)
 	var dealt := deal_damage(ctx)
 	if self_blast:
 		g.dash = 0.0
@@ -123,11 +127,12 @@ func apply_hit(f: Fighter, g: Fighter, dir: Vector3, damage: int, force: float,
 		if ctx.fixed_stun <= 0.0 and eff_force <= 6.2:
 			var jab := minf(0.10, 0.06 + growth * 0.22)
 			duration = lerpf(jab, duration, smoothstep(90.0, 235.0, g.hp))
-		g.stun = maxf(g.stun, duration * g.stats.cc_duration_scale)
+		Controls.apply(g, Controls.Kind.HIT_STUN, duration, Controls.Origin.CONFIRMED_HIT)
 		g.wall_armed = ctx.wall_launch
 		g.v = ctx.dir * speed + Vector3.UP * lift
 		g.grounded = false
 		g.jumps = mini(g.jumps, maxi(1, g.stats.max_jumps - 1))
+		game.effects.record_impact(ctx)
 	game.emit_cue(game.HIT, g.p + Vector3.UP, f.id, dealt, g.id)
 	run_after_damage_hooks(ctx)
 	return dealt
@@ -147,11 +152,9 @@ func apply_poison_damage(owner: Fighter, g: Fighter, base_damage: int) -> int:
 
 
 func electrify(f: Fighter, g: Fighter, charged: bool) -> void:
-	if not charged or game.armored(g) or g.dead > 0.0 or not g.active:
-		return
-	f.bolt = 0.0
-	g.clear_buffers()
-	g.paralysis = maxf(g.paralysis, game.PARALYSIS_TIME * g.stats.cc_duration_scale)
+	if charged and Controls.apply(g, Controls.Kind.PARALYSIS, game.PARALYSIS_TIME) == Controls.Result.APPLIED:
+		f.bolt = 0.0
+		game.effects.record(Effect.PARALYSIS, &"bolt", f.id, g.id)
 
 
 func drop_ice(f: Fighter) -> void:
@@ -164,7 +167,7 @@ func drop_ice(f: Fighter) -> void:
 	ice.v = f.facing * 3.6
 
 
-func break_ice(ice: Fighter) -> void:
+func break_ice(ice: Fighter, source: StringName = &"thaw", actor: int = -1) -> void:
 	if ice.frozen <= 0.0:
 		return
 	if ice.carried_by >= 0:
@@ -178,6 +181,7 @@ func break_ice(ice: Fighter) -> void:
 			game.set_reaction(ice)
 	ice.ice_thrower = -1
 	ice.ice_flight = 0.0
+	game.effects.record(Effect.ICE_BREAK, source, actor, ice.id)
 	game.emit_cue(game.ICE_BREAK, ice.p + Vector3.UP, ice.id, 0, ice.id)
 
 
@@ -187,10 +191,11 @@ func handle_ice(f: Fighter) -> bool:
 		drop_ice(f)
 		ice.ice_thrower = f.id
 		ice.ice_flight = 0.90
-		ice.frozen = maxf(1.0, ice.frozen)
+		Controls.apply(ice, Controls.Kind.FREEZE, 1.0, Controls.Origin.MOTION_FLOOR)
 		game.credit_hit(f, ice)
 		ice.v = game.ice_velocity(f.facing)
 		f.recoil_velocity = -f.facing * 3.5
+		game.effects.record(Effect.ICE_THROW, &"ice_throw", f.id, ice.id)
 		game.emit_cue(game.ICE_THROW, ice.p + Vector3.UP, f.id, 0, ice.id)
 		return true
 	var ice: Fighter = game.nearby_ice(f)
@@ -207,8 +212,9 @@ func handle_ice(f: Fighter) -> bool:
 	ice.carried_by = f.id
 	ice.v = Vector3.ZERO
 	ice.grounded = false
-	ice.frozen = maxf(1.5, ice.frozen)
+	Controls.apply(ice, Controls.Kind.FREEZE, 1.5, Controls.Origin.MOTION_FLOOR)
 	ice.p = game.lift_at(f)
+	game.effects.record(Effect.ICE_CARRIED, &"ice_grab", f.id, ice.id)
 	game.emit_cue(game.ICE_GRAB, ice.p + Vector3.UP, f.id, 0, ice.id)
 	return true
 
@@ -229,9 +235,10 @@ func check_flight(ice: Fighter, prev: Vector3, dt: float) -> void:
 		collision = true
 		break
 	if ice.grounded or collision or ice.ice_flight <= 0.0:
-		break_ice(ice)
+		break_ice(ice, &"ice_throw", owner.id)
 		ice.v = direction * 3.0 + Vector3.UP * 1.4
-		ice.stun = maxf(ice.stun, 0.12)
+		Controls.apply(ice, Controls.Kind.HIT_STUN, 0.12, Controls.Origin.MOTION_FLOOR)
+		game.effects.record(Effect.HIT_STUN, &"ice_throw", owner.id, ice.id)
 		ice.grounded = false
 
 
@@ -276,7 +283,7 @@ func throw_enemy(f: Fighter) -> void:
 	apply_hit(f, grabbed, f.facing, 14, 15.5, 0.0, true, false, 0.0, TraitHook.HitSource.THROW)
 	if grabbed.dead <= 0.0 and grabbed.frozen <= 0.0:
 		grabbed.v.y = maxf(grabbed.v.y, 8.4)
-		grabbed.stun = maxf(grabbed.stun, 0.32 * grabbed.stats.cc_duration_scale)
+		Controls.apply(grabbed, Controls.Kind.HIT_STUN, 0.32, Controls.Origin.CONFIRMED_HIT)
 	electrify(f, grabbed, f.bolt > 0.0)
 	game.emit_cue(game.THROW, grabbed.p + Vector3.UP, f.id, grabbed.id)
 
@@ -322,6 +329,7 @@ func deflect(f: Fighter, kind: int, old = null, path: Vector3 = Vector3.ZERO) ->
 	var batted = game.bomb_for(f, heading, game.BOMB_BAT_DISTANCE[kind], pos - Vector3.UP * game.BOMB_RADIUS, old.age)
 	batted.safe_owner = old.safe_owner if f.id == old.owner else false
 	game.bombs[game.bombs.find(old)] = batted
+	game.effects.record(Effect.BOMB_DEFLECT, &"bomb", f.id, -1)
 	f.lunge_pending = false
 	f.hitstop = maxf(f.hitstop, 0.033)
 	game.emit_cue(game.REFLECT, pos, f.id, old.owner)
@@ -478,18 +486,19 @@ func punch_contact(f: Fighter, kind: int, strength: float, rushing: bool) -> voi
 			f.v -= f.facing * maxf(0.0, f.v.dot(f.facing) - 2.5)
 
 
-func interrupt(g: Fighter, replace_motion: bool = true) -> void:
+func interrupt(g: Fighter, replace_motion: bool = true, source: StringName = &"interrupt", actor: int = -1) -> void:
 	if g.ledge != 0:
 		game.release_ledge(g)
 	game.cancel_rift(g)
 	drop_ice(g)
 	if replace_motion:
 		g.wall_armed = false
-		break_ice(g)
+		break_ice(g, source, actor)
 		g.pull_left = 0.0
 		g.pull_step = 0.0
 		game.set_reaction(g)
 	if g.cast_pending:
+		game.effects.record(Effect.INTERRUPT, source, actor, g.id)
 		game.emit_cue(game.SKILL_RESULT, g.p + Vector3.UP, g.id, 0, g.id)
 	g.clear_buffers()
 	g.punch_pending = false

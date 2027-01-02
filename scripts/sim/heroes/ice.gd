@@ -148,6 +148,7 @@ func charge_step(game, f, dt: float) -> void:
 				continue
 			if not game.invulnerable(g) and not game.armored(g) and in_frost_fan(f, g, sample, game.clear_line):
 				g.slowed = maxf(g.slowed, SLOW_TIME * g.stats.cc_duration_scale)
+				game.effects.record(Effect.SLOW, code, f.id, g.id)
 				f.cast_hits += 1
 		game.emit_cue(game.FROST_FAN, (sample.origin if sample else f.p) + Vector3.UP, f.id, f.cast_hits)
 	f.ice_charge = 0.0
@@ -197,10 +198,12 @@ func on_cast_release(game, f, freeze: float, sample) -> void:
 			g.ice_cracked = false
 			g.v = Vector3.ZERO
 			hit.frozen = true
+			game.effects.record(Effect.FREEZE, code, f.id, g.id)
 		if not hit.armored:
 			game.set_reaction(g, id, hit.dir)
 		if hit.frozen:
 			f.ice_steps += 1
+			game.effects.record(Effect.BLINK_CHARGE, code, f.id, f.id)
 			game.emit_cue(game.ICE_FORM, g.p + Vector3.UP, f.id, 0, g.id)
 		game.combat.electrify(f, g, charged)
 		hit.velocity = g.v

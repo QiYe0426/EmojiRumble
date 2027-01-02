@@ -150,13 +150,14 @@ func preview_hits(f, g, axis: Vector3, clear_line_fn: Callable, invulnerable_fn:
 	return core or (g.carried_by < 0 and g.ice_flight <= 0.0 and not g.is_armored())
 
 
-func on_special_press(_game, f) -> bool:
+func on_special_press(game, f) -> bool:
 	if is_vortex_ready(f) or (f.vortex_left > 0.0 and not is_vortex_dash(f)):
 		f.skill_buffer = 0.0
 		f.skill_aim = Vector3.ZERO
 		return true
 	if f.stealth <= 0.0 and f.vortex_left <= 0.0:
 		f.stealth = STEALTH_TIME
+		game.effects.record(Effect.STEALTH, code, f.id, f.id)
 		f.skill_buffer = 0.0
 		f.skill_aim = Vector3.ZERO
 		return true
@@ -181,6 +182,7 @@ func on_cast_release(game, f, _freeze: float, _sample) -> void:
 	var projected: Vector3 = f.p + record.facing * f.travel_limit
 	f.rift_rise = exit.y - projected.y if exit.y > Terrain.height_at(exit.x, exit.z) + 0.001 else 0.0
 	f.shield = DEVIL_RUN + 0.075
+	game.effects.record(Effect.SHIELD, code, f.id, f.id)
 	f.v = Vector3.ZERO
 
 
@@ -244,7 +246,7 @@ func on_cast_tick(game, f, dt: float) -> bool:
 			f.pierce_stopped = true
 			game.combat.electrify(f, g, f.rift_bolt)
 		elif g.frozen <= 0.0:
-			game.combat.interrupt(g)
+			game.combat.interrupt(g, true, code, f.id)
 		if g.dead <= 0.0 and not game.armored(g) and g.carried_by < 0 and g.ice_flight <= 0.0:
 			g.clear_buffers()
 			g.dash = 0.0
@@ -255,6 +257,10 @@ func on_cast_tick(game, f, dt: float) -> bool:
 			if g.frozen <= 0.0:
 				game.set_reaction(g, id, inward)
 			g.stun = maxf(g.stun, DEVIL_RUN)
+			game.effects.record(Effect.PULL, code, f.id, g.id)
+			# A core hit already reported its stun unless the ice absorbed it.
+			if not core or hit.ice_cracked:
+				game.effects.record(Effect.HIT_STUN, code, f.id, g.id)
 			g.grounded = grounded and lateral.y >= -0.001
 			g.v = Vector3.ZERO
 		hit.velocity = g.v

@@ -1,0 +1,245 @@
+extends RefCounted
+## Shared vocabulary for effects. IDs identify individual effects. Only tags
+## are flags. Neither is serialized or used to decide immunity or stacking.
+const Rules = preload("res://scripts/sim/core/control_rules.gd")
+
+enum Item { BOMB = 0, BOLT = 1, HEART = 2, HAMMER = 3 }
+
+enum Id {
+	HIT_STUN, WALL_STUN, PARALYSIS, FREEZE, PULL, SLOW,
+
+	KNOCKBACK, LAUNCH, ATTRACT, GRAB_THROW, ICE_PUSH, ICE_CARRIED, ICE_CARRY, ICE_THROW,
+	ICE_FLIGHT, ICE_CRACKED, ICE_BREAK,
+
+	BLEEDING, HUNT, EXECUTE, DAMAGE, POISON_DAMAGE, REFLECT_DAMAGE, HEAL, COUNTER_CAST, COUNTER_CLEANSE,
+	INTERRUPT, POISON_CLOUD, POISONED, VORTEX, STEALTH, VORTEX_CHARGE, BLINK_CHARGE, WALL_ARMED,
+
+	ARMOR, SHIELD, DASH_PROTECTION, BOLT, HAMMER, THORNS, STATIC_CHARGE, HELD_BOMB, BOMB_SPAWN,
+	BOMB_THROW, BOMB_DEFLECT, BOMB_EXPLOSION,
+
+	DASH, BLINK, JUMP, WALL_JUMP, PAD_BOUNCE, RECOIL, LUNGE, RIFT, ICE_GLIDE, LEDGE, CHARGING,
+	WINDUP, RECOVERY, DIVE, DIVE_RECOVERY, HITSTOP, COMBO, DASH_FOLLOWUP,
+
+	CHARGE_SPEED, DAMAGE_BONUS, KNOCKBACK_BONUS, ATTACK_RANGE, ATTACK_ANGLE, ATTACK_SPEED,
+	MOVE_SPEED, BODY_SIZE, KNOCKBACK_TAKEN, CONTROL_DURATION, JUMP_COUNT, SLAM_RADIUS,
+	DASH_COOLDOWN, DASH_SPEED, THROW_COOLDOWN, THROW_RANGE, SKILL_COOLDOWN, BOMB_RADIUS,
+}
+
+enum Tag {
+	STATE = 1 << 0,
+	EVENT = 1 << 1,
+	AREA = 1 << 2,
+	ACTION = 1 << 3,
+	MODIFIER = 1 << 4,
+	NEGATIVE = 1 << 5,
+	BUFF = 1 << 6,
+	PROTECTION = 1 << 7,
+	SELF_LOCK = 1 << 8,
+	FEEDBACK = 1 << 9,
+	CONTROL = 1 << 10,
+	HARD = 1 << 11,
+	SOFT = 1 << 12,
+	FORCED_MOVE = 1 << 13,
+	PULL = 1 << 14,
+	THROW = 1 << 15,
+	ICE = 1 << 16,
+	VULNERABLE = 1 << 17,
+	MARK = 1 << 18,
+	TRIGGER = 1 << 19,
+	DEFEAT = 1 << 20,
+	DAMAGE = 1 << 21,
+	DIRECT = 1 << 22,
+	PERIODIC = 1 << 23,
+	REFLECT = 1 << 24,
+	HEAL = 1 << 25,
+	CLEANSE = 1 << 26,
+	INTERRUPT = 1 << 27,
+	VISION = 1 << 28,
+	CONCEAL = 1 << 29,
+	CONTROL_PROTECTION = 1 << 30,
+	HIT_PROTECTION = 1 << 31,
+	RESOURCE = 1 << 32,
+	ATTACK = 1 << 33,
+	MOVEMENT = 1 << 34,
+	COOLDOWN = 1 << 35,
+}
+
+const CONTROL_IDS := {
+	Rules.Kind.HIT_STUN: Id.HIT_STUN,
+	Rules.Kind.WALL_STUN: Id.WALL_STUN,
+	Rules.Kind.PARALYSIS: Id.PARALYSIS,
+	Rules.Kind.FREEZE: Id.FREEZE,
+	Rules.Kind.PULL: Id.PULL,
+	Rules.Kind.SLOW: Id.SLOW,
+}
+
+const TAGS := {
+	Id.HIT_STUN: Tag.STATE | Tag.NEGATIVE | Tag.CONTROL | Tag.HARD,
+	Id.WALL_STUN: Tag.STATE | Tag.NEGATIVE | Tag.CONTROL | Tag.HARD,
+	Id.PARALYSIS: Tag.STATE | Tag.NEGATIVE | Tag.CONTROL | Tag.HARD,
+	Id.FREEZE: Tag.STATE | Tag.NEGATIVE | Tag.CONTROL | Tag.HARD | Tag.ICE,
+	Id.PULL: Tag.STATE | Tag.NEGATIVE | Tag.CONTROL | Tag.HARD | Tag.FORCED_MOVE | Tag.PULL,
+	Id.SLOW: Tag.STATE | Tag.NEGATIVE | Tag.CONTROL | Tag.SOFT | Tag.MOVEMENT,
+
+	Id.KNOCKBACK: Tag.EVENT | Tag.NEGATIVE | Tag.FORCED_MOVE,
+	Id.LAUNCH: Tag.EVENT | Tag.NEGATIVE | Tag.FORCED_MOVE,
+	Id.ATTRACT: Tag.EVENT | Tag.NEGATIVE | Tag.FORCED_MOVE | Tag.PULL,
+	Id.GRAB_THROW: Tag.EVENT | Tag.NEGATIVE | Tag.FORCED_MOVE | Tag.THROW,
+	Id.ICE_PUSH: Tag.EVENT | Tag.FORCED_MOVE | Tag.ICE,
+	Id.ICE_CARRIED: Tag.STATE | Tag.FORCED_MOVE | Tag.ICE,
+	Id.ICE_CARRY: Tag.ACTION | Tag.ICE | Tag.SELF_LOCK | Tag.MOVEMENT,
+	Id.ICE_THROW: Tag.EVENT | Tag.FORCED_MOVE | Tag.ICE | Tag.THROW,
+	Id.ICE_FLIGHT: Tag.STATE | Tag.FORCED_MOVE | Tag.ICE | Tag.THROW,
+	Id.ICE_CRACKED: Tag.STATE | Tag.ICE,
+	Id.ICE_BREAK: Tag.EVENT | Tag.ICE | Tag.CLEANSE,
+
+	Id.BLEEDING: Tag.STATE | Tag.NEGATIVE | Tag.VULNERABLE | Tag.MARK,
+	Id.HUNT: Tag.STATE | Tag.BUFF | Tag.MARK | Tag.TRIGGER,
+	Id.EXECUTE: Tag.EVENT | Tag.NEGATIVE | Tag.TRIGGER | Tag.DEFEAT,
+	Id.DAMAGE: Tag.EVENT | Tag.NEGATIVE | Tag.DAMAGE | Tag.DIRECT,
+	Id.POISON_DAMAGE: Tag.EVENT | Tag.NEGATIVE | Tag.DAMAGE | Tag.PERIODIC,
+	Id.REFLECT_DAMAGE: Tag.EVENT | Tag.NEGATIVE | Tag.DAMAGE | Tag.REFLECT,
+	Id.HEAL: Tag.EVENT | Tag.HEAL,
+	Id.COUNTER_CAST: Tag.EVENT | Tag.TRIGGER,
+	Id.COUNTER_CLEANSE: Tag.EVENT | Tag.CLEANSE,
+	Id.INTERRUPT: Tag.EVENT | Tag.NEGATIVE | Tag.INTERRUPT,
+	Id.POISON_CLOUD: Tag.AREA | Tag.DAMAGE | Tag.PERIODIC,
+	Id.POISONED: Tag.STATE | Tag.FEEDBACK,
+	Id.VORTEX: Tag.AREA | Tag.VISION | Tag.CONCEAL,
+	Id.STEALTH: Tag.STATE | Tag.BUFF | Tag.VISION | Tag.CONCEAL,
+	Id.VORTEX_CHARGE: Tag.STATE | Tag.RESOURCE,
+	Id.BLINK_CHARGE: Tag.STATE | Tag.RESOURCE | Tag.ICE,
+	Id.WALL_ARMED: Tag.STATE | Tag.TRIGGER,
+
+	Id.ARMOR: Tag.STATE | Tag.PROTECTION | Tag.CONTROL_PROTECTION,
+	Id.SHIELD: Tag.STATE | Tag.PROTECTION | Tag.HIT_PROTECTION,
+	Id.DASH_PROTECTION: Tag.STATE | Tag.PROTECTION | Tag.HIT_PROTECTION,
+	Id.BOLT: Tag.STATE | Tag.BUFF | Tag.TRIGGER,
+	Id.HAMMER: Tag.STATE | Tag.BUFF | Tag.ATTACK,
+	Id.THORNS: Tag.EVENT | Tag.TRIGGER | Tag.REFLECT,
+	Id.STATIC_CHARGE: Tag.EVENT | Tag.TRIGGER | Tag.RESOURCE,
+	Id.HELD_BOMB: Tag.STATE | Tag.RESOURCE,
+	Id.BOMB_SPAWN: Tag.EVENT,
+	Id.BOMB_THROW: Tag.EVENT | Tag.THROW,
+	Id.BOMB_DEFLECT: Tag.EVENT,
+	Id.BOMB_EXPLOSION: Tag.EVENT | Tag.TRIGGER,
+
+	Id.DASH: Tag.ACTION | Tag.MOVEMENT,
+	Id.BLINK: Tag.EVENT | Tag.MOVEMENT | Tag.ICE,
+	Id.JUMP: Tag.EVENT | Tag.MOVEMENT,
+	Id.WALL_JUMP: Tag.EVENT | Tag.MOVEMENT,
+	Id.PAD_BOUNCE: Tag.EVENT | Tag.MOVEMENT,
+	Id.RECOIL: Tag.ACTION | Tag.MOVEMENT,
+	Id.LUNGE: Tag.ACTION | Tag.MOVEMENT,
+	Id.RIFT: Tag.ACTION | Tag.MOVEMENT,
+	Id.ICE_GLIDE: Tag.ACTION | Tag.MOVEMENT | Tag.ICE,
+	Id.LEDGE: Tag.ACTION | Tag.MOVEMENT,
+	Id.CHARGING: Tag.ACTION | Tag.SELF_LOCK | Tag.MOVEMENT,
+	Id.WINDUP: Tag.ACTION | Tag.SELF_LOCK,
+	Id.RECOVERY: Tag.ACTION | Tag.SELF_LOCK,
+	Id.DIVE: Tag.ACTION | Tag.MOVEMENT,
+	Id.DIVE_RECOVERY: Tag.ACTION | Tag.SELF_LOCK,
+	Id.HITSTOP: Tag.STATE | Tag.FEEDBACK | Tag.SELF_LOCK,
+	Id.COMBO: Tag.STATE | Tag.ATTACK | Tag.RESOURCE,
+	Id.DASH_FOLLOWUP: Tag.STATE | Tag.ATTACK | Tag.TRIGGER,
+
+	Id.CHARGE_SPEED: Tag.MODIFIER | Tag.ATTACK,
+	Id.DAMAGE_BONUS: Tag.MODIFIER | Tag.ATTACK,
+	Id.KNOCKBACK_BONUS: Tag.MODIFIER | Tag.ATTACK,
+	Id.ATTACK_RANGE: Tag.MODIFIER | Tag.ATTACK,
+	Id.ATTACK_ANGLE: Tag.MODIFIER | Tag.ATTACK,
+	Id.ATTACK_SPEED: Tag.MODIFIER | Tag.ATTACK,
+	Id.MOVE_SPEED: Tag.MODIFIER | Tag.MOVEMENT,
+	Id.BODY_SIZE: Tag.MODIFIER,
+	Id.KNOCKBACK_TAKEN: Tag.MODIFIER,
+	Id.CONTROL_DURATION: Tag.MODIFIER,
+	Id.JUMP_COUNT: Tag.MODIFIER | Tag.MOVEMENT,
+	Id.SLAM_RADIUS: Tag.MODIFIER | Tag.ATTACK,
+	Id.DASH_COOLDOWN: Tag.MODIFIER | Tag.MOVEMENT | Tag.COOLDOWN,
+	Id.DASH_SPEED: Tag.MODIFIER | Tag.MOVEMENT,
+	Id.THROW_COOLDOWN: Tag.MODIFIER | Tag.THROW | Tag.COOLDOWN,
+	Id.THROW_RANGE: Tag.MODIFIER | Tag.THROW,
+	Id.SKILL_COOLDOWN: Tag.MODIFIER | Tag.COOLDOWN,
+	Id.BOMB_RADIUS: Tag.MODIFIER | Tag.ATTACK,
+}
+
+# Possible intrinsic effects only. Shared actions, items and augments compose
+# independently, e.g. lightning can add paralysis to a poison pulse.
+const BY_HERO := {
+	"laugh": [Id.ARMOR, Id.DAMAGE, Id.HIT_STUN, Id.KNOCKBACK, Id.LAUNCH, Id.WALL_ARMED, Id.WALL_STUN],
+	"devil": [
+		Id.ARMOR, Id.STEALTH, Id.RIFT, Id.SHIELD, Id.DAMAGE, Id.HIT_STUN, Id.PULL,
+		Id.VORTEX_CHARGE, Id.VORTEX,
+	],
+	"rage": [
+		Id.COUNTER_CAST, Id.COUNTER_CLEANSE, Id.DAMAGE, Id.HIT_STUN, Id.KNOCKBACK, Id.LAUNCH, Id.BLEEDING,
+		Id.HUNT, Id.EXECUTE,
+	],
+	"ice": [
+		Id.ARMOR, Id.SLOW, Id.CHARGING, Id.ICE_GLIDE, Id.DAMAGE, Id.HIT_STUN, Id.FREEZE,
+		Id.RECOIL, Id.BLINK_CHARGE, Id.BLINK,
+	],
+	"toxic": [Id.ARMOR, Id.POISON_CLOUD, Id.POISON_DAMAGE, Id.POISONED],
+	"charm": [Id.ARMOR, Id.DAMAGE, Id.HIT_STUN, Id.ATTRACT, Id.HEAL],
+}
+
+const BY_ITEM := {
+	Item.BOMB: [
+		Id.HELD_BOMB, Id.BOMB_THROW, Id.BOMB_DEFLECT, Id.BOMB_EXPLOSION, Id.DAMAGE,
+		Id.HIT_STUN, Id.KNOCKBACK, Id.LAUNCH,
+	],
+	Item.BOLT: [Id.BOLT, Id.PARALYSIS],
+	Item.HEART: [Id.HEAL],
+	Item.HAMMER: [Id.HAMMER, Id.ATTACK_RANGE, Id.ATTACK_ANGLE, Id.DAMAGE_BONUS, Id.KNOCKBACK_BONUS],
+}
+
+const BY_ACTION := {
+	&"punch": [
+		Id.CHARGING, Id.WINDUP, Id.LUNGE, Id.DAMAGE, Id.HIT_STUN, Id.KNOCKBACK, Id.LAUNCH,
+		Id.COMBO, Id.RECOIL, Id.RECOVERY, Id.BOMB_DEFLECT,
+	],
+	&"throw": [Id.DAMAGE, Id.GRAB_THROW, Id.HIT_STUN, Id.RECOVERY],
+	&"slam": [Id.WINDUP, Id.DIVE, Id.DAMAGE, Id.HIT_STUN, Id.KNOCKBACK, Id.LAUNCH, Id.DIVE_RECOVERY],
+	&"dash": [Id.DASH, Id.DASH_PROTECTION, Id.DASH_FOLLOWUP],
+	&"jump": [Id.JUMP],
+	&"wall_jump": [Id.WALL_JUMP],
+	&"ledge": [Id.LEDGE],
+	&"pad": [Id.PAD_BOUNCE],
+	&"wall": [Id.WALL_STUN],
+	&"ice_push": [Id.ICE_PUSH],
+	&"ice_grab": [Id.ICE_CARRY, Id.ICE_CARRIED],
+	&"ice_throw": [
+		Id.ICE_THROW, Id.ICE_FLIGHT, Id.RECOIL, Id.ICE_BREAK, Id.HIT_STUN, Id.DAMAGE,
+		Id.KNOCKBACK, Id.LAUNCH,
+	],
+}
+
+
+static func tags(id: int) -> int:
+	return TAGS.get(id, 0)
+
+
+## Every selected bit must be present on the same effect.
+static func has(id: int, mask: int) -> bool:
+	var bits := tags(id)
+	return bits != 0 and (bits & mask) == mask
+
+
+static func find_all(mask: int) -> Array[int]:
+	var result: Array[int] = []
+	for id in TAGS:
+		if has(id, mask):
+			result.append(id)
+	return result
+
+
+## Source labels are a summary for browsing. Use has() for compound queries.
+static func tag_names_for(ids: Array) -> PackedStringArray:
+	var bits := 0
+	for id in ids:
+		bits |= tags(id)
+	var names := PackedStringArray()
+	for key in Tag:
+		if bits & Tag[key]:
+			names.append(key.to_lower())
+	return names

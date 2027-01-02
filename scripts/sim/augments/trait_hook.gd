@@ -46,6 +46,18 @@ class HitContext:
 	var hammer_hit: bool = false
 	var final_damage: int = 0
 
+	func effect_source() -> StringName:
+		match source:
+			HitSource.PUNCH: return &"punch"
+			HitSource.SKILL: return attacker.hero().code
+			HitSource.SLAM: return &"slam"
+			HitSource.BOMB: return &"bomb"
+			HitSource.THROW: return &"throw"
+			HitSource.ICE_FLIGHT: return &"ice_throw"
+			HitSource.POISON: return &"toxic"
+			HitSource.PROC: return &"thorns_shield"
+		return &"unknown"
+
 
 func compute_stats(_fighter, _stats) -> void:
 	pass
