@@ -198,6 +198,8 @@ func handle_input(w, event: InputEvent) -> void:
 
 
 func _handle_menu_key(w, code: Key) -> bool:
+	if w.popup == "roster" and code != KEY_ESCAPE:
+		return true
 	if w.popup == "nickname":
 		if code == KEY_ESCAPE and not w.nickname.is_empty():
 			w.activate("back")
@@ -229,22 +231,6 @@ func _handle_menu_key(w, code: Key) -> bool:
 			w.activate("leave_room")
 		elif w.page == "over":
 			w.activate("home")
-	elif w.popup == "solo":
-		if code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
-			w.activate("select")
-		elif code in [KEY_UP, KEY_W, KEY_DOWN, KEY_S]:
-			w.activate("mode:0" if w.game_mode == Game.Mode.HEXTECH else "mode:1")
-		elif code in [KEY_LEFT, KEY_A, KEY_RIGHT, KEY_D]:
-			if w.game_mode == Game.Mode.HEXTECH:
-				w.activate("count:%d" % (6 if w.player_count == 4 else 4))
-			else:
-				var delta := -1 if code in [KEY_LEFT, KEY_A] else 1
-				w.activate("count:%d" % clampi(w.player_count + delta, 2, Game.COUNT))
-		elif code >= KEY_2 and code <= KEY_6:
-			var picked_n := code - KEY_0
-			if w.game_mode != Game.Mode.HEXTECH or picked_n in [4, 6]:
-				w.activate("count:%d" % picked_n)
-		return true
 	elif w.popup == "":
 		if w.page == "game" and w.room.is_hextech() and w.room.hex_stage == HexTournament.Stage.DRAFT:
 			var idx := -1
@@ -270,7 +256,9 @@ func _handle_menu_key(w, code: Key) -> bool:
 			elif code in [KEY_LEFT, KEY_A, KEY_RIGHT, KEY_D]:
 				w.activate("prev" if code in [KEY_LEFT, KEY_A] else "next")
 		elif w.page in ["select", "lobby"]:
-			if code == KEY_A or code == KEY_LEFT:
+			if w.page == "select" and code >= KEY_2 and code <= KEY_6:
+				w.activate("count:%d" % (code - KEY_0))
+			elif code == KEY_A or code == KEY_LEFT:
 				w.activate("prev")
 			elif code == KEY_D or code == KEY_RIGHT:
 				w.activate("next")

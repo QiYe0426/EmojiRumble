@@ -20,9 +20,12 @@ h1{margin:.04em 0 .6em;font-size:clamp(24px,min(11vh,7.7vw),62px);font-weight:10
 h1 em{font-style:normal;color:#71ffe2}h1 span{color:#ffdc52}#rail{height:21px;width:74%;margin:auto;background:#142b51;border:4px solid #142b51;border-radius:20px;overflow:hidden}
 #bar{display:block;height:100%;width:0;background:repeating-linear-gradient(-55deg,#ffcd32 0 13px,#ffe760 13px 26px);border-radius:12px;transition:width .11s}
 #hint{font-size:14px}#label,#hint{background:#133553;color:#fffdf4}#label{border-radius:18px 18px 0 0;padding:12px 12px 6px}#hint{border-radius:0 0 18px 18px;margin-top:0;padding:0 12px 12px;color:#bcfff5}
-#nickname{position:fixed;z-index:2;padding:0 .55em;outline:none;border:.11em solid #a5bfe7;border-radius:.56em;background:#edf5ff;color:#142b51;text-align:center;font:700 20px "Microsoft YaHei",system-ui,sans-serif}
+#nickname,#hero-search{position:fixed;z-index:2;padding:0 .55em;outline:none;border:.11em solid #a5bfe7;border-radius:.56em;background:#edf5ff;color:#142b51;text-align:center;font:700 20px "Microsoft YaHei",system-ui,sans-serif}
 #nickname:focus{border-color:#116a89;background:#fff}
 #nickname::placeholder{color:#657c9a}
+#hero-search{padding:0 .76em;text-align:left;color:#49145e;background:#f4edff;border:.14em solid #e3cef9;border-radius:.81em}
+#hero-search:focus{border-color:#875aff}
+#hero-search::placeholder{color:#816795}
 #label{margin:16px auto 0;font-size:clamp(13px,2.3vh,18px);text-shadow:0 2px #2468a3;letter-spacing:.08em}
 #load.done{opacity:0;pointer-events:none}#retry{color:#12294c;background:#ffe156;border:3px solid #142b51;border-radius:20px;font:inherit;padding:8px 24px;margin-top:14px;cursor:pointer}
 @media(prefers-reduced-motion:reduce){#load::before,svg{animation:none}}
@@ -32,6 +35,7 @@ $GODOT_HEAD_INCLUDE
 <body>
 <canvas id="canvas" tabindex="0" aria-label="疯狂 emoji 乱斗游戏"></canvas>
 <input id="nickname" aria-label="昵称" placeholder="输入昵称" maxlength="8" autocomplete="off" spellcheck="false" hidden>
+<input id="hero-search" role="searchbox" aria-label="搜索英雄或技能" maxlength="32" enterkeyhint="search" autocomplete="off" spellcheck="false" hidden>
 <section id="load" aria-live="polite">
 <main><svg viewBox="0 0 200 155" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
 <g stroke="#142b51" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
@@ -104,16 +108,21 @@ const splash=document.getElementById('load');
 const bar=document.getElementById('bar');
 const label=document.getElementById('label');
 const hint=document.getElementById('hint');
-// A tiny bitmap atlas of only the nickname characters in this session.
-// No user text goes to a font service or into the document as markup.
 const nickname=document.getElementById('nickname');
-function placeNickname(){
+const heroSearch=document.getElementById('hero-search');
+// Both overlays use the same letterboxed 1440 x 810 coordinates as the UI.
+let searchBounds;
+function placeFields(){
  const r=gameCanvas.getBoundingClientRect(), scale=Math.min(r.width/1440,r.height/810);
- Object.assign(nickname.style,{left:(r.left+r.width/2-216*scale)+'px',top:(r.top+r.height/2-55*scale)+'px',
-  width:432*scale+'px',height:76*scale+'px',fontSize:31*scale+'px'});
+ function place(field,x,y,w,h,px){
+  Object.assign(field.style,{left:(r.left+r.width/2+(x-720)*scale)+'px',top:(r.top+r.height/2+(y-405)*scale)+'px',
+   width:w*scale+'px',height:h*scale+'px',fontSize:px*scale+'px'});
+ }
+ if(!nickname.hidden)place(nickname,504,350,432,76,31);
+ if(!heroSearch.hidden)place(heroSearch,...searchBounds,21);
 }
-new ResizeObserver(placeNickname).observe(gameCanvas);
-window.addEventListener('resize',placeNickname);
+new ResizeObserver(placeFields).observe(gameCanvas);
+window.addEventListener('resize',placeFields);
 nickname.addEventListener('keydown',e=>{
  e.stopPropagation();
  if(!e.isComposing && (e.key==='Enter'||e.key==='Escape')){
@@ -125,8 +134,10 @@ nickname.addEventListener('keyup',e=>e.stopPropagation());
 nickname.addEventListener('input',()=>{
  if(!nickname.hidden)window.islandNames.commit?.(nickname.value,'edit');
 });
+// A tiny bitmap atlas of only the nickname characters in this session.
+// No user text goes to a font service or into the document as markup.
 window.islandNames={edit(value,callback){
- nickname.value=value;nickname.hidden=false;this.commit=callback;placeNickname();
+ nickname.value=value;nickname.hidden=false;this.commit=callback;placeFields();
  requestAnimationFrame(()=>{if(!nickname.hidden){nickname.focus();nickname.select();}});
 },hide(){this.commit=null;nickname.hidden=true;gameCanvas.focus();},
 setName(value){nickname.value=value;nickname.focus();nickname.select();},
@@ -141,6 +152,44 @@ render(text,size,side){
  }
  return new Uint8Array(g.getImageData(0,0,c.width,c.height).data.buffer);
 }};
+window.islandSearch=(()=>{
+ let commit=null,composing=false,query='';
+ function update(){
+  if(!commit||composing||query===heroSearch.value)return;
+  query=heroSearch.value;
+  commit(query,'input');
+ }
+ // Candidate selection must not filter by partial pinyin or submit the roster.
+ heroSearch.addEventListener('compositionstart',()=>{composing=true;});
+ heroSearch.addEventListener('compositionend',()=>{composing=false;update();});
+ heroSearch.addEventListener('input',e=>{if(!e.isComposing)update();});
+ heroSearch.addEventListener('keydown',e=>{
+  e.stopPropagation();
+  if(composing||e.isComposing||e.keyCode===229)return;
+  if(e.key==='Enter'||e.key==='Escape'){
+   e.preventDefault();
+   if(!e.repeat)commit?.(heroSearch.value,e.key==='Enter'?'save':'cancel');
+  }
+ });
+ heroSearch.addEventListener('keyup',e=>e.stopPropagation());
+ heroSearch.addEventListener('paste',e=>e.stopPropagation());
+ return {
+  edit(x,y,w,h,placeholder,callback){
+   searchBounds=[x,y,w,h];commit=callback;composing=false;
+   heroSearch.placeholder=placeholder;
+   heroSearch.value=query='';
+   heroSearch.hidden=false;
+   placeFields();
+   heroSearch.focus({preventScroll:true});
+  },
+  hide(){
+   if(heroSearch.hidden)return;
+   commit=null;composing=false;
+   heroSearch.hidden=true;
+   if(nickname.hidden)gameCanvas.focus({preventScroll:true});
+  }
+ };
+})();
 function fail(error) {
  console.error(error);
  label.textContent=String(error).startsWith('请')?String(error):'加载失败，请使用最新版 Chrome 或 Edge 重试';

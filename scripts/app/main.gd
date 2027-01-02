@@ -10,7 +10,6 @@ const Game = preload("res://scripts/sim/match.gd")
 const HexTournament = preload("res://scripts/sim/hex_tournament.gd")
 const Face = preload("res://scripts/fighter/fighter_view.gd")
 const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
-const PoseInput = preload("res://scripts/fighter/pose_input.gd")
 const ChargeView = preload("res://scripts/objects/charge_view.gd")
 const HammerView = preload("res://scripts/objects/hammer_view.gd")
 const BombGesture = preload("res://scripts/objects/bomb_gesture.gd")
@@ -106,8 +105,8 @@ var is_web := OS.has_feature("web")
 var is_automated := false
 
 var _lobby_game: Game
-var _backdrop: MeshInstance3D
-var _deferred_geometry: Array[GeometryInstance3D] = []
+var online_menu := false
+var _dialog_parent := ""
 var _home_count := Game.COUNT
 var _home_mode := Game.Mode.CLASSIC
 var _last_hex_stage := HexTournament.Stage.IDLE
@@ -116,7 +115,6 @@ var _browser_keys: JavaScriptObject
 var _name_font := NameFont.new()
 var _kick_token := 0
 var _kick_round := -1
-var _home_pop := 0.0
 var _waiting_peer_frame := -1
 var _was_dead := false
 var _lock_deadline := 0
@@ -211,14 +209,11 @@ func _ready() -> void:
 		AudioServer.set_bus_mute(0, true)
 		settings_path = "user://test_controls_%d.cfg" % OS.get_process_id()
 	load_sensitivity()
+	if nickname.is_empty():
+		nickname = "海岛队长"
 	_build_scene_tree()
 	_home()
-	if is_web:
-		_preview_island()
 	_loaded = true
-	if nickname.is_empty():
-		popup = "nickname"
-		ui.update_field()
 	if trace_startup:
 		print("EmojiRumble | menu ready")
 		RenderingServer.frame_post_draw.connect(_first_frame, CONNECT_ONE_SHOT)
@@ -305,38 +300,6 @@ func _build_scene_tree() -> void:
 
 func _first_frame() -> void:
 	print("EmojiRumble | first frame rendered")
-
-
-func _preview_island() -> void:
-	# Draw the baked opening view behind the animated hero in the same 3D pass.
-	# A background CanvasLayer can disappear in WebGL's compatibility renderer.
-	var stage_photo := QuadMesh.new()
-	const DEPTH := 24.
-	var height := 2. * DEPTH * tan(deg_to_rad(camera.fov) * .5)
-	stage_photo.size = Vector2(height * 16. / 9., height)
-	var paint := StandardMaterial3D.new()
-	paint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	paint.albedo_texture = preload("res://assets/preview.webp")
-	stage_photo.material = paint
-	_backdrop = MeshInstance3D.new()
-	_backdrop.mesh = stage_photo
-	_backdrop.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_backdrop.position = Vector3.FORWARD * DEPTH
-	camera.add_child(_backdrop)
-	for node in stage.get_children():
-		if node is GeometryInstance3D and node.visible:
-			_deferred_geometry.append(node)
-			node.hide()
-
-
-func _show_island() -> void:
-	if _backdrop == null:
-		return
-	for mesh in _deferred_geometry:
-		mesh.show()
-	_deferred_geometry.clear()
-	_backdrop.queue_free()
-	_backdrop = null
 
 
 func _disc(radius: float, color: Color, hollow: bool) -> MeshInstance3D:
@@ -568,6 +531,8 @@ func _clear_combat() -> void:
 
 
 func _home() -> void:
+	online_menu = false
+	stage.hide()
 	if _lobby_game != null:
 		game = _lobby_game
 		room.game = _lobby_game
@@ -627,6 +592,7 @@ func _solo_roster(skin: int) -> void:
 
 
 func _select_screen() -> void:
+	stage.hide()
 	var initial := _solo_skin if _solo_skin >= 0 else me
 	page = "select"
 	popup = ""
@@ -656,40 +622,13 @@ func _step_skin(delta: int) -> void:
 
 func _select(hero_id: int) -> void:
 	me = posmod(hero_id, Game.hero_count())
-	_home_pop = 0.32
-	for j in avatars.size():
-		avatars[j].visible = j == 0
-		shadows[j].visible = j == 0
-		avatars[j].rotation = Vector3.ZERO
-	avatars[0].setup(me)
-	avatars[0].set_invulnerability(0.0, 0.0, 0.0)
-	impact.skins[0] = me
+	_hide_preview()
 	focus_ring.visible = false
-	_showcase(0.0)
-
-
-func _showcase(dt: float) -> void:
-	var p := Vector3(2.22, 0, 0.83)
-	p.y = Game.level(p)
-	_home_pop = maxf(0.0, _home_pop - dt)
-	var jump := sin(_home_pop / 0.32 * PI)
-	# Leave room above the raised snowflake and below the heart as it
-	# reaches toward the lens. Keep each hero at one scale across clips.
-	var large_prop := me in [Game.HeroRegistry.Id.ICE, Game.HeroRegistry.Id.CHARM]
-	var s := (1.41 if large_prop else 1.51) + .05 * jump
-	var a := avatars[0]
-	a.position = p + Vector3.UP * (jump * 0.42 + 0.08)
-	a.scale = Vector3.ONE * s
-	var show_pose := PoseInput.new()
-	show_pose.delta = dt
-	show_pose.facing = Vector3(-0.29 + 0.08 * sin(t * 1.6), 0, 1.)
-	show_pose.showcase = true
-	a.apply_pose(show_pose)
-	ground_node(shadows[0], p, 0.068)
-	shadows[0].scale = Vector3.ONE * (s - jump * 0.2)
 
 
 func _lobby() -> void:
+	online_menu = false
+	stage.hide()
 	page = "lobby"
 	popup = ""
 	player_count = game.player_count
@@ -700,8 +639,6 @@ func _lobby() -> void:
 	local_ip = "" if room.online else Room.addresses()
 	status = ""
 	ui.update_field()
-	if _backdrop:
-		RenderingServer.frame_post_draw.connect(_show_island, CONNECT_ONE_SHOT | CONNECT_DEFERRED)
 
 
 func _apply_fighters() -> void:
@@ -747,7 +684,7 @@ func _rename() -> void:
 		status = "请先输入昵称，或随机取名"
 		return
 	ui.nickname.text = label
-	popup = ""
+	popup = "online" if online_menu else ""
 	if label != nickname:
 		nickname = label
 		room.nickname = nickname
@@ -771,6 +708,7 @@ func _assigned(slot: int) -> void:
 
 func _disconnected(why: String) -> void:
 	_home()
+	online_menu = true
 	popup = "online" if room.lost_online else "lan"
 	status = why
 	ui.update_field()
@@ -780,7 +718,7 @@ func _start(auto_rematch: bool = false) -> void:
 	if _lobby_game != null:
 		game = _lobby_game
 		room.game = _lobby_game
-	_show_island()
+	stage.show()
 	_clear_combat()
 	spectate_slot = -1
 	_last_hex_stage = HexTournament.Stage.IDLE
@@ -913,11 +851,19 @@ func activate(action: String) -> void:
 		"setup":
 			if page == "select":
 				_home()
-				popup = "solo"
-		"solo":
-			popup = "solo"
-		"select":
+		"solo", "select":
 			_select_screen()
+		"paste_code":
+			ui.code.paste_from_clipboard()
+		"roster", "skill_info", "invite":
+			if page in ["select", "lobby"] and popup == "":
+				popup = action
+		"modes", "help":
+			_dialog_parent = popup
+			popup = action
+		"online":
+			online_menu = true
+			popup = action
 		"confirm_kick":
 			if page != "lobby" or popup != "kick":
 				return
@@ -948,7 +894,7 @@ func activate(action: String) -> void:
 			popup = "nickname"
 		"save_nickname", "rename":
 			_rename()
-		"online", "lan", "help", "pause", "settings", "bindings", "reset_bindings":
+		"lan", "pause", "settings", "bindings", "reset_bindings":
 			popup = action
 			input_ctrl.keys = 0
 			if action == "pause" and page == "game":
@@ -956,7 +902,7 @@ func activate(action: String) -> void:
 					room.send_controls(Vector3.ZERO, Game.CANCEL, view_forward(), throw_distance())
 				else:
 					Game.cancel_inputs(game.players[me])
-		"cancel":
+		"cancel", "cancel_connection":
 			popup = "online" if room.online else "lan"
 			room.close()
 		"online_host", "online_join":
@@ -969,10 +915,13 @@ func activate(action: String) -> void:
 				status = "请输入 6 位数字房间号"
 			else:
 				status = "连接房间服务失败，请检查网络"
+		"copy_ip":
+			if page == "lobby" and not room.online and not local_ip.is_empty():
+				DisplayServer.clipboard_set(local_ip.get_slice("   /   ", 0))
+				status = "已复制房主 IP"
 		"copy_code":
 			if room.online and room.code != "":
-				DisplayServer.clipboard_set(room.code)
-				status = "房间号已复制，发给好友即可加入"
+				ui.copy_invite(room.code)
 		"host":
 			if room.host(me, "*", game_mode) == OK:
 				me = room.seats[1]
@@ -996,8 +945,13 @@ func activate(action: String) -> void:
 				input_ctrl.save_bindings(self)
 		"augment:reroll":
 			game.reroll_augment(me)
-		"back":
+		"back", "dismiss":
 			match popup:
+				"help", "modes":
+					popup = _dialog_parent
+				"online":
+					online_menu = false
+					popup = ""
 				"kick":
 					_close_kick()
 				"capture", "reset_bindings", "swap_binding":
@@ -1005,8 +959,10 @@ func activate(action: String) -> void:
 				"bindings":
 					popup = "pause" if page == "game" else "settings"
 				_:
-					if popup != "nickname" or not nickname.is_empty():
-						popup = "pause" if popup in ["help", "leave_room"] and page == "game" else ""
+					if page == "game" and popup == "leave_room":
+						popup = "pause"
+					else:
+						popup = "online" if online_menu else ""
 		"leave_room":
 			if room.mode != Room.SINGLE and room.voter_count() > 1:
 				popup = "leave_room"
@@ -1034,6 +990,7 @@ func activate(action: String) -> void:
 
 
 func _activate_parameterized(action: String) -> void:
+	var configuring := (page == "home" and popup in ["online", "lan"]) or (page == "select" and popup == "")
 	if popup in ["settings", "pause"] and action.get_slice(":", 0) in ["grab_mode", "ledge_mode"]:
 		var value := action.get_slice(":", 1)
 		if not value.is_valid_int():
@@ -1061,7 +1018,7 @@ func _activate_parameterized(action: String) -> void:
 		input_ctrl.binding_slot = action.get_slice(":", 2).to_int()
 		input_ctrl.binding_candidate = 0
 		popup = "capture"
-	elif action.begins_with("mode:") and page == "home" and popup in ["solo", "online", "lan"]:
+	elif action.begins_with("mode:") and configuring:
 		var next_mode := clampi(action.get_slice(":", 1).to_int(), 0, Game.Mode.HEXTECH)
 		_home_mode = next_mode
 		game_mode = next_mode
@@ -1070,7 +1027,7 @@ func _activate_parameterized(action: String) -> void:
 			_home_count = 6 if player_count >= 5 else 4
 			player_count = _home_count
 			game.player_count = player_count
-	elif action.begins_with("count:") and page == "home" and popup in ["solo", "online", "lan"]:
+	elif action.begins_with("count:") and configuring:
 		var picked_n := clampi(action.get_slice(":", 1).to_int(), 2, Game.COUNT)
 		if game_mode == Game.Mode.HEXTECH and not (picked_n in [4, 6]):
 			return
@@ -1079,9 +1036,12 @@ func _activate_parameterized(action: String) -> void:
 		game.player_count = player_count
 	elif action.begins_with("skin"):
 		var skin := int(action.trim_prefix("skin:").trim_prefix("skin"))
+		if skin < 0 or skin >= Game.hero_count():
+			return
+		if popup == "roster":
+			popup = ""
 		if page == "lobby":
 			room.select_fighter(skin, nickname)
-			_home_pop = 0.32
 		elif page == "select":
 			_solo_roster(skin)
 		elif page == "home":
@@ -1303,9 +1263,7 @@ func _process(dt: float) -> void:
 	fx_dispatch.tick_notice(dt)
 	var frozen := page == "game" and popup != "" and room.mode == Room.SINGLE
 	impact.process_mode = Node.PROCESS_MODE_DISABLED if frozen else Node.PROCESS_MODE_INHERIT
-	if page == "home":
-		_showcase(dt)
-	elif page == "game" and is_hex_overlay_open():
+	if page == "game" and is_hex_overlay_open():
 		if not frozen:
 			_showcase_draft_camera(dt)
 	elif page in ["game", "over"] and not frozen:

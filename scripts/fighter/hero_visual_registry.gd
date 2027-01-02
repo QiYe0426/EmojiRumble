@@ -4,7 +4,6 @@ extends RefCounted
 ## into scripts/sim/ or server/authority.gd. Adding a new hero's visuals only
 ## requires adding one entry in _ensure().
 
-const HeroRegistry = preload("res://scripts/sim/heroes/hero_registry.gd")
 # tools/bake_portraits.gd leaves room around the head for horns and icicles.
 const PORTRAIT_SCALE := 1.25
 
@@ -19,8 +18,6 @@ class HeroVisual:
 	var puff_hue: Color = Color.WHITE
 	var sweep_title: String = ""
 	var skill_sfx: String = "shock"
-	var spotlight_hint: String = ""
-	var spotlight_subhint: String = ""
 
 
 static var _visuals: Array[HeroVisual] = []
@@ -35,9 +32,7 @@ static func _make(
 		trail_hex: String,
 		puff_hex: String,
 		sweep_title: String,
-		skill_sfx: String,
-		spotlight_hint: String,
-		spotlight_subhint: String
+		skill_sfx: String
 	) -> HeroVisual:
 	var v := HeroVisual.new()
 	v.id = id
@@ -49,8 +44,6 @@ static func _make(
 	v.puff_hue = Color(puff_hex)
 	v.sweep_title = sweep_title
 	v.skill_sfx = skill_sfx
-	v.spotlight_hint = spotlight_hint
-	v.spotlight_subhint = spotlight_subhint
 	return v
 
 
@@ -61,38 +54,32 @@ static func _ensure() -> void:
 		_make(
 			0, preload("res://assets/fighters/laugh.scn"), preload("res://assets/ui/laugh.png"),
 			"大笑", "#ffcb23", "ffb532", "ffbf72",
-			"震撼全场", "shock",
-			"震飞身边的对手", "撞到墙壁后晕眩 1 秒"
+			"震撼全场", "shock"
 		),
 		_make(
 			1, preload("res://assets/fighters/devil.scn"), preload("res://assets/ui/devil.png"),
 			"小恶魔", "#aa5bf4", "ac65ff", "c495ff",
-			"魔影吞噬", "vortex",
-			HeroRegistry.get_hero(1).skill_hint, "隐身命中攒能量，满 5 点可放黑色龙卷风"
+			"魔影吞噬", "vortex"
 		),
 		_make(
 			2, preload("res://assets/fighters/rage.scn"), preload("res://assets/ui/rage.png"),
 			"暴脾气", "#ff5540", "ff4b46", "ff927b",
-			"烈焰重击", "rocket",
-			HeroRegistry.get_hero(2).skill_hint, "流血 3 秒，5 秒内对同一流血者打满 100% 斩杀"
+			"烈焰重击", "rocket"
 		),
 		_make(
 			3, preload("res://assets/fighters/ice.scn"), preload("res://assets/ui/ice.png"),
 			"冰冰", "#48c7fa", "51eaff", "74ddff",
-			"冰封领域", "chill",
-			"点按前方 180° 减速 50%，持续 1 秒", "长按冻结 0.5～4 秒，每冻住一人可瞬移一次"
+			"冰封领域", "chill"
 		),
 		_make(
 			4, preload("res://assets/fighters/dizzy.scn"), preload("res://assets/ui/dizzy.png"),
 			"晕乎乎", "#95db39", "90e440", "b1ed64",
-			"毒雾弥漫", "bubble",
-			"地面释放半球毒雾，空中释放球形毒雾", ""
+			"毒雾弥漫", "bubble"
 		),
 		_make(
 			5, preload("res://assets/fighters/heart.scn"), preload("res://assets/ui/heart.png"),
 			"心动", "#ff77aa", "ff67bc", "ff95ca",
-			"心动引力", "charm",
-			"牵引前方 5.8 米、88° 内的对手，降低自身百分比", ""
+			"心动引力", "charm"
 		),
 	]
 

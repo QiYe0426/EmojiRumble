@@ -1,123 +1,117 @@
 extends RefCounted
-## The stage and active 3D fighter remain live behind the menu.
-const Game = preload("res://scripts/sim/match.gd")
+## The home illustration also supplies the lettering and both button faces.
+## Only their source rectangles use the mockup's 1600 x 900 coordinate system.
+const Icon = preload("res://scripts/ui/menu_skin.gd")
 const Visuals = preload("res://scripts/fighter/hero_visual_registry.gd")
-const IslandSkin = preload("res://scripts/ui/island_skin.gd")
-const INK := IslandSkin.INK
-const PAPER := IslandSkin.PAPER
-const LEMON := IslandSkin.LEMON
-const AQUA := IslandSkin.AQUA
+const ART = preload("res://assets/ui/menu/home.png")
+const CANVAS := Vector2(1440, 810)
+const SOURCE := Vector2(1600, 900)
+const INK := Color("44115e")
+const CREAM := Color("fef7ee")
+const TILE := Vector2(67, 67)
 
-var _glove: ImageTexture
-
-
-func _boxing_glove() -> Texture2D:
-	if not _glove:
-		var image := Image.new()
-		image.load_svg_from_string("""<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
-			<g stroke="#133553" stroke-width="6" stroke-linejoin="round">
-				<path fill="#ff6356" d="M23 76 Q18 59 25 39 C31 10 53 4 81 13 Q113 22 113 52 Q113 78 85 88 L70 107 31 95 Z"/>
-				<path fill="#c83542" stroke="none" d="M29 71 Q86 94 109 42 Q117 72 82 86 L69 101 29 86Z"/>
-				<path fill="#ff7161" stroke-linecap="round" d="M28 86 C4 70 14 47 26 46 Q42 43 44 64 Q58 65 63 76"/>
-				<rect x="15" y="88" width="61" height="26" rx="8" transform="rotate(18 46 101)" fill="#fffdf4"/>
-				<path d="M25 96 L51 104" stroke="#55e4ce" stroke-width="8"/>
-			</g>
-			<path d="M42 37 Q49 20 68 24" stroke="#fff5dd" stroke-width="8" stroke-linecap="round" fill="none"/>
-			<circle cx="81" cy="28" r="4" fill="#fff5dd"/>
-		</svg>""")
-		_glove = ImageTexture.create_from_image(image)
-	return _glove
+var _panel := PackedVector2Array()
+var _edge := PackedVector2Array()
+var _avatar := PackedVector2Array()
+var _avatar_uv := PackedVector2Array()
+var _last_choice := "solo"
+var _keyboard := false
 
 
-func _logo(ui) -> void:
-	var center := Vector2(337, 249 + sin(ui.root.t * 2.2) * 3.)
-	ui.draw_set_transform(center, -.067)
-	# A common dark silhouette joins both rows into one sticker.
-	var words := ["疯狂", "emoji", "乱斗"]
-	var sizes := [94, 99, 150]
-	var tones := [PAPER, Color("71ffe2"), LEMON]
-	var depths := [Color("72c6e3"), Color("0eabb3"), Color("ff8e2d")]
-	var first_w: float = -2. * ui.text_offset(words[0], sizes[0], true).x
-	var second_w: float = -2. * ui.text_offset(words[1], sizes[1], true).x
-	var places := [Vector2(-second_w * .5 - 7., -83), Vector2(first_w * .5 + 7., -91), Vector2(0, 48)]
-	for layer in 3:
-		for i in 3:
-			var pos: Vector2 = places[i]
-			var drop := 11 if i == 2 else 8
-			if layer == 0:
-				ui.text(words[i], pos + Vector2(0, drop), sizes[i], INK, 33, PAPER, true)
-				ui.text(words[i], pos, sizes[i], INK, 33, PAPER, true)
-			elif layer == 1:
-				ui.text(words[i], pos + Vector2(0, drop), sizes[i], INK, 24, INK, true)
-				ui.text(words[i], pos, sizes[i], INK, 24, INK, true)
-			else:
-				ui.text(words[i], pos + Vector2(0, drop), sizes[i], depths[i], 5, INK, true)
-				ui.text(words[i], pos, sizes[i], tones[i], 5, INK, true)
-	for side in [-1, 1]:
-		ui.draw_texture_rect(_boxing_glove(), Rect2(side * 221 - 60, -12, -120 * side, 120), false)
-		ui.star(Vector2(175 * side, 107), 17, PAPER, -.1, 4, 6)
-		ui.star(Vector2(274 * side, -43), 22 if side < 0 else 18, LEMON, -.2, 4, 7)
-	ui.draw_set_transform(Vector2.ZERO, 0)
+func _init() -> void:
+	# Lay a clean curved panel over the original, fixed menu and lower nameplate.
+	for i in 65:
+		var p := Vector2(511, -20).bezier_interpolate(Vector2(663, 232),
+				Vector2(669, 622), Vector2(468, 921), i / 64.)
+		_edge.append(p * .9)
+	_panel = _edge.duplicate()
+	_panel.append_array(PackedVector2Array([Vector2(-18, 829), Vector2(-18, -18)]))
+	# Clip the live portrait to the rounded square without a separate viewport.
+	for corner in 4:
+		var offset := Vector2.from_angle((corner + .5) * PI * .5).sign() * 17.5
+		for j in 10:
+			var local := offset + 17. * Vector2.from_angle((corner + j / 9.) * PI * .5)
+			_avatar.append(local)
+			_avatar_uv.append(Vector2(.5, .51) + local / 111.)
 
 
-func _mode(ui, key: String, y: float, label: String, primary: bool) -> void:
-	var selected: bool = ui.home_choice == key
-	var pos := Vector2(335, y)
-	var p := IslandSkin.button_face(ui, key, pos, Vector2(438, 91), LEMON if selected else PAPER)
-	var icon := p - Vector2(154, 0)
-	ui.draw_circle(icon, 28, INK, true, -1, true)
-	if primary:
-		ui.draw_colored_polygon(PackedVector2Array([icon + Vector2(-7, -13), icon + Vector2(-7, 13), icon + Vector2(13, 0)]), LEMON if selected else AQUA)
-	else:
-		for s in [-1, 1]:
-			var head := icon + Vector2(8 * s, -6)
-			ui.draw_circle(head, 6.5, LEMON if selected else AQUA, true, -1, true)
-			ui.box(head + Vector2(0, 15), Vector2(15, 11), LEMON if selected else AQUA, 5)
-	ui.text(label, p - Vector2(12, 1), 36, INK, 0, INK, true)
-	if selected:
-		ui.box(p + Vector2(150, 0), Vector2(77, 36), Color(INK, .14), 10, 2, Color(INK, .65))
-		ui.text("Enter", p + Vector2(150, -1), 19, INK, 0, INK, true)
-	else:
-		var arrow := p + Vector2(166, 0)
-		ui.draw_polyline(PackedVector2Array([arrow - Vector2(7, 11), arrow + Vector2(4, 0), arrow + Vector2(-7, 11)]), INK, 5, true)
+func _art(ui, dest: Rect2, source: Rect2, tint := Color.WHITE) -> void:
+	var scale: Vector2 = ART.get_size() / SOURCE
+	ui.draw_texture_rect_region(ART, dest, Rect2(source.position * scale, source.size * scale), tint)
 
 
-func _portraits(ui) -> void:
-	var count := Game.hero_count()
-	var step := minf(86., 604. / count)
-	var center := Vector2(1014, 721)
-	var width := step * count + 20.
-	var size := Vector2(width, 88)
-	ui.box(center + Vector2(0, 6), size, IslandSkin.SHADE, 44)
-	ui.box(center, size, INK, 44, 4, PAPER)
-	for i in count:
-		var key := "skin:%d" % i
-		var pos := center + Vector2((i - (count - 1) * .5) * step, 0)
-		var chosen: bool = ui.root.me == i
-		var hot: bool = ui.hovered == key
-		ui.hits[key] = Rect2(pos - Vector2(step * .5, 40), Vector2(step, 80))
-		var lift := 9. if chosen else (5. if hot else 0.)
-		pos.y -= 0. if ui.pressed == key else lift
-		var r := step * (.405 if chosen or hot else .34)
-		ui.face(pos, r, i, LEMON if chosen else (PAPER if hot else Color("47728b")), 4.)
-		if chosen:
-			IslandSkin.check_mark(ui, pos + Vector2(.78, .75) * r, 12.)
-		if hot:
-			ui.box(pos - Vector2(0, 69), Vector2(114, 39), INK, 18, 2, PAPER)
-			ui.text(Visuals.hero_name(i), pos - Vector2(0, 70), 20, PAPER)
+func _background(ui) -> void:
+	ui.draw_texture_rect(ART, Rect2(Vector2.ZERO, CANVAS), false)
+	# Blend a nearby patch of sky across both baked-in controls.
+	var x := PackedFloat32Array([1074.6, 1129.4, 1440.])
+	var y := PackedFloat32Array([0., 102., 118.8])
+	for i in 2:
+		for j in 2:
+			var quad := PackedVector2Array([Vector2(x[i], y[j]), Vector2(x[i+1], y[j]),
+					Vector2(x[i+1], y[j+1]), Vector2(x[i], y[j+1])])
+			var colors := PackedColorArray()
+			var uv := PackedVector2Array()
+			for p in quad:
+				uv.append((p - Vector2(326.7, 0)) / CANVAS)
+				colors.append(Color(1., 1., 1., 0. if p.x == x[0] or p.y == y[2] else 1.))
+			ui.draw_polygon(quad, colors, uv, ART)
+	ui.draw_colored_polygon(_panel, CREAM)
+	ui.draw_polyline(_edge, Color("d9adfb"), 8., true)
+	_art(ui, Rect2(69.3, 144, 418.5, 279), Rect2(69, 110, 465, 310))
+
+
+func _target(ui, key: String, rect: Rect2) -> Vector2:
+	ui.hits[key] = rect
+	var lift := 3. if ui.pressed == key else (-3. if ui.hovered == key else 0.)
+	return rect.get_center() + Vector2(0, lift)
+
+
+func _mode(ui, key: String, rect: Rect2, source: Rect2) -> void:
+	var p := _target(ui, key, rect)
+	var hot: bool = ui.hovered == key
+	var down: bool = ui.pressed == key
+	var size := rect.size * (.99 if down else (1.025 if hot else 1.))
+	_art(ui, Rect2(p - size * .5, size), source, Color(1.04, 1.04, 1.04) if hot else Color.WHITE)
+	if _keyboard and ui.home_choice == key:
+		ui.box(p, size + Vector2(12, 12), Color.TRANSPARENT, 35, 4, Color("ffb52a"))
+
+
+func _tile(ui, key: String, icon: String, rect: Rect2) -> void:
+	var p := _target(ui, key, rect)
+	var gear := key == "settings"
+	var shadow := Color("c8adee") if gear else Color("2872a355")
+	var fill := Color("ece1ff") if gear else Color("fffbf3")
+	ui.box(rect.get_center() + Vector2(0, 5), TILE, shadow, 21)
+	ui.box(p, TILE, fill.lightened(.35) if ui.hovered == key else fill, 21)
+	Icon.icon(ui, icon, p, 34., INK)
+
+
+func _identity(ui) -> void:
+	var label: String = ui.root.nickname if not ui.root.nickname.is_empty() else "设置昵称"
+	var width := clampf(-2. * ui.text_offset(label, 24, true).x, 100., 208.)
+	var rect := Rect2(54, 36, width + 144., 69.)
+	var p := _target(ui, "nickname", rect)
+	var left := p - Vector2(rect.size.x * .5, 0)
+	ui.box(rect.get_center() + Vector2(0, 5), rect.size, Color("d9c5f2"), 23)
+	ui.box(p, rect.size, Color.WHITE, 23, 3, Color("b891fb") if ui.hovered == "nickname" else Color("ead8f6"))
+	var center := left + Vector2(34.5, 0)
+	ui.box(center + Vector2(0, 4), Vector2(69, 69), Color("e9922c"), 17)
+	ui.draw_set_transform(center, 0.)
+	ui.draw_colored_polygon(_avatar, Color.WHITE, _avatar_uv, Visuals.portrait(ui.portrait_skin(ui.root.me)))
+	ui.draw_set_transform(Vector2.ZERO, 0.)
+	ui.fitted(label, left + Vector2(84 + width * .5, -1), width, 24, INK, 0, true)
+	Icon.icon(ui, "pen", left + Vector2(width + 113, 0), 22., Color("6d3dba"))
+	_tile(ui, "settings", "settings", Rect2(Vector2(rect.end.x + 16, 37), TILE))
 
 
 func draw(ui) -> void:
-	_logo(ui)
-	_mode(ui, "solo", 481, "单人乱斗", true)
-	_mode(ui, "online", 600, "好友联机", false)
-	_portraits(ui)
-	ui.button("settings", Vector2(781, 55), Vector2(180, 57), "选项", PAPER, 23, "sensitivity")
-	ui.round_button("help", Vector2(948, 55))
-	ui.round_button("mute", Vector2(1022, 55))
-	ui.round_button("screen", Vector2(1096, 55))
-	var hints := {"help": "玩法与按键", "mute": "开启音效  M" if ui.root.audio.muted else "关闭音效  M", "screen": "全屏" if ui.is_web else "全屏  F11"}
-	if ui.hovered in hints:
-		var p: Vector2 = ui.hits[ui.hovered].get_center() + Vector2(0, 64)
-		ui.box(p, Vector2(148, 41), INK, 17, 2, PAPER)
-		ui.text(hints[ui.hovered], p, 19, PAPER)
+	if ui.hovered != "":
+		_keyboard = false
+	elif _last_choice != ui.home_choice:
+		_keyboard = true
+	_last_choice = ui.home_choice
+	_background(ui)
+	_identity(ui)
+	_tile(ui, "mute", "mute" if ui.root.audio.muted else "speaker", Rect2(1333.8, 34.2, 67, 67))
+	_mode(ui, "solo", Rect2(55.8, 467.1, 432, 101.7), Rect2(62, 485, 480, 113))
+	_mode(ui, "online", Rect2(55.8, 589.5, 432, 107.1), Rect2(61, 620, 480, 119))

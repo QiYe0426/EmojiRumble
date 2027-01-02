@@ -7,45 +7,21 @@ const FighterStyle = preload("res://scripts/fighter/fighter_style.gd")
 const FaceActing = preload("res://scripts/fighter/face_acting.gd")
 const Room = preload("res://scripts/net/room.gd")
 
-const IslandSkin = preload("res://scripts/ui/island_skin.gd")
-const INK := IslandSkin.INK
-const BLUE := IslandSkin.BLUE
-const PAPER := IslandSkin.PAPER
-const LEMON := IslandSkin.LEMON
-const AQUA := IslandSkin.AQUA
-const STAGE = preload("res://assets/preview.webp")
-const BOARD_X := 990.
-const BOARD_WIDTH := 818.
-const COLS := 3
+const Menu = preload("res://scripts/ui/menu_view.gd")
+const Icon = preload("res://scripts/ui/menu_skin.gd")
+const INK := Menu.INK
+const PURPLE := Menu.PURPLE
+const SUB := Menu.SUB
+const QUICK_SLOTS := 6
+const BOARD := Vector2(1052, 439)
 
+var roster := preload("res://scripts/ui/hero_grid.gd").new()
+var _skills := preload("res://scripts/ui/skill_texts.gd").new()
 var _preview: SubViewport
 var _actor: Node3D
 var _portrait: FaceActing
 var _preview_skin := -1
 var _animated_parts: Array[Node3D] = []
-
-
-func _room_ticket(ui, solo: bool) -> void:
-	var root = ui.root
-	var hex: bool = root.game_mode == Game.Mode.HEXTECH if solo else root.room.is_hextech()
-	var tag := "海克斯乱斗" if hex else "经典乱斗"
-	var p := Vector2(712, 55)
-	ui.box(p, Vector2(262, 58), Color("50377a") if hex else INK, 26, 3, PAPER)
-	ui.text(tag, p - Vector2(39, 1), 24, PAPER, 0, INK, true)
-	ui.box(p + Vector2(82, 0), Vector2(70, 36), LEMON if hex else AQUA, 16)
-	ui.text("%d 人" % root.player_count, p + Vector2(82, -1), 21, INK, 0, INK, true)
-	if solo:
-		return
-	p = Vector2(997, 55)
-	ui.box(p, Vector2(282, 78), INK, 24, 3, PAPER)
-	if not root.room.online:
-		var host: bool = root.room.mode == Room.HOST
-		ui.text("局域网 · 房主 IP" if host else "局域网房间", p - Vector2(0, 16), 17, AQUA)
-		ui.fitted(root.local_ip if host else "已连接到房主", p + Vector2(0, 13), 240, 21, PAPER)
-		return
-	ui.text("你是房主" if root.room.is_owner else "好友房间号", p + Vector2(-49, -18), 16, AQUA)
-	ui.text(root.room.code, p + Vector2(-49, 12), 31, LEMON, 0, INK, true)
-	ui.button("copy_code", p + Vector2(81, -2), Vector2(88, 46), "复制", PAPER, 20)
 
 
 func clear_preview() -> void:
@@ -59,22 +35,20 @@ func clear_preview() -> void:
 
 
 func _preview_texture(ui, skin: int) -> Texture2D:
-	# One isolated stage shared by solo and room selection. Battle rigs stay
-	# untouched, even if a player starts while the props are being juggled.
+	# Render the real idle clip in its own world, independent of combat and replays.
 	if not _preview:
 		_preview = SubViewport.new()
-		_preview.size = Vector2i(500, 400)
+		_preview.size = Vector2i(600, 600)
 		_preview.transparent_bg = true
 		_preview.own_world_3d = true
 		_preview.msaa_3d = Viewport.MSAA_2X
 		ui.add_child(_preview)
 		var camera := Camera3D.new()
 		camera.projection = Camera3D.PROJECTION_ORTHOGONAL
-		# Leave headroom for the ice blossom and room below for both feet.
-		camera.size = 3.2
+		camera.size = 2.74
 		_preview.add_child(camera)
-		var center := Vector3(0, 1.22, 0)
-		camera.position = center + Vector3(-.5, .6, 6)
+		var center := Vector3(0, 1.095, 0)
+		camera.position = center + Vector3(0, .36, 6)
 		camera.look_at(center)
 	if skin != _preview_skin:
 		_preview_skin = skin
@@ -86,13 +60,10 @@ func _preview_texture(ui, skin: int) -> Texture2D:
 		_portrait = FaceActing.new(_actor.get_node("Bounce"), skin, paints[3])
 		_preview.add_child(_actor)
 		var player: AnimationPlayer = _actor.get_node("AnimationPlayer")
-		player.animation_set_next(&"Trick", &"Signature")
-		player.animation_set_next(&"Signature", &"Trick")
-		player.set_blend_time(&"Trick", &"Signature", .12)
-		player.set_blend_time(&"Signature", &"Trick", .12)
-		player.play(&"Trick")
+		player.animation_set_next(&"Idle", &"Idle")
+		player.play(&"Idle")
 		player.advance(0.)
-		_animated_parts = FighterStyle.switches(_actor, player.get_animation(&"Trick"), false)
+		_animated_parts = FighterStyle.switches(_actor, player.get_animation(&"Idle"), false)
 	var animation: AnimationPlayer = _actor.get_node("AnimationPlayer")
 	_portrait.sample(animation.current_animation, animation.current_animation_position)
 	for part in _animated_parts:
@@ -100,172 +71,216 @@ func _preview_texture(ui, skin: int) -> Texture2D:
 	return _preview.get_texture()
 
 
-func _hero_spotlight(ui, skin: int) -> void:
-	var hero = Game.hero(skin)
-	var vis := Visuals.get_visual(skin)
-	var center := Vector2(299, 260)
-	var tint := vis.color
-	# The rays sit behind the actual animated model, leaving the props unobstructed.
-	for i in 16:
-		var a: float = i * TAU / 16. + ui.root.t * .08
-		var v := Vector2.from_angle(a)
-		ui.draw_polygon(PackedVector2Array([center + v * 70, center + v * 238, center + Vector2.from_angle(a + .19) * 238]),
-				PackedColorArray([Color(PAPER, .65), Color(PAPER, 0.), Color(PAPER, 0.)]))
-	for i in [0, 2, 3, 5]:
-		var phi: float = i * TAU / 6. + .33
-		var spot := center + Vector2.from_angle(phi) * Vector2(205, 148)
-		ui.star(spot, 14. + 4. * sin(ui.root.t * 2. + i), PAPER if i % 2 else LEMON, -.12, 4, 5)
-	ui.draw_set_transform(Vector2(299, 392), 0, Vector2(1., .19))
-	ui.draw_circle(Vector2.ZERO, 122., IslandSkin.SHADE, true, -1, true)
+func _showcase(ui, skin: int) -> void:
+	var center := Vector2(371, 471)
+	ui.draw_set_transform(center, 0, Vector2(1, .21))
+	ui.draw_circle(Vector2(0, 49), 225, Color("198db856"), true, -1, true)
+	ui.draw_circle(Vector2.ZERO, 237, Color("a8fff756"), true, -1, true)
+	ui.draw_circle(Vector2.ZERO, 224, Color("baffff82"), true, -1, true)
 	ui.draw_set_transform(Vector2.ZERO, 0)
-	ui.draw_texture_rect(_preview_texture(ui, skin), Rect2(49, 46, 500, 400), false)
-	ui.draw_set_transform(Vector2(299, 59), -.055)
-	var title := "单人乱斗" if ui.root.page == "select" else "好友联机"
-	ui.text(title, Vector2(0, 5), 50, AQUA, 16, INK, true)
-	ui.text(title, Vector2.ZERO, 50, PAPER, 4, INK, true)
+	var ring := PackedVector2Array()
+	for i in 81:
+		ring.append(center + Vector2.from_angle(TAU * i / 80.) * Vector2(224, 46))
+	ui.draw_polyline(ring, Color("ecfff4e3"), 5, true)
+	ui.draw_set_transform(center, 0, Vector2(1, .14))
+	for i in 10:
+		ui.draw_circle(Vector2.ZERO, 144. - 10 * i, Color("17548c0b"), true, -1, true)
 	ui.draw_set_transform(Vector2.ZERO, 0)
-	var at := Vector2(299, 550)
-	IslandSkin.board(ui, at, Vector2(506, 210), PAPER, 30)
-	ui.draw_set_transform(Vector2(299, 439), -.045)
-	ui.box(Vector2(0, 4), Vector2(211, 58), INK, 23)
-	ui.box(Vector2.ZERO, Vector2(211, 58), tint.lerp(PAPER, .4), 23, 4, INK)
-	ui.text(vis.display_name, Vector2(0, -2), 33, INK, 0, INK, true)
+	Icon.icon(ui, "spark", Vector2(190, 202), 49, Color("fff692"))
+	Icon.icon(ui, "spark", Vector2(548, 397), 32, Color.WHITE)
+	ui.draw_texture_rect(_preview_texture(ui, skin), Rect2(170, 109, 402, 402), false)
+	Menu.tile(ui, "prev", Vector2(113, 332), "left")
+	Menu.tile(ui, "next", Vector2(629, 332), "right")
+	var brief := _skills.brief(skin)
+	var more := not _skills.details(skin).is_empty()
+	var named := more or not brief.is_empty()
+	var name := Visuals.hero_name(skin)
+	ui.draw_set_transform(Vector2(371, 546 if named else 577), -.053)
+	ui.text(name, Vector2(0, 6), 46, INK, 12, Color("3b225978"), true)
+	ui.text(name, Vector2.ZERO, 46, INK, 10, Color.WHITE, true)
 	ui.draw_set_transform(Vector2.ZERO, 0)
-	ui.box(Vector2(108, 505), Vector2(66, 38), INK, 11)
-	ui.fitted(ui.root.controls.primary("skill"), Vector2(108, 504), 59, 22, PAPER, 0, true)
-	ui.fitted(hero.skill_name, Vector2(231, 504), 166, 27, INK, 0, true)
-	ui.text("冷却 %.1f 秒" % hero.skill_cd, Vector2(450, 504), 20, BLUE)
-	var sub := vis.spotlight_subhint != ""
-	ui.fitted(vis.spotlight_hint, Vector2(299, 546 if sub else 560), 461, 21, INK)
-	if sub:
-		ui.fitted(vis.spotlight_subhint, Vector2(299, 576), 461, 20, INK)
-	ui.draw_line(Vector2(77, 601), Vector2(521, 601), Color("c6e3df"), 2., true)
-	ui.fitted("轻拳追踪 %.2f m" % Game.reach_for(skin, 0), Vector2(181, 626), 212, 20, BLUE)
-	ui.text("移速 %.2f m/s" % hero.run_speed, Vector2(418, 626), 20, BLUE)
+	if not named:
+		return
+	# No fallback to the old skill hints. Only a configured entry exposes this row.
+	var title: String = Game.hero(skin).skill_name
+	var text := title if brief.is_empty() else title + "   |   " + brief.replace("\n", " ")
+	var width := clampf(-2. * ui.text_offset(text, 19, true).x + 92, 216, 625)
+	var p := Vector2(371, 614)
+	var size := Vector2(width, 52)
+	if more:
+		p = Menu.target(ui, "skill_info", p, size)
+	ui.box(p + Vector2(0, 4), size, Color("2187966a"), 26)
+	ui.box(p, size, Menu.CREAM, 26)
+	Icon.icon(ui, "bolt", p - Vector2(width * .5 - 26, 0), 24, Color.WHITE)
+	if more:
+		Icon.icon(ui, "help", p + Vector2(width * .5 - 26, 0), 23, PURPLE)
+	ui.fitted(text, p, width - 85, 19, INK, 0, true)
 
 
-func _actions(ui, solo: bool, can_start: bool) -> void:
-	var room: Room = ui.root.room
-	var go := Vector2(387, 723)
-	var size := Vector2(330, 78)
-	ui.button("setup" if solo else "leave_room", Vector2(124, 723), Vector2(156, 78), "返回" if solo else "退出房间", PAPER, 23)
-	if not solo and not room.leads_room():
-		var ready := room.is_ready(ui.root.me)
-		ui.button("ready", go, size, "取消准备" if ready else "准备", AQUA if ready else LEMON, 29)
-	elif can_start:
-		ui.button("start" if solo else "play", go, size, "开始乱斗", LEMON, 31, "play")
+func open_details(ui) -> void:
+	var skin: int = ui.portrait_skin(ui.root.me)
+	ui.skill_body.text = _skills.details(skin)
+	ui.skill_body.scroll_to_line(0)
+
+
+func _quick_bar(ui, skin: int) -> void:
+	var total := Game.hero_count()
+	var first := clampi(skin - 2, 0, maxi(0, total - QUICK_SLOTS))
+	var shown := mini(total, QUICK_SLOTS)
+	for i in shown:
+		var id := first + i
+		var key := "skin:%d" % id
+		var chosen := id == skin
+		var p := Menu.target(ui, key, Vector2(97 + 90 * i, 723), Vector2(85, 86))
+		if chosen:
+			p.y -= 8
+		ui.draw_circle(p + Vector2(0, 5), 42 if chosen else 37, Color("193e6866"), true, -1, true)
+		if chosen:
+			ui.draw_circle(p, 46, Color.WHITE, true, -1, true)
+			ui.draw_circle(p, 42, PURPLE, true, -1, true)
+		ui.face(p, 28, id, Menu.CREAM, 9)
+		if chosen:
+			var tick := p + Vector2(26, 25)
+			ui.draw_circle(tick, 17, Color.WHITE, true, -1, true)
+			ui.draw_circle(tick, 14, PURPLE, true, -1, true)
+			Icon.icon(ui, "check", tick, 18, Color.WHITE)
+	var size := Vector2(76, 76)
+	var all := Menu.target(ui, "roster", Vector2(644, 723), size)
+	ui.box(all + Vector2(0, 5), size, Color("193e6866"), 24)
+	ui.box(all, size, Menu.CREAM, 24)
+	Icon.icon(ui, "grid", all - Vector2(0, 12), 28, PURPLE)
+	ui.text("全部", all + Vector2(0, 17), 16, PURPLE, 0, INK, true)
+
+
+func _ticket(ui, room: Room) -> void:
+	var p := Vector2(720, 59)
+	var size := Vector2(340 if room.online else 412, 70)
+	if room.online or room.leads_room():
+		p = Menu.target(ui, "copy_code" if room.online else "copy_ip", p, size)
+	ui.box(p + Vector2(0, 6), size, Color("3219594a"), 24)
+	ui.box(p, size, Menu.CREAM, 24)
+	if room.online:
+		ui.text("房间号", p - Vector2(111, 0), 23, INK, 0, INK, true)
+		ui.text(room.code.left(3) + " " + room.code.substr(3), p + Vector2(21, -1), 38, PURPLE, 0, INK, true)
+	elif room.leads_room():
+		ui.fitted("房主 IP   " + ui.root.local_ip.get_slice("   /   ", 0), p - Vector2(19, 1), 327, 25, INK, 0, true)
 	else:
-		ui.box(go, size, Color("d6e6e5"), 29, 4, INK)
-		ui.text("正在开局…" if room.start_pending else "等待玩家准备", go, 25, Color("455f71"))
+		ui.text("局域网房间", p, 26, INK, 0, INK, true)
+		return
+	Icon.icon(ui, "copy", p + Vector2(size.x * .5 - 34, 0), 25, PURPLE)
 
 
-func _hero_tile(ui, skin: int, chosen: bool, count: int) -> void:
-	var key := "skin:%d" % skin
-	var rows := ceili(float(count) / COLS)
-	var step := 336. / rows
-	var scale := minf(1., step / 168.)
-	var p := Vector2(BOARD_X + (skin % COLS - 1) * 256., 179 + step * (floori(float(skin) / COLS) + .5))
-	var extent := Vector2(236, step - 17)
-	var hot: bool = ui.hovered == key
-	var tint := Visuals.tint(skin)
-	ui.hits[key] = Rect2(p - extent * .5, extent)
-	ui.box(p + Vector2(0, 5), extent, INK if chosen else Color("b0cfce"), 23)
-	p.y += 3 if ui.pressed == key else (-3 if hot else 0)
-	var rim := INK if chosen else (BLUE if hot else tint.lerp(INK, .32))
-	ui.box(p, extent, tint.lerp(PAPER, .28 if chosen or hot else .66), 23, 4, rim)
-	if chosen:
-		ui.box(p, extent - Vector2.ONE * 9., Color.TRANSPARENT, 18, 5, LEMON)
-	ui.star(p + Vector2(-77, -20 * scale), 12 * scale, Color(PAPER, .87), -.12, 4)
-	ui.star(p + Vector2(71, 14 * scale), 8 * scale, Color(PAPER, .87), -.12, 4)
-	ui.face(p - Vector2(0, 14 * scale), (46. if chosen or hot else 42.) * scale, skin, INK, 2.5)
-	ui.text(Visuals.hero_name(skin), p + Vector2(0, 48 * scale), maxi(16, roundi(23 * scale)), INK, 0, INK, true)
-	if chosen:
-		IslandSkin.check_mark(ui, p + Vector2(89, -45 * scale))
+func _seat(ui, room: Room, slot: int, p: Vector2) -> void:
+	var mine: bool = slot == ui.root.me
+	var owner := room.owner_slot == slot
+	var ready := room.is_ready(slot)
+	var size := Vector2(285, 93)
+	if not ui.root.game.players[slot].human:
+		ui.box(p, size, Color("f8f3ff"), 23, 2, Color("d6bcf6"))
+		var at := p - Vector2(46, 0)
+		ui.draw_circle(at, 16, Color("e6d5f7"), true, -1, true)
+		Icon.icon(ui, "plus", at, 21, PURPLE)
+		ui.text("邀请好友", p + Vector2(20, -1), 20, SUB, 0, INK, true)
+		ui.hits["invite:%d" % slot] = Rect2(p - size * .5, size)
+		return
+	ui.box(p, size, Color("eee4ff") if mine else Color("f2eafb"), 23, 4 if mine else 0, Color("8752ff"))
+	ui.face(p - Vector2(98, 0), 27, ui.portrait_skin(slot), Color.TRANSPARENT, 0)
+	var nick: String = ui.root.player_name(slot)
+	var token := room.kick_token(slot) if not mine else 0
+	var limit := 130. if token > 0 else 177.
+	var width := minf(-2 * ui.text_offset(nick, 21, true).x, limit)
+	ui.fitted(nick, p + Vector2(-54 + width * .5, -15), limit, 21, INK, 0, true)
+	var label := "房主" if owner else ("已准备" if ready else "选角中")
+	var ink := Color("a65306") if owner else (Color("00876d") if ready else SUB)
+	var at := p + Vector2(-54, 17)
+	if owner or ready:
+		Icon.icon(ui, "crown" if owner else "check", at + Vector2(10, 0), 21, ink)
+		at.x += 24
+	var w: float = -2. * ui.text_offset(label, 17, true).x
+	ui.text(label, at + Vector2(w * .5, 0), 17, ink, 0, INK, true)
+	if mine:
+		at.x += w + 26
+		ui.box(at, Vector2(32, 23), Color.WHITE, 7)
+		ui.text("我", at, 15, PURPLE, 0, INK, true)
+	elif token > 0:
+		var kick := Menu.target(ui, "kick:%d:%d" % [slot, token], p + Vector2(111, -11), Vector2(50, 50))
+		ui.draw_circle(kick, 15, Color("ffdae2"), true, -1, true)
+		Icon.icon(ui, "close", kick, 18, Color("b63157"))
 
 
-func _roster(ui, skin: int) -> void:
-	IslandSkin.board(ui, Vector2(BOARD_X, 326), Vector2(BOARD_WIDTH, 424))
-	ui.text("选择你的英雄", Vector2(719, 149), 25, INK, 0, INK, true)
-	for i in 4:
-		var key: String = ["hero_up", "prev", "hero_down", "next"][i]
-		var pos := Vector2(BOARD_X + 110 + 50 * i, 149)
-		ui.hits[key] = Rect2(pos - Vector2(24, 23), Vector2(48, 46))
-		var hot: bool = ui.hovered == key
-		ui.box(pos + Vector2(0, 3), Vector2(42, 35), INK, 10)
-		pos.y += 2 if ui.pressed == key else (-2 if hot else 0)
-		ui.box(pos, Vector2(42, 35), LEMON if hot else AQUA, 10, 2, INK)
-		ui.text(["W", "A", "S", "D"][i], pos, 20, INK, 0, INK, true)
-	ui.text("切换", Vector2(1330, 149), 19, BLUE)
-	var count := Game.hero_count()
-	for i in count:
-		_hero_tile(ui, i, i == skin, count)
+func _lineup(ui, room: Room, can_start: bool) -> void:
+	var total: int = ui.root.player_count
+	var guests := Room.count_seats(room.needs_ready())
+	var hex := room.is_hextech()
+	var owner := room.leads_room()
+	var ready := room.is_ready(ui.root.me)
+	ui.text("房间成员", Vector2(822, 198), 31, INK, 0, INK, true)
+	ui.box(Vector2(936, 198), Vector2(70, 37), Menu.PALE, 19)
+	ui.text("%d / %d" % [guests + 1, total], Vector2(936, 197), 20, PURPLE, 0, INK, true)
+	Icon.icon(ui, "hex" if hex else "bolt", Vector2(1241 if not hex else 1220, 197), 27, Color.WHITE)
+	ui.text("海克斯乱斗" if hex else "经典乱斗", Vector2(1293 if hex else 1303, 197), 20, INK, 0, INK, true)
+	ui.draw_dashed_line(Vector2(759, 240), Vector2(1345, 240), Color("eadcf4"), 3, 5)
+	var start_y := 303 + (3 - ceili(total / 2.)) * 54
+	for i in total:
+		_seat(ui, room, i, Vector2(901 + (i % 2) * 301, start_y + floori(i / 2.) * 108))
+	var hint := "选好英雄后点击准备，换角会取消准备"
+	if owner:
+		hint = "空位由电脑补齐" if guests == 0 else "已准备 %d / %d    空位由电脑补齐" % [Room.count_seats(room.ready_mask), guests]
+	elif ready:
+		hint = "等待房主开始，换角会取消准备"
+	var status: String = ui.root.status
+	ui.fitted(hint if status.is_empty() else status.replace("\n", " "), Vector2(1052, 589), 582, 18, SUB if status.is_empty() else PURPLE)
+	Menu.action(ui, "invite", Vector2(846, 658), Vector2(174, 76), "邀请", "users", true, false)
+	var go := Vector2(1147, 658)
+	var size := Vector2(396, 76)
+	if owner:
+		var label := "开始乱斗" if can_start else ("正在开局…" if room.start_pending else "等待玩家准备")
+		Menu.action(ui, "play", go, size, label, "play" if can_start else "", can_start)
+	else:
+		Menu.action(ui, "ready", go, size, "取消准备" if ready else "准备", "close" if ready else "check", not room.start_pending)
 
 
-func _seat(ui, f: Game.Fighter, at: Vector2) -> void:
-	var root = ui.root
-	var mine: bool = root.me == f.id
-	var room: Room = root.room
-	var rim := LEMON if mine else (AQUA if f.human else Color("a1c9d9"))
-	var role := "你" if mine else "电脑"
-	if f.human and root.page == "lobby":
-		var owner := f.id == room.owner_slot
-		role = "房主" if owner else ("已准备" if room.is_ready(f.id) else "未准备")
-		if mine:
-			role = "你 · " + role
-	ui.face(at, 27, ui.portrait_skin(f.id), rim, 3.)
-	if root.page == "lobby":
-		var seat := at - Vector2(38, 17)
-		ui.box(seat, Vector2(25, 25), rim, 9)
-		ui.text(str(f.id + 1), seat, 16, INK, 0, INK, true)
-	ui.fitted(root.player_name(f.id), at + Vector2(0, 44), 121, 19, LEMON if mine else PAPER, 0, mine)
-	ui.fitted(role, at + Vector2(0, 70), 115, 16, rim)
-	var token := room.kick_token(f.id) if root.page == "lobby" and f.human and not mine else 0
-	if token > 0:
-		var key := "kick:%d:%d" % [f.id, token]
-		var tag := at + Vector2(35, -17)
-		ui.hits[key] = Rect2(tag - Vector2(30, 20), Vector2(60, 40))
-		var hot: bool = ui.hovered == key or ui.pressed == key
-		ui.box(tag, Vector2(53, 29), IslandSkin.CORAL if hot else INK, 10, 2, IslandSkin.CORAL)
-		ui.text("踢出", tag, 16, INK if hot else PAPER)
+func _invite(ui) -> void:
+	var room: Room = ui.root.room
+	Menu.dialog(ui, "邀请好友", Vector2(628, 424))
+	var online := room.online
+	if not online and not room.leads_room():
+		ui.text("请房主将局域网 IP 发给好友", Vector2(720, 404), 25, INK)
+		Menu.action(ui, "dismiss", Vector2(720, 538), Vector2(442, 66), "知道了")
+		return
+	ui.text("好友在联机页输入房间号即可加入" if online else "让好友在局域网联机页输入房主 IP", Vector2(720, 313), 21, SUB)
+	ui.box(Vector2(720, 404), Vector2(532, 100), Menu.PALE, 24)
+	if online:
+		ui.text(room.code.left(3) + " " + room.code.substr(3), Vector2(720, 400), 54, PURPLE, 0, INK, true)
+	else:
+		ui.fitted(ui.root.local_ip, Vector2(720, 402), 494, 29, PURPLE, 0, true)
+	ui.fitted(ui.root.status, Vector2(720, 479), 510, 18, SUB)
+	Menu.action(ui, "copy_code" if online else "copy_ip", Vector2(720, 544), Vector2(530, 67), "复制房间号" if online else "复制房主 IP", "copy")
 
 
-func _lineup(ui, solo: bool) -> void:
-	var root = ui.root
-	var room: Room = root.room
-	ui.box(Vector2(BOARD_X, 669), Vector2(BOARD_WIDTH, 196), INK, 30, 4, PAPER)
-	ui.text("本局阵容", Vector2(666, 604), 21, AQUA, 0, INK, true)
-	var note := "回车开始"
-	if not solo:
-		var guests := Room.count_seats(room.needs_ready())
-		if guests == 0:
-			note = "空位由电脑补齐   ·   回车开始"
-		else:
-			var hint := "回车准备"
-			if room.leads_room():
-				hint = "回车开始" if room.all_ready() else "等待玩家准备"
-			elif room.is_ready(root.me):
-				hint = "等待房主开始   ·   更换角色将取消准备" if room.all_ready() else "更换角色将取消准备"
-			note = "已准备 %d / %d   ·   %s" % [Room.count_seats(room.ready_mask), guests, hint]
-	var status: String = root.status.replace("\n", " ")
-	var message := status if status != "" else note
-	var width := minf(-2. * ui.text_offset(message, 19).x, 607.)
-	ui.fitted(message, Vector2(1364 - width / 2, 604), 607., 19, LEMON if status != "" else PAPER)
-	ui.draw_line(Vector2(613, 626), Vector2(1367, 626), Color("3b6277"), 2.)
-	var step := minf(170., 762. / root.player_count)
-	var x: float = BOARD_X - (root.player_count - 1) * step * .5
-	for f in root.game.players:
-		if f.active:
-			_seat(ui, f, Vector2(x, 667))
-			x += step
+func draw_popup(ui) -> void:
+	var skin: int = ui.portrait_skin(ui.root.me)
+	match ui.root.popup:
+		"roster":
+			roster.draw(ui, skin)
+		"invite":
+			_invite(ui)
+		"skill_info":
+			Menu.dialog(ui, Game.hero(skin).skill_name, Vector2(732, 476))
 
 
 func draw_lobby(ui, can_start: bool) -> void:
 	var solo: bool = ui.root.page == "select"
 	var skin: int = ui.portrait_skin(ui.root.me)
-	# Re-selection can start over a victory camera or an arena replay.
-	ui.draw_texture_rect(STAGE, Rect2(0, 0, 1440, 810), false)
-	_room_ticket(ui, solo)
-	_hero_spotlight(ui, skin)
-	_roster(ui, skin)
-	_lineup(ui, solo)
-	_actions(ui, solo, can_start)
+	Menu.stage(ui, "选择英雄" if solo else "", "home" if solo else "leave_room")
+	_showcase(ui, skin)
+	_quick_bar(ui, skin)
+	Menu.panel(ui, BOARD, Vector2(653, 585))
+	if solo:
+		ui.text("单人乱斗", Vector2(1052, 222), 37, INK, 0, INK, true)
+		Menu.setup(ui, BOARD.x, 303)
+		ui.text("你将与 %d 位电脑对手同场乱斗" % (ui.root.player_count - 1), Vector2(1052, 575), 20, SUB)
+		Menu.action(ui, "start", Vector2(1052, 650), Vector2(511, 76), "开始乱斗", "play")
+	else:
+		_ticket(ui, ui.root.room)
+		_lineup(ui, ui.root.room, can_start)

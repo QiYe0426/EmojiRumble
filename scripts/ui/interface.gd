@@ -26,13 +26,14 @@ const C := Vector2(720, 405)
 const TRACK_LEFT := 468.0
 const TRACK_RIGHT := 972.0
 const STEP_COUNT := 56  # 0.20 through 3.00 in 0.05 increments.
-const WEB_FORM_SHIFT := 32.0
 const JOIN_CENTER := Vector2(1032, 462)
 const JOIN_WIDTH := 394.
 
 var root: Node
 var ip := LineEdit.new()
-var code := LineEdit.new()
+var code := preload("res://scripts/ui/room_digits.gd").new()
+var hero_search := LineEdit.new()
+var skill_body := RichTextLabel.new()
 var nickname := LineEdit.new()
 var font: Font
 var heavy := FontVariation.new()
@@ -59,6 +60,10 @@ var _glint: GradientTexture1D
 var _gold_star: ImageTexture
 var _native_names: JavaScriptObject
 var _name_callback: JavaScriptObject
+var _copy_done: JavaScriptObject
+var _copy_failed: JavaScriptObject
+var _native_search: JavaScriptObject
+var _search_callback: JavaScriptObject
 
 var _hud := HudView.new()
 var _lobby := LobbyView.new()
@@ -92,11 +97,11 @@ func _ready() -> void:
 
 
 func _setup_form_fields() -> void:
-	for field in [ip, code, nickname]:
+	for field in [ip, hero_search, nickname]:
 		add_child(field)
 		field.visible = false
 		field.size = Vector2(JOIN_WIDTH, 66)
-		field.position = JOIN_CENTER - field.size * .5 - Vector2(0, WEB_FORM_SHIFT if is_web else 0.)
+		field.position = JOIN_CENTER - field.size * .5
 		field.add_theme_font_override("font", font)
 		field.add_theme_font_size_override("font_size", 25)
 		field.add_theme_color_override("font_color", INK)
@@ -118,14 +123,33 @@ func _setup_form_fields() -> void:
 	ip.placeholder_text = "输入房主 IP"
 	ip.text_changed.connect(func(_s: String) -> void: root.status = "")
 	ip.text_submitted.connect(func(_s: String) -> void: root.activate("join"))
-	code.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	# Allow a formatted paste such as “123 456” before filtering the digits.
-	code.max_length = 64
-	code.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
-	code.placeholder_text = "6 位数字房间号"
-	code.add_theme_font_size_override("font_size", 30)
-	code.text_changed.connect(_code_changed)
+	add_child(code)
+	code.hide()
+	code.position = Vector2(776, 371)
+	code.font = heavy
 	code.text_submitted.connect(func(_s: String) -> void: root.activate("online_join"))
+	code.text_changed.connect(func(_s: String) -> void: root.status = "")
+	code.paste_failed.connect(func() -> void: root.status = "粘贴失败，请输入 6 位房间号")
+	hero_search.size = Vector2(631, 57)
+	hero_search.max_length = 32
+	hero_search.placeholder_text = "搜索英雄"
+	hero_search.add_theme_font_size_override("font_size", 21)
+	hero_search.add_theme_color_override("font_color", Color("49145e"))
+	for state in ["normal", "focus"]:
+		var style := hero_search.get_theme_stylebox(state).duplicate() as StyleBoxFlat
+		style.bg_color = Color("f4edff")
+		style.border_color = Color("875aff") if state == "focus" else Color("e3cef9")
+		hero_search.add_theme_stylebox_override(state, style)
+	hero_search.text_changed.connect(_lobby.roster.filter_heroes)
+	hero_search.text_submitted.connect(func(_s: String) -> void: _lobby.roster.select_first(self))
+	add_child(skill_body)
+	skill_body.hide()
+	skill_body.position = Vector2(404, 279)
+	skill_body.size = Vector2(632, 308)
+	skill_body.add_theme_font_override("normal_font", font)
+	skill_body.add_theme_font_size_override("normal_font_size", 23)
+	skill_body.add_theme_color_override("default_color", Color("49145e"))
+	skill_body.add_theme_constant_override("line_separation", 8)
 	nickname.position = Vector2(504, 350)
 	nickname.size = Vector2(432, 76)
 	nickname.alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -136,12 +160,48 @@ func _setup_form_fields() -> void:
 	nickname.text_submitted.connect(func(_s: String) -> void: root.activate("save_nickname"))
 	nickname.keep_editing_on_text_submit = true
 	if is_web:
+		_native_search = JavaScriptBridge.get_interface("islandSearch")
+		if _native_search:
+			_search_callback = JavaScriptBridge.create_callback(_search_input)
+			hero_search.modulate.a = 0.
+			hero_search.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			hero_search.focus_mode = Control.FOCUS_NONE
 		_native_names = JavaScriptBridge.get_interface("islandNames")
 		if _native_names:
 			_name_callback = JavaScriptBridge.create_callback(_commit_native_name)
 			nickname.modulate.a = 0.0
 			nickname.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			nickname.focus_mode = Control.FOCUS_NONE
+
+
+func copy_invite(value: String) -> void:
+	if not is_web:
+		DisplayServer.clipboard_set(value)
+		_copy_result([], value, DisplayServer.clipboard_get() == value)
+		return
+	var browser := JavaScriptBridge.get_interface("navigator")
+	if not browser.clipboard or not browser.clipboard.writeText:
+		_copy_result([], value, false)
+		return
+	_copy_done = JavaScriptBridge.create_callback(_copy_result.bind(value, true))
+	_copy_failed = JavaScriptBridge.create_callback(_copy_result.bind(value, false))
+	browser.clipboard.writeText(value).then(_copy_done, _copy_failed)
+
+
+func _copy_result(_args: Array, value: String, success: bool) -> void:
+	if root.page == "lobby" and root.room.code == value:
+		root.status = "房间号已复制，发给好友即可加入" if success else "无法复制，请将房间号 %s 发给好友" % value
+
+
+func _search_input(args: Array) -> void:
+	if root.popup != "roster":
+		return
+	_lobby.roster.filter_heroes(str(args[0]))
+	match str(args[1]):
+		"save":
+			_lobby.roster.select_first(self)
+		"cancel":
+			root.activate("back")
 
 
 func _commit_native_name(args: Array) -> void:
@@ -174,42 +234,36 @@ func _name_field() -> void:
 			_native_names.hide()
 
 
-func _code_changed(value: String) -> void:
-	root.status = ""
-	var digits := ""
-	var caret := 0
-	for i in value.length():
-		var n := value.unicode_at(i)
-		if n >= 0xff10 and n <= 0xff19:
-			n -= 0xff10 - 48
-		if n >= 48 and n <= 57:
-			digits += String.chr(n)
-			if i < code.caret_column:
-				caret += 1
-	digits = digits.left(6)
-	if digits != value:
-		code.text = digits
-		code.caret_column = mini(caret, digits.length())
-	code.add_theme_color_override("caret_color", Color.TRANSPARENT if digits.is_empty() else INK)
-
-
 func update_field() -> void:
 	_name_field()
 	if root.popup not in ["pause", "settings"]:
 		_finish_slider()
-	var online: bool = root.popup == "online" or (is_web and root.popup == "lan")
-	for field in [ip, code]:
-		var showing: bool = online if field == code else (not is_web and root.popup == "lan")
-		if showing and not field.visible:
-			field.show()
-			field.grab_focus()
-			field.select_all()
-			if field == code:
-				code.add_theme_color_override("caret_color", Color.TRANSPARENT if code.text.is_empty() else INK)
-		elif not showing:
-			if field.has_focus():
-				field.release_focus()
-			field.hide()
+	var online: bool = root.popup == "online"
+	if online and not code.visible:
+		code.show()
+		code.grab_focus()
+	elif not online:
+		code.hide()
+	if root.popup == "lan" and not ip.visible:
+		ip.show()
+		ip.grab_focus()
+		ip.select_all()
+	elif root.popup != "lan":
+		ip.hide()
+	if root.popup == "roster" and not hero_search.visible:
+		hero_search.clear()
+		_lobby.roster.open(self, portrait_skin(root.me))
+		hero_search.show()
+		if _native_search:
+			_native_search.edit(hero_search.position.x, hero_search.position.y, hero_search.size.x,
+					hero_search.size.y, hero_search.placeholder_text, _search_callback)
+	elif root.popup != "roster" and hero_search.visible:
+		hero_search.hide()
+		if _native_search:
+			_native_search.hide()
+	skill_body.visible = root.popup == "skill_info"
+	if skill_body.visible:
+		_lobby.open_details(self)
 
 
 func clear_transient() -> void:
@@ -308,6 +362,10 @@ func _gui_input(event: InputEvent) -> void:
 				_last_click = over
 				if over == "reset_sensitivity":
 					root.set_sensitivity(1.0)
+				elif over in ["roster_prev", "roster_next"]:
+					_lobby.roster.step(-1 if over == "roster_prev" else 1)
+				elif over.begins_with("invite:"):
+					root.activate("invite")
 				elif over == "random_nickname":
 					_random_nickname()
 				else:
@@ -726,7 +784,7 @@ func _draw() -> void:
 		_hud.clear_punch_marks()
 	hits.clear()
 	_name_field()
-	if root.page == "home" and root.popup == "":
+	if root.page == "home":
 		_modals.draw_title(self)
 	elif root.page == "game":
 		if hex_overlay:
@@ -745,8 +803,6 @@ func _draw() -> void:
 			if root.game.phase == Game.MatchPhase.Phase.AUGMENT_DRAFT and root.popup == "":
 				_draft.draw_draft(self, root.game, root.me)
 	_modals.draw_overlay(self, _lobby, _hud)
-	if root.page in ["home", "select", "lobby"] and root.popup == "":
-		_modals.draw_identity(self)
 	if root.launch_notice_until > Time.get_ticks_msec():
 		var at := Vector2(720, 151)
 		box(at, Vector2(312, 48), INK, 24, 2, AQUA)
