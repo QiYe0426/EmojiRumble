@@ -1,8 +1,8 @@
 extends RefCounted
-## Single source of truth for network protocol v17 opcodes, limits, and frame
+## Single source of truth for network protocol v18 opcodes, limits, and frame
 ## classification shared by online.gd, room.gd, snapshot_codec.gd, and authority.gd.
 
-const VERSION := 17
+const VERSION := 18
 const MAX_PACKET_BYTES := 4096
 const FRAME_PREFIX_BYTES := 6
 

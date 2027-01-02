@@ -5,6 +5,7 @@ extends RefCounted
 
 const Game = preload("res://scripts/sim/match.gd")
 const HexTournament = preload("res://scripts/sim/hex_tournament.gd")
+const AugmentDef = preload("res://scripts/sim/augments/augment_def.gd")
 const AugmentRegistry = preload("res://scripts/sim/augments/augment_registry.gd")
 const AugmentCatalog = preload("res://scripts/sim/augments/catalog.gd")
 const AugmentDraftView = preload("res://scripts/ui/augment_draft_view.gd")
@@ -482,6 +483,16 @@ func _battle_roster(ui, game: Game, me: int) -> void:
 		var r_col := LEMON if r_idx >= 3 else AQUA
 		ui.box(Vector2(C.x, 104), Vector2(148, 28), NIGHT, 13, 2, r_col)
 		ui.text(r_text, Vector2(C.x, 103), 16, r_col, 0, INK, true)
+		if not root.room.hex_banned.is_empty():
+			var ban_names: Array[String] = []
+			for aug_id in root.room.hex_banned:
+				var ban_def: AugmentDef = AugmentRegistry.get_def(aug_id)
+				if ban_def != null:
+					ban_names.append(ban_def.title)
+			if not ban_names.is_empty():
+				var ban_text := "禁用  " + " · ".join(ban_names)
+				ui.box(Vector2(C.x, 137), Vector2(320, 28), Color(NIGHT, 0.86), 13, 2, CORAL)
+				ui.fitted(ban_text, Vector2(C.x, 136), 300, 15, PAPER, 0, true)
 
 
 func _ranking_hint(ui, game: Game) -> void:

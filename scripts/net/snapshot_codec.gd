@@ -1,7 +1,8 @@
 extends RefCounted
-## Binary serializer, deserializer, and strict validator for protocol v17.
+## Binary serializer, deserializer, and strict validator for protocol v18.
 ## Supports sparse arena active_mask (parallel Hextech arenas), unlimited
-## Demolitionist bombs, Hextech tournament state sync, and augment loadouts.
+## Demolitionist bombs, Hextech tournament state sync (including auto-bans),
+## and augment loadouts.
 
 const Game = preload("res://scripts/sim/match.gd")
 const HeroRegistry = preload("res://scripts/sim/heroes/hero_registry.gd")
@@ -789,6 +790,7 @@ static func pack_loadouts_from_array(player_count: int, loadouts: Array, visible
 
 ## Reliable Hextech tournament meta-state packet tailored per viewer slot.
 ## Sends only the recipient's own draft offer and picked cards (no peeking!).
+## The banned list is public and is used to filter every seat's future offers.
 static func pack_hex_state(tournament, viewer_slot: int) -> PackedByteArray:
 	var w := ByteStream.Writer.new(64)
 	w.u8(tournament.stage)
@@ -804,6 +806,9 @@ static func pack_hex_state(tournament, viewer_slot: int) -> PackedByteArray:
 	w.u8(tournament.arenas[1].winner + 1)
 	for slot in Game.MAX_SEATS:
 		w.u8(tournament.bonus_points[slot])
+	w.u8(tournament.banned.size())
+	for aug_id in tournament.banned:
+		w.u16(aug_id)
 	var has_slot: bool = viewer_slot >= 0 and viewer_slot < tournament.loadouts.size()
 	var picked: PackedInt32Array = tournament.loadouts[viewer_slot].picked if has_slot else PackedInt32Array()
 	var offer: PackedInt32Array = tournament.loadouts[viewer_slot].offer if has_slot else PackedInt32Array()
@@ -834,6 +839,12 @@ static func unpack_hex_state(data: PackedByteArray, player_count: int) -> Dictio
 	bonus.resize(Game.MAX_SEATS)
 	for slot in Game.MAX_SEATS:
 		bonus[slot] = r.u8()
+	var banned_n := r.u8()
+	if not r.ok or banned_n > 16:
+		return {}
+	var banned := PackedInt32Array()
+	for _i in banned_n:
+		banned.append(r.u16())
 	var picked_n := r.u8()
 	if not r.ok or picked_n > 16:
 		return {}
@@ -862,6 +873,7 @@ static func unpack_hex_state(data: PackedByteArray, player_count: int) -> Dictio
 		"last_winners": PackedInt32Array([last_w0, last_w1]),
 		"live_winners": PackedInt32Array([live_w0, live_w1]),
 		"bonus_points": bonus,
+		"banned": banned,
 		"picked": picked,
 		"offer": offer,
 	}
