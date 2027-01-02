@@ -31,9 +31,37 @@ const MAP_CENTER := Vector2(1286, 153)
 const MAP_RADIUS := 118.0
 const RANK_BANNER_X := 864.0
 const ACTION_Y := 740.0
+const PUNCH_FOCUS_TIME := .16
+const PUNCH_FADE_TIME := .10
+
+
+class PunchMark:
+	var entered: float
+	var left := 0.
+	var hit_pause := false
+
+	func acquire(now: float) -> void:
+		# A real re-entry always starts wide, even during the previous fade.
+		# Brief hit stop during a combo isn't a new approach.
+		if not hit_pause or now - left >= PUNCH_FADE_TIME:
+			entered = now
+		left = -1.
+
+	func fade(now: float, paused: bool) -> float:
+		if left < 0.:
+			left = now
+			hit_pause = paused
+		var remaining := maxf(0., 1. - (now - left) / PUNCH_FADE_TIME)
+		return .76 * remaining * remaining
+
+	func progress(now: float) -> float:
+		# Freeze the size when a target leaves mid-animation.
+		return clampf(((left if left >= 0. else now) - entered) / PUNCH_FOCUS_TIME, 0., 1.)
+
 
 var _stealth_edge: ImageTexture
 var _punch_glow: GradientTexture2D
+var _punch_marks: Dictionary[int, PunchMark] = {}
 var _radar_paint := ShaderMaterial.new()
 var _fields := PackedVector4Array()
 
@@ -799,14 +827,23 @@ func _draw_stealth(ui, seconds: float) -> void:
 	ui.draw_texture_rect(_stealth_edge, Rect2(Vector2.ZERO, C * 2.), false, Color(1., 1., 1., pulse))
 
 
-func _punch_ring(ui, cam: Camera3D, at: Vector3, bomb: bool = false) -> bool:
-	const RADIUS := 10.5
-	const OUTLINE_WIDTH := 10.
-	const RIM := RADIUS + OUTLINE_WIDTH * .5
-	const GLOW_WIDTH := 22.
+func clear_punch_marks() -> void:
+	_punch_marks.clear()
+
+
+func _punch_ring(ui, cam: Camera3D, at: Vector3, alpha: float, focus: float, bomb := false) -> bool:
+	const RADIUS := 11.5
+	const WIDTH := 8.
+	const BORDER := 2.4
+	const RIM := RADIUS + WIDTH * .5 + BORDER
+	const GLOW_WIDTH := 24.
 	const HALO := RIM + GLOW_WIDTH
-	if not cam.is_position_in_frustum(at) or not Game.clear_line_between(cam.global_position, at):
-		return false
+	# Ease out over a fixed interval, independent of range, camera zoom and FPS.
+	var open := (1. - focus) * (1. - focus)
+	var radius := lerpf(RADIUS, 43., open)
+	var width := lerpf(WIDTH, 2., open)
+	var rim := radius + width * .5 + BORDER
+	alpha *= lerpf(.48, 1., smoothstep(0., .72, focus))
 	var center := cam.unproject_position(at)
 	if not _punch_glow:
 		_punch_glow = GradientTexture2D.new()
@@ -821,31 +858,69 @@ func _punch_ring(ui, cam: Camera3D, at: Vector3, bomb: bool = false) -> bool:
 		for stop in [[RIM - 3., 0.], [RIM, .8], [RIM + GLOW_WIDTH * .18, .65], [RIM + GLOW_WIDTH * .42, .29], [RIM + GLOW_WIDTH * .68, .08]]:
 			fade.add_point(stop[0] / HALO, Color(Color.WHITE, stop[1]))
 		_punch_glow.gradient = fade
-	ui.draw_texture_rect(_punch_glow, Rect2(center - Vector2.ONE * HALO, Vector2.ONE * HALO * 2.), false)
+	# The same radial texture follows the edge. Keep the wide initial halo faint.
+	var halo := Vector2.ONE * HALO * (rim / RIM)
+	ui.draw_texture_rect(_punch_glow, Rect2(center - halo, halo * 2.), false, Color(Color.WHITE, alpha * alpha * RIM / rim))
 	if bomb:
-		ui.map_item(center, Game.BOMB)
-	ui.draw_circle(center, RADIUS, INK, false, OUTLINE_WIDTH, true)
-	ui.draw_circle(center, RADIUS, Color.WHITE, false, 6.5, true)
-	return center.distance_to(ui.root.sight_pixel()) < RIM + 12. + 16.
+		ui.map_item(center, Game.BOMB, 1., alpha)
+	ui.draw_circle(center, radius, Color(NIGHT, alpha * alpha), false, width + 2. * BORDER, true)
+	ui.draw_circle(center, radius, Color(Color.WHITE, alpha), false, width, true)
+	# Base crosshair clearance on the settled ring so its arms don't blink
+	# as a large ring contracts near (but not across) the sight.
+	return alpha > .25 and center.distance_to(ui.root.sight_pixel()) < RIM + 28.
+
+
+func _marker_visible(cam: Camera3D, at: Vector3) -> bool:
+	return cam.is_position_in_frustum(at) and Game.clear_line_between(cam.global_position, at)
 
 
 func _draw_punch_targets(ui, game: Game, viewer: Game.Fighter, cam: Camera3D) -> bool:
 	var root = ui.root
-	if game.countdown > 0. or root.popup != "" or root.choosing_storm or root.preview_skin >= 0 or root.finale > 0.:
+	if game.countdown > 0. or game.winner >= 0 or root.popup != "" or root.choosing_storm \
+			or root.preview_skin >= 0 or root.finale > 0. or viewer.dead > 0. or Game.hard_controlled(viewer):
+		clear_punch_marks()
 		return false
 	var guide = root.guide
 	if guide.bomb_target:
+		clear_punch_marks()
 		var slot := game.bombs.find(guide.bomb_target)
 		if slot >= 0 and root.projectiles[slot].visible:
-			return _punch_ring(ui, cam, root.projectiles[slot].global_position, true)
+			var at: Vector3 = root.projectiles[slot].global_position
+			var alpha := _marker_alpha(game, viewer, at)
+			if alpha > 0. and _marker_visible(cam, at):
+				return _punch_ring(ui, cam, at, alpha, 1., true)
 		return false
+	var now: float = root.t
 	var compact := false
-	for id: int in guide.targets:
-		var target := game.players[id]
-		var actor: Face = root.avatars[id]
-		if target == viewer or not actor.visible or target.stealth > 0. or not game.visible_to(viewer, target.p):
+	# Only the combat predictor starts a mark. Keep each seat's animation
+	# independent when a punch can reach several opponents at once.
+	for target in game.players:
+		var id := target.id
+		var contact: bool = id in guide.targets
+		var mark: PunchMark = _punch_marks.get(id)
+		if not contact and not mark:
 			continue
-		if _punch_ring(ui, cam, actor.head_world_position()):
+		var actor: Face = root.avatars[id]
+		if target == viewer or not actor.visible or target.stealth > 0. or not target.active or target.dead > 0.:
+			_punch_marks.erase(id)
+			continue
+		var at := actor.head_world_position()
+		var alpha := _marker_alpha(game, viewer, target.p)
+		if alpha <= 0. or not _marker_visible(cam, at):
+			_punch_marks.erase(id)
+			continue
+		if contact:
+			if not mark:
+				mark = PunchMark.new()
+				_punch_marks[id] = mark
+			if mark.left >= 0.:
+				mark.acquire(now)
+		else:
+			alpha *= mark.fade(now, target.hitstop > 0.)
+			if alpha <= 0. or not Game.clear_line_between(viewer.p + Vector3.UP, target.p + Vector3.UP):
+				_punch_marks.erase(id)
+				continue
+		if _punch_ring(ui, cam, at, alpha, mark.progress(now)) and contact:
 			compact = true
 	return compact
 

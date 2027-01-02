@@ -213,6 +213,7 @@ func update_field() -> void:
 
 
 func clear_transient() -> void:
+	_hud.clear_punch_marks()
 	_hp.resize(Game.COUNT)
 	pulse.resize(Game.COUNT)
 	point_age.resize(Game.COUNT)
@@ -721,6 +722,8 @@ func _draw() -> void:
 	var hex_overlay: bool = root.is_hex_overlay_open()
 	var combat_hud: bool = root.page == "game" and not hex_overlay and not root.choosing_storm and root.victory.winner < 0 and root.sweep_cut.age < 0.
 	radar.visible = combat_hud
+	if not combat_hud or root.is_spectating():
+		_hud.clear_punch_marks()
 	hits.clear()
 	_name_field()
 	if root.page == "home" and root.popup == "":
