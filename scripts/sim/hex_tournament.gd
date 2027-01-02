@@ -23,6 +23,8 @@ enum Stage {
 const DRAFT_SECONDS := 18.0
 const ROUND_BANNER_SECONDS := 2.4
 const MAX_FAST_FORWARD_TICKS := 4200
+# Keep at least this many augments in the pool before adding another auto-ban.
+const MIN_BAN_POOL := 6
 
 signal arena_effect(arena_idx: int, cue: int, at: Vector3, who: int, value: int, victim: int)
 signal state_changed()
@@ -40,9 +42,11 @@ var arenas: Array[Game] = []
 var arena_masks := PackedInt32Array([0, 0])
 var last_round_winners := PackedInt32Array([-1, -1])
 var last_round_masks := PackedInt32Array([0, 0])
+var banned := PackedInt32Array()
 var rng := RandomNumberGenerator.new()
 var version_seq: int = 0
 
+var _seed_used: int = 0
 var _suppress_effects_arena: int = -1
 
 
@@ -74,6 +78,8 @@ func reset_idle() -> void:
 	arena_masks.fill(0)
 	last_round_winners = PackedInt32Array([-1, -1])
 	last_round_masks = PackedInt32Array([0, 0])
+	banned.clear()
+	_seed_used = 0
 	for lo in loadouts:
 		lo.clear()
 	for m in arenas:
@@ -94,10 +100,12 @@ func start(count: int, skins_in: PackedByteArray, humans: int, seed_val: int = 0
 	arena_masks.fill(0)
 	last_round_winners = PackedInt32Array([-1, -1])
 	last_round_masks = PackedInt32Array([0, 0])
+	banned.clear()
 	if seed_val != 0:
 		rng.seed = seed_val
 	else:
 		rng.randomize()
+	_seed_used = rng.seed
 	round_num = 1
 	_begin_draft()
 
@@ -169,7 +177,7 @@ func _begin_draft() -> void:
 		var lo := loadouts[slot]
 		lo.confirmed = false
 		lo.rerolls_left = 0
-		lo.offer = DraftEngine.roll_offer_for_loadout(lo, skins[slot], -1, 3, rng)
+		lo.offer = DraftEngine.roll_offer_for_loadout(lo, skins[slot], -1, 3, rng, banned)
 		if not (human_mask & (1 << slot)) and not lo.offer.is_empty():
 			var choice := lo.offer[rng.randi_range(0, lo.offer.size() - 1)]
 			lo.add(choice)
@@ -353,10 +361,74 @@ func _finish_prelim_round() -> void:
 		bonus_points[arenas[0].winner] += 1
 	if arenas[1].winner >= 0 and arenas[1].winner < bonus_points.size():
 		bonus_points[arenas[1].winner] += 1
+	_choose_round_ban()
 	stage = Stage.ROUND_BANNER
 	stage_left = ROUND_BANNER_SECONDS
 	version_seq += 1
 	state_changed.emit()
+
+
+## Picks made this round, in seat order. Reads the loadout history because every
+## seat drafts exactly one augment per round.
+func _round_picks(round_index: int) -> PackedInt32Array:
+	var picks := PackedInt32Array()
+	for slot in player_count:
+		var picked := loadouts[slot].picked
+		if round_index >= 0 and round_index < picked.size():
+			picks.append(picked[round_index])
+	return picks
+
+
+func _all_picks() -> PackedInt32Array:
+	var picks := PackedInt32Array()
+	for slot in player_count:
+		var picked := loadouts[slot].picked
+		for round_index in mini(round_num, picked.size()):
+			picks.append(picked[round_index])
+	return picks
+
+
+static func _count_picks(picks: PackedInt32Array) -> Dictionary:
+	var counts := {}
+	for aug_id in picks:
+		if aug_id > 0:
+			counts[aug_id] = int(counts.get(aug_id, 0)) + 1
+	return counts
+
+
+## Bans the most-picked augment of the round just finished for the rest of the
+## tournament. Ties fall back to the series pick count, then a seeded draw.
+func _choose_round_ban() -> void:
+	if AugmentRegistry.count() - banned.size() <= MIN_BAN_POOL:
+		return
+	var round_counts := _count_picks(_round_picks(round_num - 1))
+	var best := 0
+	for aug_id in round_counts:
+		if not (aug_id in banned):
+			best = maxi(best, int(round_counts[aug_id]))
+	if best <= 0:
+		return
+	var tied: Array[int] = []
+	for aug_id in round_counts:
+		if not (aug_id in banned) and int(round_counts[aug_id]) == best:
+			tied.append(aug_id)
+	if tied.size() > 1:
+		var series := _count_picks(_all_picks())
+		var best_series := 0
+		for aug_id in tied:
+			best_series = maxi(best_series, int(series.get(aug_id, 0)))
+		var narrowed: Array[int] = []
+		for aug_id in tied:
+			if int(series.get(aug_id, 0)) == best_series:
+				narrowed.append(aug_id)
+		tied = narrowed
+	if tied.size() > 1:
+		tied.sort()
+		var tie_rng := RandomNumberGenerator.new()
+		tie_rng.seed = _seed_used + round_num * 7919 + banned.size() * 104729
+		banned.append(tied[tie_rng.randi_range(0, tied.size() - 1)])
+	else:
+		banned.append(tied[0])
 
 
 func tick(dt: float, advance_final_sweep: bool = true) -> void:

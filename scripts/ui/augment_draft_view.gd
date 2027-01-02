@@ -275,6 +275,36 @@ func _draw_picked_strip(ui, picked: PackedInt32Array) -> void:
 		_draw_wrapped(ui, hovered_def.description, tip_pos, 424.0, 18, PAPER, 24.0)
 
 
+func _draw_banned_strip(ui, banned: PackedInt32Array) -> void:
+	var y := 158.0
+	var chip_w := 168.0
+	var gap := 10.0
+	var label_w := 104.0
+	var shown := mini(banned.size(), 3)
+	var more := banned.size() - shown
+	var chips_w := shown * chip_w + maxi(0, shown - 1) * gap + (44.0 if more > 0 else 0.0)
+	var total_w := label_w + maxf(132.0, chips_w) + 40.0
+	ui.box(Vector2(720, y), Vector2(total_w, 42), Color(NIGHT, 0.9), 20, 2, Color("5a6c95"))
+	var left_x := 720.0 - total_w * 0.5 + 20.0
+	ui.text("本局禁用", Vector2(left_x + label_w * 0.5 - 8.0, y - 1), 18, CORAL, 0, INK, true)
+	if banned.is_empty():
+		ui.text("无", Vector2(left_x + label_w + 66.0, y - 1), 19, PAPER, 0, INK, true)
+		return
+	var start_x := left_x + label_w + chip_w * 0.5
+	for i in shown:
+		var def := AugmentRegistry.get_def(banned[i])
+		if def == null:
+			continue
+		var cx := start_x + i * (chip_w + gap)
+		ui.box(Vector2(cx, y), Vector2(chip_w, 30), Color("3d2030"), 13, 2, CORAL)
+		_draw_hex(ui, Vector2(cx - chip_w * 0.5 + 19.0, y), 12.0, CORAL, INK, 2.0)
+		draw_augment_icon(ui, def.code, Vector2(cx - chip_w * 0.5 + 19.0, y), 9.0, CORAL)
+		ui.fitted(def.title, Vector2(cx + 11.0, y - 1), chip_w - 52.0, 18, PAPER, 0, true)
+	if more > 0:
+		var more_x := start_x + (shown - 1) * (chip_w + gap) + chip_w * 0.5 + 22.0
+		ui.text("+%d" % more, Vector2(more_x, y - 1), 17, PAPER, 0, INK, true)
+
+
 func draw_draft_hex(ui, room: Room, slot: int) -> void:
 	AugmentCatalog.ensure_registered()
 	ui.hits.clear()
@@ -305,6 +335,8 @@ func draw_draft_hex(ui, room: Room, slot: int) -> void:
 	var badge_pos := Vector2(720 + bar_w * 0.5 + 56, 108)
 	ui.box(badge_pos, Vector2(88, 36), INK, 16, 2, CORAL if urgent else LEMON)
 	ui.text("%d 秒" % ceili(remaining), badge_pos - Vector2(0, 1), 22, CORAL if urgent else LEMON, 0, INK, true)
+
+	_draw_banned_strip(ui, room.hex_banned)
 
 	var offer: PackedInt32Array = room.hex_my_offer
 	var picked: PackedInt32Array = room.hex_my_picked
@@ -411,6 +443,13 @@ func draw_round_banner(ui, room: Room) -> void:
 	var next_is_final := round_num >= 2
 	ui.text("第 %d 回合结束！" % round_num, Vector2(720, 150), 54, LEMON, 10, INK, true)
 	ui.text("两位胜者各获得  +1  终局开局分", Vector2(720, 212), 24, AQUA, 5, INK, true)
+	if room.hex_banned.size() >= round_num:
+		var ban_def := AugmentRegistry.get_def(room.hex_banned[room.hex_banned.size() - 1])
+		if ban_def != null:
+			ui.box(Vector2(720, 256), Vector2(360, 40), Color("3d2030"), 18, 2, CORAL)
+			_draw_hex(ui, Vector2(566, 256), 12.0, CORAL, INK, 2.0)
+			draw_augment_icon(ui, ban_def.code, Vector2(566, 256), 9.0, CORAL)
+			ui.fitted("新禁用  ·  " + ban_def.title, Vector2(732, 255), 300, 19, PAPER, 0, true)
 
 	var winners := room.hex_last_winners
 	for idx in 2:

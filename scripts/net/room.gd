@@ -61,6 +61,7 @@ var hex_arena_masks := PackedInt32Array([0, 0])
 var hex_last_winners := PackedInt32Array([-1, -1])
 var hex_live_winners := PackedInt32Array([-1, -1])
 var hex_bonus_points := PackedInt32Array([0, 0, 0, 0, 0, 0])
+var hex_banned := PackedInt32Array()
 var hex_my_picked := PackedInt32Array()
 var hex_my_offer := PackedInt32Array()
 var hex_viewed_arena := -1
@@ -114,6 +115,7 @@ func _reset_hex_client() -> void:
 	hex_last_winners = PackedInt32Array([-1, -1])
 	hex_live_winners = PackedInt32Array([-1, -1])
 	hex_bonus_points = PackedInt32Array([0, 0, 0, 0, 0, 0])
+	hex_banned.clear()
 	hex_my_picked.clear()
 	hex_my_offer.clear()
 	hex_viewed_arena = -1
@@ -930,6 +932,7 @@ func _mirror_tournament_local() -> void:
 	hex_last_winners = tournament.last_round_winners.duplicate()
 	hex_live_winners = PackedInt32Array([tournament.arenas[0].winner, tournament.arenas[1].winner])
 	hex_bonus_points = tournament.bonus_points.duplicate()
+	hex_banned = tournament.banned.duplicate()
 	if slot >= 0 and slot < tournament.loadouts.size():
 		hex_my_picked = tournament.loadouts[slot].picked.duplicate()
 		hex_my_offer = tournament.loadouts[slot].offer.duplicate()
@@ -970,6 +973,7 @@ func _receive_hex_state(number: int, payload: PackedByteArray) -> void:
 	hex_last_winners = parsed.last_winners
 	hex_live_winners = parsed.live_winners
 	hex_bonus_points = parsed.bonus_points
+	hex_banned = parsed.banned
 	hex_my_picked = parsed.picked
 	hex_my_offer = parsed.offer
 	if hex_stage in [HexTournament.Stage.FIGHT, HexTournament.Stage.FINISHED]:
