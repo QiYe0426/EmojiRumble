@@ -11,8 +11,14 @@ const VORTEX_COST := 5
 const VORTEX_RADIUS := Terrain.RADIUS * 0.75
 const VORTEX_DURATION := 10.0
 const VORTEX_CD := 1.5
+const VORTEX_EDGE := 1.0
+const VORTEX_EXTINCTION := 0.14
+const VORTEX_DENSE := 2.0
 const VORTEX_SIGHT := 5.0
 const VORTEX_LANDING_SIGHT := 3.0
+# Increments of smoothstep at the fifths of the soft edge. Each concentric
+# cylinder represents the middle of its band, as in vortex_view.gd.
+const SAND_WEIGHTS := [0.104, 0.248, 0.296, 0.248, 0.104]
 
 
 class DevilPassive extends TraitHook:
@@ -64,6 +70,42 @@ func cone_radius(along: float, core: bool = false) -> float:
 
 static func in_vortex(owner, p: Vector3) -> bool:
 	return owner.vortex_left > 0.0 and Vector3(p.x - owner.vortex_center.x, 0.0, p.z - owner.vortex_center.z).length_squared() <= VORTEX_RADIUS * VORTEX_RADIUS + 0.0001
+
+
+static func sand_fraction(a: Vector3, b: Vector3, center: Vector3) -> float:
+	# Parameterize the segment about its midpoint, from -0.5 to +0.5.
+	# Swapping the endpoints then produces the exact same chord lengths.
+	var x := (a.x + b.x) * 0.5 - center.x
+	var z := (a.z + b.z) * 0.5 - center.z
+	var dx := b.x - a.x
+	var dz := b.z - a.z
+	var span_sq := dx * dx + dz * dz
+	var mid_sq := x * x + z * z
+	var dot := absf(x * dx + z * dz)
+	const CORE := VORTEX_RADIUS - VORTEX_EDGE
+	if mid_sq + span_sq * 0.25 + dot <= CORE * CORE:
+		return 1.0
+
+	# Near-vertical rays have constant density. Use the continuous edge
+	# profile directly here to match the shader and avoid a tiny divisor.
+	if span_sq < 0.0001 * 0.0001:
+		return smoothstep(0.0, VORTEX_EDGE, VORTEX_RADIUS - sqrt(mid_sq))
+	var projection := dot / span_sq
+	var cross := x * dz - z * dx
+	var perpendicular_sq := cross * cross / span_sq
+	var fraction := 0.0
+	for i in SAND_WEIGHTS.size():
+		var r := VORTEX_RADIUS - (i + 0.5) * VORTEX_EDGE / SAND_WEIGHTS.size()
+		var chord_sq := r * r - perpendicular_sq
+		if chord_sq <= 0.0:
+			break
+		var half_chord := sqrt(chord_sq / span_sq)
+		var start := maxf(-0.5, projection - half_chord)
+		if start >= 0.5:
+			break
+		var end := minf(0.5, projection + half_chord)
+		fraction += (end - start) * SAND_WEIGHTS[i]
+	return fraction
 
 
 static func is_vortex_ready(f) -> bool:

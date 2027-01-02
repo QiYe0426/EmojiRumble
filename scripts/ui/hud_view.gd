@@ -3,6 +3,7 @@ extends RefCounted
 ## live standings table, crosshair & punch rings, action meters, sweep replay,
 ## and victory banner.
 
+const VortexView = preload("res://scripts/objects/vortex_view.gd")
 const Game = preload("res://scripts/sim/match.gd")
 const HexTournament = preload("res://scripts/sim/hex_tournament.gd")
 const AugmentRegistry = preload("res://scripts/sim/augments/augment_registry.gd")
@@ -33,6 +34,8 @@ const ACTION_Y := 740.0
 
 var _stealth_edge: ImageTexture
 var _punch_glow: GradientTexture2D
+var _radar_paint := ShaderMaterial.new()
+var _fields := PackedVector4Array()
 
 
 func draw_storm_map(ui, game: Game, id: int) -> void:
@@ -75,114 +78,153 @@ func draw_storm_map(ui, game: Game, id: int) -> void:
 		for v: Vector2 in [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]:
 			ui.draw_line(cursor + v * 10., cursor + v * 19., PAPER, 2.5, true)
 	ui.text("黑色龙卷风", Vector2(720, 48), 38, PAPER, 5, Color("361d62"), true)
-	ui.text("持续 %d 秒    ·    风暴内视野 %d 米    ·    小恶魔免疫" % [Game.VORTEX_DURATION, Game.VORTEX_SIGHT], Vector2(720, 88), 19, violet, 3)
+	ui.text("持续 %d 秒    ·    风暴中心视野 %d 米    ·    小恶魔免疫" % [Game.VORTEX_DURATION, Game.VORTEX_SIGHT], Vector2(720, 88), 19, violet, 3)
 	ui.box(Vector2(720, 757), Vector2(464, 54), Color("271943"), 26, 2, violet)
 	ui.text("左键放置" if valid else "请选择岛内位置", Vector2(615, 756), 21, LEMON if valid else CORAL)
 	ui.text("右键 / Esc 取消", Vector2(816, 756), 21, PAPER)
 
 
-func _radar_storm(ui, eye: Vector2, reach: float, immune: bool) -> void:
-	var fill := Color(.1, .024, .22, .54 if immune else 1.)
-	var edge := Color("d7a3ff")
-	var d := eye.distance_to(MAP_CENTER)
-	if d + reach <= MAP_RADIUS:
-		ui.draw_circle(eye, reach, fill, true, -1, true)
-		ui.draw_circle(eye, reach, edge, false, 2., true)
-		return
-	var direction := (eye - MAP_CENTER).angle()
-	var arc := acos(clampf((d * d + reach * reach - MAP_RADIUS * MAP_RADIUS) / (2. * d * reach), -1., 1.))
-	var coast := acos(clampf((d * d + MAP_RADIUS * MAP_RADIUS - reach * reach) / (2. * d * MAP_RADIUS), -1., 1.))
-	var points := PackedVector2Array()
-	for i in 49:
-		points.append(eye - Vector2.from_angle(direction + arc * (i / 24. - 1.)) * reach)
-	for i in range(1, 24):
-		points.append(MAP_CENTER + Vector2.from_angle(direction + coast * (i / 12. - 1.)) * MAP_RADIUS)
-	ui.draw_colored_polygon(points, fill)
-	ui.draw_arc(eye, reach, direction + PI - arc, direction + PI + arc, 49, edge, 2., true)
+# Shade the baked terrain in world coordinates, independently of the camera.
+# The landing aid affects only terrain. Markers use full 3D sight lines.
+const RADAR := """
+shader_type canvas_item;
+render_mode unshaded;
+""" + VortexView.SAND_GLSL + """
+uniform float island;
+uniform float reach;
+uniform float landing;
+uniform vec2 focus;
+uniform vec2 viewer;
+uniform bool immune;
+uniform bool airborne;
+void fragment() {
+	vec2 uv = UV * 2. - 1.;
+	if (dot(uv,uv) > 1.) discard;
+	vec2 p = focus + uv * reach;
+	vec4 ground = texture(TEXTURE, p / (2. * island) + .5);
+	// Zooming at the shore can sample beyond the map texture. Never
+	// stretch the clamped coastal texels into a false landing surface.
+	float land = 1. - smoothstep(island-.06, island+.06, length(p));
+	vec3 paint = mix(vec3(.11,.41,.76), ground.rgb, ground.a * land);
+	if (count > 0) {
+		float border = 0.;
+		float drift = 0.;
+		for (int i = 0; i < 6; i++) {
+			if (i >= count) break;
+			float d = radius - distance(p, fields[i].xy);
+			border = max(border, 1. - smoothstep(.04,.32,abs(d)*island/reach));
+			drift = max(drift, smoothstep(0.,edge_width,d));
+		}
+		float dust = immune ? 0. : sand_depth(vec3(viewer.x,0.,viewer.y),vec3(p.x,0.,p.y));
+		float fade = sand_opacity(dust);
+		if (airborne) fade = mix(min(fade,.18),fade,smoothstep(landing,landing+1.,distance(viewer,p)));
+		paint = mix(paint, vec3(.36,.14,.53), drift * (immune ? .46 : .08));
+		paint = mix(paint, vec3(.15,.075,.28), fade);
+		paint = mix(paint, vec3(.86,.69,1.), border*.88);
+	}
+	COLOR = vec4(paint,1.);
+}
+"""
 
 
-func _landing_map(ui, foot: Vector3, angle: float) -> void:
-	const R := 75.
-	const REACH := Game.VORTEX_LANDING_SIGHT
-	const ISLAND := Game.Terrain.RADIUS
-	var here := Vector2(foot.x, foot.z)
-	var patch: PackedVector2Array = Transform2D.IDENTITY.scaled(Vector2.ONE * REACH) * ui.circle
-	if here.length() + REACH > ISLAND:
-		var island: PackedVector2Array = Transform2D(0., -here).scaled_local(Vector2.ONE * ISLAND) * ui.circle
-		var coast := Geometry2D.intersect_polygons(patch, island)
-		patch = coast[0] if not coast.is_empty() else PackedVector2Array()
-	ui.draw_circle(MAP_CENTER, R + 5., Color("271943"), true, -1, true)
-	ui.draw_circle(MAP_CENTER, R, Color("1f6cbd"), true, -1, true)
-	if patch.size() >= 3:
-		var projection := Transform2D(angle, MAP_CENTER).scaled_local(Vector2.ONE * (R / REACH))
-		var uv := Transform2D(0., Vector2.ONE * .5 + here / (2. * ISLAND)).scaled_local(Vector2.ONE / (2. * ISLAND))
-		ui.draw_colored_polygon(projection * patch, Color(1., 1., .76), uv * patch, ui.map_texture)
-	ui.draw_circle(MAP_CENTER, R + 1., Color("ca9bff"), false, 2., true)
-	for i in range(1, int(REACH)):
-		ui.draw_circle(MAP_CENTER, R * i / REACH, Color(1., 1., 1., .28), false, 1.2, true)
-	ui.draw_colored_polygon(PackedVector2Array([MAP_CENTER + Vector2(0, -20), MAP_CENTER + Vector2(-6, -11), MAP_CENTER + Vector2(6, -11)]), LEMON)
-	ui.draw_circle(MAP_CENTER, 9., INK, true, -1, true)
-	ui.draw_circle(MAP_CENTER, 6., LEMON, true, -1, true)
-	ui.text("脚下半径 %d 米" % REACH, MAP_CENTER + Vector2(0, 97), 18, PAPER, 3)
+func setup_radar(radar: Sprite2D, terrain: ImageTexture) -> void:
+	radar.texture = terrain
+	radar.position = MAP_CENTER
+	radar.scale = Vector2.ONE * (2. * MAP_RADIUS / terrain.get_width())
+	radar.show_behind_parent = true
+	radar.hide()
+	_fields.resize(Game.COUNT)
+	_radar_paint.shader = Shader.new()
+	_radar_paint.shader.code = RADAR
+	_radar_paint.set_shader_parameter("radius", Game.VORTEX_RADIUS)
+	_radar_paint.set_shader_parameter("edge_width", Game.VORTEX_EDGE)
+	_radar_paint.set_shader_parameter("island", Game.Terrain.RADIUS)
+	_radar_paint.set_shader_parameter("dense_range", Game.VORTEX_DENSE)
+	_radar_paint.set_shader_parameter("extinction", Game.VORTEX_EXTINCTION)
+	_radar_paint.set_shader_parameter("sight", Game.VORTEX_SIGHT)
+	_radar_paint.set_shader_parameter("landing", Game.VORTEX_LANDING_SIGHT)
+	radar.material = _radar_paint
+
+
+static func _marker_alpha(game: Game, viewer: Game.Fighter, point: Vector3) -> float:
+	return 1. - Game.sand_opacity(game.sand_depth(viewer, point))
 
 
 func _radar(ui, game: Game, id: int) -> void:
 	var viewer := game.players[id]
 	var ahead: Vector3 = ui.root.view_forward()
 	var angle := -atan2(ahead.x, -ahead.z)
-	if game.blinded(viewer):
-		var label := MAP_CENTER + Vector2.UP * 108.
-		ui.box(label, Vector2(220, 42), Color("271943"), 18, 2, Color("ca9bff"))
-		ui.text("风暴中  ·  视野 %d 米" % Game.VORTEX_SIGHT, label, 20, PAPER)
-		if not viewer.grounded:
-			_landing_map(ui, viewer.p, angle)
-		return
-	var projection := Transform2D(angle, MAP_CENTER).scaled_local(Vector2.ONE * (MAP_RADIUS / Game.Terrain.RADIUS))
-	var half := Vector2.ONE * MAP_RADIUS
-	ui.draw_circle(MAP_CENTER + Vector2(0, 3), MAP_RADIUS + 8, INK, true, -1, true)
-	ui.draw_circle(MAP_CENTER, MAP_RADIUS + 8, INK, true, -1, true)
-	ui.draw_circle(MAP_CENTER, MAP_RADIUS + 4, Color("b4efff"), true, -1, true)
-	ui.draw_circle(MAP_CENTER, MAP_RADIUS + 2, Color("268ba6"), true, -1, true)
-	ui.draw_set_transform(MAP_CENTER, angle)
-	ui.draw_texture_rect(ui.map_texture, Rect2(-half, half * 2), false)
-	ui.draw_set_transform(Vector2.ZERO, 0)
+	var here := Vector2(viewer.p.x, viewer.p.z)
+	var immune := viewer.skin == Game.HeroRegistry.Id.DEVIL
+	var count := 0
+	var penetration := 0.
 	for g in game.players:
 		if not g.active or g.vortex_left <= 0.:
 			continue
-		var eye := projection * Vector2(g.vortex_center.x, g.vortex_center.z)
-		var reach := MAP_RADIUS * Game.VORTEX_RADIUS / Game.Terrain.RADIUS
-		_radar_storm(ui, eye, reach, viewer.skin == 1)
+		var center := Vector2(g.vortex_center.x, g.vortex_center.z)
+		_fields[count] = Vector4(center.x, center.y, 1., 1.)
+		penetration = maxf(penetration, Game.VORTEX_RADIUS - here.distance_to(center))
+		count += 1
+	# Zoom progressively when surrounded, keeping room for a readable landing.
+	var zoom := 0. if immune else smoothstep(Game.VORTEX_DENSE, Game.VORTEX_SIGHT + Game.VORTEX_EDGE, penetration)
+	var reach := lerpf(Game.Terrain.RADIUS, Game.VORTEX_SIGHT * 1.5, zoom)
+	var focus := here * zoom
+	ui.radar.rotation = angle
+	_radar_paint.set_shader_parameter("count", count)
+	_radar_paint.set_shader_parameter("reach", reach)
+	_radar_paint.set_shader_parameter("focus", focus)
+	if count > 0:
+		_radar_paint.set_shader_parameter("fields", _fields)
+		_radar_paint.set_shader_parameter("viewer", here)
+		_radar_paint.set_shader_parameter("immune", immune)
+		_radar_paint.set_shader_parameter("airborne", not viewer.grounded)
+	var projection := Transform2D(angle, MAP_CENTER).scaled_local(Vector2.ONE * MAP_RADIUS / reach).translated_local(-focus)
+	ui.draw_circle(MAP_CENTER, MAP_RADIUS + 4., INK, false, 9., true)
+	ui.draw_circle(MAP_CENTER, MAP_RADIUS + 2., Color("b4efff").lerp(Color("ca9bff"), zoom), false, 4., true)
+	if not viewer.grounded and zoom > 0.:
+		var landing := MAP_RADIUS * Game.VORTEX_LANDING_SIGHT / reach
+		var rim := .55 * zoom * smoothstep(0., 8., MAP_RADIUS - (projection * here).distance_to(MAP_CENTER) - landing)
+		ui.draw_circle(projection * here, landing, Color(PAPER, rim), false, 1.5, true)
 	for pad: Vector2 in Game.Terrain.PADS:
-		if not game.visible_to(viewer, Vector3(pad.x, 0., pad.y)):
-			continue
+		var alpha := _marker_alpha(game, viewer, Vector3(pad.x, .1, pad.y))
 		var at := projection * pad
-		ui.draw_circle(at, 7, INK, true, -1, true)
-		ui.draw_circle(at, 5.8, AQUA, false, 1.9, true)
-		ui.draw_polyline(PackedVector2Array([at + Vector2(-3, 1.6), at - Vector2(0, 1.8), at + Vector2(3, 1.6)]), AQUA, 1.9, true)
-	for d in game.drops:
-		if d.delay <= 0 and game.visible_to(viewer, d.p):
-			ui.map_item(projection * Vector2(d.p.x, d.p.z), d.kind)
-	var p := game.players[id].p
-	var origin := projection * Vector2(p.x, p.z).limit_length(Game.Terrain.RADIUS)
-	for g in game.players:
-		if not g.active or g.dead > 0 or g.id == id or g.stealth > 0. or not game.visible_to(viewer, g.p):
+		if alpha <= 0. or at.distance_to(MAP_CENTER) > MAP_RADIUS:
 			continue
+		ui.draw_circle(at, 7, Color(INK, alpha), true, -1, true)
+		ui.draw_circle(at, 5.8, Color(AQUA, alpha), false, 1.9, true)
+		ui.draw_polyline(PackedVector2Array([at + Vector2(-3, 1.6), at - Vector2(0, 1.8), at + Vector2(3, 1.6)]), Color(AQUA, alpha), 1.9, true)
+	for d in game.drops:
+		if d.delay > 0.: continue
+		var alpha := _marker_alpha(game, viewer, d.p)
+		var at := projection * Vector2(d.p.x, d.p.z)
+		if alpha > 0. and at.distance_to(MAP_CENTER) <= MAP_RADIUS:
+			ui.map_item(at, d.kind, 1., alpha)
+	var p := viewer.p
+	var origin := MAP_CENTER + (projection * here - MAP_CENTER).limit_length(MAP_RADIUS)
+	for g in game.players:
+		if not g.active or g.dead > 0 or g.id == id or g.stealth > 0.:
+			continue
+		var alpha := _marker_alpha(game, viewer, g.p)
 		var pos := projection * Vector2(g.p.x, g.p.z).limit_length(Game.Terrain.RADIUS)
+		if alpha <= 0. or pos.distance_to(MAP_CENTER) > MAP_RADIUS + .01:
+			continue
+		# Keep a five-pixel marker distinct over its dark outline as both fade.
+		alpha += .28 * alpha * (1. - alpha)
 		var face := Vector2(g.facing.x, g.facing.z).rotated(angle).normalized()
 		if face.is_zero_approx():
 			face = Vector2.UP
 		var wing := face.orthogonal() * 5.2
 		var base := pos + face * 3.1
-		var accent := Face.tint(g.skin)
-		ui.draw_colored_polygon(PackedVector2Array([base - wing, pos + face * 13.1, base + wing]), INK)
-		ui.draw_circle(pos, 7.1, INK, true, -1, true)
-		ui.draw_colored_polygon(PackedVector2Array([base - wing * .63, pos + face * 11.1, base + wing * .63]), PAPER)
+		var accent := Color(Face.tint(g.skin), alpha)
+		ui.draw_colored_polygon(PackedVector2Array([base - wing, pos + face * 13.1, base + wing]), Color(INK, alpha))
+		ui.draw_circle(pos, 7.1, Color(INK, alpha), true, -1, true)
+		ui.draw_colored_polygon(PackedVector2Array([base - wing * .63, pos + face * 11.1, base + wing * .63]), Color(PAPER, alpha))
 		ui.draw_circle(pos, 5.1, accent, true, -1, true)
 		if g.p.distance_to(p) < 4.4 and ahead.dot(g.p - p) < -0.35:
 			var direction := Vector2(g.p.x - p.x, g.p.z - p.z).rotated(angle).normalized()
 			var marker := Vector2(720, 515) + direction * 146
 			var edge := direction.orthogonal() * 11
-			ui.draw_colored_polygon(PackedVector2Array([marker + direction * 18, marker - edge, marker + edge]), INK)
+			ui.draw_colored_polygon(PackedVector2Array([marker + direction * 18, marker - edge, marker + edge]), Color(INK, alpha))
 			ui.draw_colored_polygon(PackedVector2Array([marker + direction * 13, marker - edge * 0.69 + direction * 2, marker + edge * 0.69 + direction * 2]), accent)
 	var tip := PackedVector2Array([origin + Vector2(0, -12), origin + Vector2(9, 9), origin + Vector2(0, 5), origin + Vector2(-9, 9)])
 	ui.draw_colored_polygon(tip, LEMON)
@@ -191,8 +233,11 @@ func _radar(ui, game: Game, id: int) -> void:
 	ui.draw_line(origin + Vector2(0, -7), origin + Vector2(0, 1), PAPER, 2.2, true)
 
 
-func _overhead(ui, f: Game.Fighter, at: Vector2, occupied: Array[Rect2], valid: bool, locked: bool, finish: bool, highlighted: bool = false) -> void:
+func _overhead(ui, f: Game.Fighter, at: Vector2, occupied: Array[Rect2], valid: bool, locked: bool, finish: bool, alpha: float, highlighted: bool = false) -> void:
 	var root = ui.root
+	# Bound the palette used by the shared StyleBoxFlat cache.
+	var ink := Color(INK, snappedf(alpha, .05))
+	var yellow := Color(LEMON, ink.a)
 	var status: String = ui.control_status(f)
 	var tone := LEMON
 	if status != "":
@@ -229,26 +274,26 @@ func _overhead(ui, f: Game.Fighter, at: Vector2, occupied: Array[Rect2], valid: 
 	occupied.append(plate)
 	var p := Vector2(plate.get_center().x, plate.end.y - 18)
 	if plate.end.y < at.y - 5:
-		ui.draw_line(at - Vector2(0, 5), Vector2(at.x, plate.end.y), Color(PAPER, .68), 1.5, true)
-	ui.box(p, Vector2(pct_width, 32), INK, 15, 3 if highlighted else (2 if valid else 0), AQUA if highlighted else (LEMON if locked else CORAL))
-	ui.text(percent, p - Vector2(30 if finish else 0, 1), fs, ui.percent_color(f), 0, INK, true)
+		ui.draw_line(at - Vector2(0, 5), Vector2(at.x, plate.end.y), Color(PAPER, .68 * alpha), 1.5, true)
+	ui.box(p, Vector2(pct_width, 32), ink, 15, 3 if highlighted else (2 if valid else 0), Color(AQUA if highlighted else (LEMON if locked else CORAL), ink.a))
+	ui.text(percent, p - Vector2(30 if finish else 0, 1), fs, Color(ui.percent_color(f), alpha), 0, ink, true)
 	if finish:
 		var chip := p + Vector2(pct_width * .5 - 33, 0)
-		ui.box(chip, Vector2(58, 24), Color("ff8b81"), 11)
-		ui.text("%d/100" % root.game.players[root.me].hunt_damage[f.id], chip - Vector2(0, 1), 15, NIGHT, 0, INK, true)
+		ui.box(chip, Vector2(58, 24), Color("ff8b81", ink.a), 11)
+		ui.text("%d/100" % root.game.players[root.me].hunt_damage[f.id], chip - Vector2(0, 1), 15, Color(NIGHT, alpha), 0, ink, true)
 	if title != "":
-		ui.fitted(title, p - Vector2(0, 29), 136, 17, PAPER, 5)
+		ui.fitted(title, p - Vector2(0, 29), 136, 17, Color(PAPER, alpha), 5)
 	if status != "":
-		ui.text(status, Vector2(p.x, plate.position.y + 11), 18, tone, 5)
+		ui.text(status, Vector2(p.x, plate.position.y + 11), 18, Color(tone, alpha), 5, ink)
 	if f.power > 0.14:
-		ui.box(p + Vector2(0, 17), Vector2((pct_width - 12) * f.power, 4), Color("ff9b24"), 2)
+		ui.box(p + Vector2(0, 17), Vector2((pct_width - 12) * f.power, 4), Color("ff9b24", ink.a), 2)
 	if f.bolt > 0:
-		ui.map_item(p + Vector2(pct_width * 0.5 + 9, -15), Game.BOLT)
+		ui.map_item(p + Vector2(pct_width * 0.5 + 9, -15), Game.BOLT, 1., alpha)
 	if locked:
 		for sign_x in [-1, 1]:
 			var side := p + Vector2((pct_width * 0.5 + 11) * sign_x, 0)
-			ui.draw_colored_polygon(PackedVector2Array([side + Vector2(0, -8), side + Vector2(0, 8), side - Vector2(9 * sign_x, 0)]), INK)
-			ui.draw_colored_polygon(PackedVector2Array([side + Vector2(0, -5), side + Vector2(0, 5), side - Vector2(6 * sign_x, 0)]), LEMON)
+			ui.draw_colored_polygon(PackedVector2Array([side + Vector2(0, -8), side + Vector2(0, 8), side - Vector2(9 * sign_x, 0)]), ink)
+			ui.draw_colored_polygon(PackedVector2Array([side + Vector2(0, -5), side + Vector2(0, 5), side - Vector2(6 * sign_x, 0)]), yellow)
 
 
 func _slot(ui, game: Game, f: Game.Fighter, status: String) -> void:
@@ -825,7 +870,10 @@ func draw_play_hud(ui) -> void:
 	var labels_shown: Array[Rect2] = []
 	var danger := false
 	for g in game.players:
-		if not g.active or g.dead > 0 or g.id == id or g.stealth > 0. or not game.visible_to(f, g.p):
+		if not g.active or g.dead > 0 or g.id == id or g.stealth > 0.:
+			continue
+		var alpha := _marker_alpha(game, f, g.p)
+		if alpha <= 0.:
 			continue
 		danger = danger or ui.finish_threat(g, f)
 		var pos: Vector3 = root.avatars[g.id].position
@@ -856,14 +904,15 @@ func draw_play_hud(ui) -> void:
 		s += Vector2(4.0 * sin(119 * ui.pulse[g.id]), -7.0) * jolt
 		var valid: bool = not spectating and root.debug_mode and guide.visible and g.id in guide.targets
 		var highlighted: bool = not spectating and (root.preview_targets & (1 << g.id)) != 0
-		_overhead(ui, g, s, labels_shown, valid, valid and guide.locked_id == g.id, not spectating and ui.finish_threat(f, g), highlighted)
+		_overhead(ui, g, s, labels_shown, valid, valid and guide.locked_id == g.id, not spectating and ui.finish_threat(f, g), alpha, highlighted)
 		if g.shield > 0:
 			var middle := cam.unproject_position(pos + Vector3.UP)
 			var size_px := minf(135.0, middle.distance_to(s) * 1.09)
-			ui.draw_arc(middle, size_px, 0, TAU, 48, Color(0.7, 1, 1, 0.75), 3, true)
+			ui.draw_arc(middle, size_px, 0, TAU, 48, Color(0.7, 1, 1, 0.75 * alpha), 3, true)
 	if not spectating and guide.visible:
 		for point: Vector3 in guide.arc_points:
-			if cam.is_position_in_frustum(point):
+			var alpha := _marker_alpha(game, f, point)
+			if alpha > 0. and cam.is_position_in_frustum(point):
 				var dot := cam.unproject_position(point)
 				var covered := false
 				for plate in labels_shown:
@@ -872,8 +921,8 @@ func draw_play_hud(ui) -> void:
 						break
 				if covered:
 					continue
-				ui.draw_circle(dot, 4.6, INK, true, -1, true)
-				ui.draw_circle(dot, 3.1, LEMON, true, -1, true)
+				ui.draw_circle(dot, 4.6, Color(INK, alpha), true, -1, true)
+				ui.draw_circle(dot, 3.1, Color(LEMON, alpha), true, -1, true)
 	if not spectating and f.charging and f.dead <= 0 and not f.diving and f.dive_windup <= 0 and f.dive_recovery <= 0:
 		var full := f.power >= 0.999
 		ui.box(Vector2(720, 646), Vector2(282, 55), INK, 17, 2 if full else 0, LEMON)
@@ -976,10 +1025,11 @@ func _draw_banners_and_pops(ui, game: Game, f: Game.Fighter, id: int, cam: Camer
 		if age >= 0.56:
 			ui.pops.remove_at(i)
 			continue
-		if not game.visible_to(f, b.where) or not cam.is_position_in_frustum(b.where):
+		var alpha := _marker_alpha(game, f, b.where)
+		if alpha <= 0. or not cam.is_position_in_frustum(b.where):
 			continue
 		var col: Color = b.color
-		col.a = minf(1, (0.56 - age) * 6)
+		col.a = minf(1, (0.56 - age) * 6) * alpha
 		var anchor := cam.unproject_position(b.where) + Vector2(12, -age * 92)
 		if shown.size() >= 4 or anchor.y < 166 or anchor.y > 715:
 			continue

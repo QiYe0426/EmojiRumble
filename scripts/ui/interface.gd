@@ -51,6 +51,7 @@ var pressed := ""
 var circle := PackedVector2Array()
 var is_web := OS.has_feature("web")
 var map_texture: ImageTexture
+var radar := Sprite2D.new()
 
 var _hp := PackedInt32Array()
 var _indices := PackedInt32Array()
@@ -71,6 +72,8 @@ func _ready() -> void:
 	# The small map and HUD faces are drawn down to 24 pixels.
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	map_texture = _bake_map()
+	_hud.setup_radar(radar, map_texture)
+	add_child(radar)
 	if is_web:
 		font = load("res://assets/fonts/IslandSC.ttf") as Font
 	else:
@@ -504,22 +507,22 @@ func room_note(message: String, y: float, color: Color, width: float = 570.0) ->
 	text(line, Vector2(720, y), size_px, color)
 
 
-func map_item(p: Vector2, kind: int, scale_factor: float = 1.0) -> void:
+func map_item(p: Vector2, kind: int, scale_factor: float = 1.0, alpha: float = 1.0) -> void:
 	draw_set_transform(p, 0, Vector2.ONE * scale_factor)
-	draw_circle(Vector2.ZERO, 7.1, INK, true, -1, true)
-	draw_circle(Vector2.ZERO, 5.8, PAPER, true, -1, true)
+	draw_circle(Vector2.ZERO, 7.1, Color(INK, alpha), true, -1, true)
+	draw_circle(Vector2.ZERO, 5.8, Color(PAPER, alpha), true, -1, true)
 	match kind:
 		Game.HEART:
-			draw_line(Vector2(-3, 0), Vector2(3, 0), Color("ed3262"), 2.7, true)
-			draw_line(Vector2(0, -3), Vector2(0, 3), Color("ed3262"), 2.7, true)
+			draw_line(Vector2(-3, 0), Vector2(3, 0), Color("ed3262", alpha), 2.7, true)
+			draw_line(Vector2(0, -3), Vector2(0, 3), Color("ed3262", alpha), 2.7, true)
 		Game.BOLT:
-			draw_colored_polygon(PackedVector2Array([Vector2(2, -5), Vector2(-4, 1), Vector2(-1, 1), Vector2(-2, 5), Vector2(4, -1), Vector2(1, -1)]), Color("ed8700"))
+			draw_colored_polygon(PackedVector2Array([Vector2(2, -5), Vector2(-4, 1), Vector2(-1, 1), Vector2(-2, 5), Vector2(4, -1), Vector2(1, -1)]), Color("ed8700", alpha))
 		Game.BOMB:
-			draw_circle(Vector2(-0.6, 0.6), 3.4, INK, true, -1, true)
-			draw_circle(Vector2(2.2, -2.9), 1.7, CORAL, true, -1, true)
+			draw_circle(Vector2(-0.6, 0.6), 3.4, Color(INK, alpha), true, -1, true)
+			draw_circle(Vector2(2.2, -2.9), 1.7, Color(CORAL, alpha), true, -1, true)
 		Game.HAMMER:
-			draw_line(Vector2(-2.5, 3.4), Vector2(1, -1.2), INK, 2.4, true)
-			draw_line(Vector2(-2, -3.4), Vector2(3.5, 0.5), Color("7633c7"), 3.7, true)
+			draw_line(Vector2(-2.5, 3.4), Vector2(1, -1.2), Color(INK, alpha), 2.4, true)
+			draw_line(Vector2(-2, -3.4), Vector2(3.5, 0.5), Color("7633c7", alpha), 3.7, true)
 	draw_set_transform(Vector2.ZERO, 0)
 
 
@@ -715,12 +718,14 @@ func _draw() -> void:
 		mouse_default_cursor_shape = Control.CURSOR_ARROW
 	if root.page not in ["select", "lobby"]:
 		_lobby.clear_preview()
+	var hex_overlay: bool = root.is_hex_overlay_open()
+	var combat_hud: bool = root.page == "game" and not hex_overlay and not root.choosing_storm and root.victory.winner < 0 and root.sweep_cut.age < 0.
+	radar.visible = combat_hud
 	hits.clear()
 	_name_field()
 	if root.page == "home" and root.popup == "":
 		_modals.draw_title(self)
 	elif root.page == "game":
-		var hex_overlay: bool = root.room.is_hextech() and root.room.hex_stage in [HexTournament.Stage.DRAFT, HexTournament.Stage.ROUND_BANNER]
 		if hex_overlay:
 			if root.popup == "":
 				if root.room.hex_stage == HexTournament.Stage.DRAFT:

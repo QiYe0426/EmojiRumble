@@ -88,6 +88,9 @@ const VORTEX_COST := DevilHero.VORTEX_COST
 const VORTEX_RADIUS := DevilHero.VORTEX_RADIUS
 const VORTEX_DURATION := DevilHero.VORTEX_DURATION
 const VORTEX_CD := DevilHero.VORTEX_CD
+const VORTEX_EDGE := DevilHero.VORTEX_EDGE
+const VORTEX_EXTINCTION := DevilHero.VORTEX_EXTINCTION
+const VORTEX_DENSE := DevilHero.VORTEX_DENSE
 const VORTEX_SIGHT := DevilHero.VORTEX_SIGHT
 const VORTEX_LANDING_SIGHT := DevilHero.VORTEX_LANDING_SIGHT
 
@@ -662,20 +665,34 @@ func blinded(f: Fighter) -> bool:
 	return _limited_sight(f, players)
 
 
-static func _can_see(f: Fighter, p: Vector3, roster: Array) -> bool:
+static func _sand_depth(f: Fighter, p: Vector3, roster: Array) -> float:
 	if f.skin == HeroRegistry.Id.DEVIL:
-		return true
+		return 0.0
+	var fraction := 0.0
 	for owner: Fighter in roster:
 		if not owner.active or owner.vortex_left <= 0.0:
 			continue
-		if in_vortex(owner, f.p):
-			var delta := p - f.p
-			if f.dead <= 0.0 and delta.length_squared() > VORTEX_SIGHT * VORTEX_SIGHT + 0.00001:
-				if delta.y >= 0.0 or flat(delta).length_squared() > VORTEX_LANDING_SIGHT * VORTEX_LANDING_SIGHT + 0.00001:
-					return false
-		elif in_vortex(owner, p):
-			return false
-	return true
+		fraction += DevilHero.sand_fraction(f.p, p, owner.vortex_center)
+		# Even overlapping storms cannot hide someone within melee range.
+		if fraction >= 1.0:
+			return f.p.distance_to(p)
+	return fraction * f.p.distance_to(p) if fraction > 0.0 else 0.0
+
+
+func sand_depth(f: Fighter, p: Vector3) -> float:
+	return _sand_depth(f, p, players)
+
+
+static func sand_opacity(depth: float) -> float:
+	# Extinction applies from the very first grain. Fade the last bit of
+	# contrast smoothly before gameplay hides the target completely.
+	return 1.0 - exp(-VORTEX_EXTINCTION * depth) * (1.0 - smoothstep(VORTEX_DENSE, VORTEX_SIGHT, depth))
+
+
+static func _can_see(f: Fighter, p: Vector3, roster: Array) -> bool:
+	# The landing area is a terrain-only rendering aid, never a way to spot
+	# opponents from above. Bots and aim previews use the same cutoff.
+	return _sand_depth(f, p, roster) < VORTEX_SIGHT
 
 
 func visible_to(f: Fighter, p: Vector3) -> bool:

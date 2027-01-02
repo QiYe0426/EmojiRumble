@@ -60,6 +60,7 @@ func reset_combat(w) -> void:
 		w.avatars[i].set_stealth(false)
 		w.avatars[i].set_rig_visible(true)
 		w.avatars[i].set_aim_fade(0.0)
+		w.avatars[i].set_foreground_fade(0.0)
 	w.poison.clear_all()
 	clear_extra_clouds()
 	w.smoke.clear_all()
@@ -240,7 +241,11 @@ func update(w, dt: float) -> void:
 func _sync_fighter(w, f: Game.Fighter, viewer: Game.Fighter, first_snapshot: bool, subframe: float, dt: float) -> void:
 	var game: Game = w.game
 	var a: Face = w.avatars[f.id]
-	var hidden := f != viewer and not game.visible_to(viewer, f.p)
+	var dust := game.sand_depth(viewer, f.p) if f != viewer and f.active and game.winner < 0 else 0.
+	var hidden := dust >= Game.VORTEX_SIGHT
+	# Near the cutoff the face can be a metre closer than the fighter's
+	# pivot. Fade the remaining silhouette before hiding the whole rig.
+	a.set_foreground_fade(smoothstep(Game.VORTEX_SIGHT - 0.8, Game.VORTEX_SIGHT, dust))
 	if not f.active or hidden or f.dead > 0. or f.skin != 3:
 		w.ice_foci[f.id].reset()
 	if not f.active or hidden or concealed(w, f):
@@ -416,7 +421,7 @@ func _stop_punch(w, f: Game.Fighter, a: Face) -> void:
 	if impact and not f.strike_bomb:
 		var closest := 1.15 * 1.15 if direct else pow(Game.contact_radius(f.strike_kind), 2)
 		for g in game.players:
-			if g == f or not g.active or g.dead > 0. or concealed(w, g):
+			if g == f or not g.active or g.dead > 0. or concealed(w, g) or not w.avatars[g.id].visible:
 				continue
 			var dist := point.distance_squared_to(g.p + Vector3.UP)
 			if dist < closest and (g.p - f.p).dot(Game.attack_axis(f)) > .0 and (direct or g.id == f.strike_lock):
@@ -435,7 +440,7 @@ func _stop_punch(w, f: Game.Fighter, a: Face) -> void:
 	else:
 		a.stop_glove(f.hand, null, false)
 	for g in game.players:
-		if g == f or not g.active or g.dead > 0. or concealed(w, g) or w.avatars[g.id] == primary:
+		if g == f or not g.active or g.dead > 0. or concealed(w, g) or not w.avatars[g.id].visible or w.avatars[g.id] == primary:
 			continue
 		var head: MeshInstance3D = w.avatars[g.id].head
 		if a.fist_position(f.hand).distance_squared_to(head.global_position) < 3.24:

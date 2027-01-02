@@ -498,6 +498,7 @@ func _on_hex_state_updated() -> void:
 		guide.visible = false
 		telegraph.visible = false
 		if changed:
+			vortex_view.reset()
 			audio.play_cue("pickup" if stage == HexTournament.Stage.DRAFT else "go", 0.72)
 	elif stage == HexTournament.Stage.FIGHT:
 		if room.mode != Room.GUEST:
@@ -1329,6 +1330,7 @@ func _tick_match_presentation(dt: float) -> void:
 				actor.set_stealth(false)
 				actor.set_rig_visible(true)
 				actor.set_aim_fade(0.0)
+				actor.set_foreground_fade(0.0)
 			input_ctrl.keys = 0
 			popup = ""
 			ui.clear_transient()
