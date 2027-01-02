@@ -12,7 +12,7 @@ config_version=5
 
 config/name="疯狂 emoji 乱斗"
 config/description="在浪花环绕的小岛上，带着你的表情，跳起来，冲过去，打飞对手！"
-config/version="1.7.3"
+config/version="1.7.4"
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.5", "GL Compatibility")
 config/icon="res://assets/icon.svg"

@@ -146,13 +146,14 @@ static func draft_pick(number: int, hex_round: int, aug_id: int) -> PackedByteAr
 static func input(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, distance: float, pitch:=0.) -> PackedByteArray:
 	var data := frame(1, INPUT, number, INPUT_BYTES)
 	data.encode_u32(6, sequence)
-	data.encode_u16(10, buttons)
+	data.encode_u16(10, buttons & 0xffff)
 	data.encode_float(12, dir.x)
 	data.encode_float(16, dir.y)
 	data.encode_float(20, look.x)
 	data.encode_float(24, look.y)
 	data.encode_float(28, distance)
 	data.encode_float(32, pitch)
+	data[Protocol.INPUT_GRAB_OFFSET] = buttons >> 16
 	return data
 
 static func event(number: int, cue: int, at: Vector3, who: int, value: int, heading: Vector2, victim: int, pitch:=0., to: int = 0) -> PackedByteArray:

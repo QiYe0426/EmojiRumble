@@ -11,13 +11,12 @@ const PORT := 28426
 const SINGLE := 0
 const HOST := 1
 const GUEST := 2
-# v16 relaxes 30 Hz state budget to 1600B with sequential ByteStream fields,
-# hero-agnostic capability state, MatchPhase, and Hextech loadout sync.
 const STATE_VERSION := Protocol.VERSION
 const HEADER_BYTES := Codec.HEADER_BYTES
 const SWEEP_CUE := Codec.SWEEP_CUE
 const ACTIONS := (Game.JUMP | Game.DASH | Game.DOWN | Game.UP | Game.USE |
 	Game.SKILL | Game.SKILL_UP | Game.THROW_BTN | Game.DIVE | Game.CANCEL)
+const GRAB_MASK := Game.NO_GRAB | Game.MANUAL_GRAB
 # Tags always accompany SKILL_UP. Standalone point actions use the same
 # reliable sequence, carrying x/z in the movement fields for one message.
 const POINT_TORNADO := 0x1000
@@ -75,6 +74,7 @@ var _sweep_id := 0
 var _snapshot_sweep_id := 0
 var _action_sequence := 0
 var _last_sent_move := Vector2.ZERO
+var _last_sent_grab := 0
 var _accepted_actions := {}
 var _relay: Online
 var _state_burst: Array[PackedByteArray] = []
@@ -162,6 +162,7 @@ func close() -> void:
 	_accepted_actions.clear()
 	_action_sequence = 0
 	_last_sent_move = Vector2.ZERO
+	_last_sent_grab = 0
 	_state_burst.clear()
 	if multiplayer != null:
 		if multiplayer.multiplayer_peer != null:
@@ -404,8 +405,11 @@ func _receive_frame(data: PackedByteArray) -> void:
 		elif op == Online.DRAFT_PICK and data.size() == Online.DRAFT_PICK_BYTES:
 			_apply_draft_pick(sender, data.decode_u32(2), data[6], data.decode_u16(7))
 		elif op == Online.INPUT and data.size() == Online.INPUT_BYTES:
+			var grab := data[Protocol.INPUT_GRAB_OFFSET] << 16
+			if grab not in [0, Game.NO_GRAB, Game.MANUAL_GRAB]:
+				return
 			_apply_input(data.decode_u32(2), data.decode_u32(6),
-				Vector2(data.decode_float(12), data.decode_float(16)), data.decode_u16(10),
+				Vector2(data.decode_float(12), data.decode_float(16)), data.decode_u16(10) | grab,
 				Vector2(data.decode_float(20), data.decode_float(24)), data.decode_float(28), sender, data.decode_float(32))
 		return
 	if mode != GUEST or sender != 1:
@@ -1110,6 +1114,7 @@ func _begin(number: int) -> void:
 	_snapshot_sweep_id = 0
 	_action_sequence = 0
 	_last_sent_move = Vector2.ZERO
+	_last_sent_grab = 0
 	started.emit()
 	apply_roster()
 
@@ -1126,33 +1131,45 @@ func send_controls(dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, thr
 	var pitch := Game.elevation(look)
 	# Every direction references the last reliable action it followed. ENet orders
 	# each channel separately, so a move can otherwise overtake a press/release.
-	if buttons not in POINT_ACTIONS:
+	var grab := buttons & GRAB_MASK
+	buttons &= ~GRAB_MASK
+	var target_action := buttons in POINT_ACTIONS
+	if target_action:
+		grab = 0
+	else:
 		buttons &= ACTIONS
 	if buttons & Game.SKILL_UP and ice_clock>=0.:
 		buttons |= _ice_tag(ice_clock)
-	if buttons:
+	# A held key must not consume action IDs or turn the 30 Hz heartbeat into
+	# a 60 Hz reliable stream. On ENet only the transition requires ordering.
+	var grab_changed := not target_action and grab != _last_sent_grab
+	var ordered := buttons != 0 or (not online and grab_changed)
+	if ordered:
 		_action_sequence += 1
+	if grab_changed:
+		_last_sent_grab = grab
+	# A direction change can complete a wall kick shortly after a jump.
+	# Flush it immediately on both transports, even on odd simulation ticks.
+	var changed := (movement.is_zero_approx() != _last_sent_move.is_zero_approx()
+			or movement.distance_squared_to(_last_sent_move) >= .25)
+	if not ordered and not grab_changed and not changed and Engine.get_physics_frames() % 2 != 0:
+		return
+	if not target_action:
+		_last_sent_move = movement
 	if online:
-		# Send starts, stops and deliberate turns immediately. Keyboard
-		# diagonals move a unit vector by .765; small mouse turns can wait
-		# for the normal 30 Hz movement heartbeat.
-		var changed := (movement.is_zero_approx() != _last_sent_move.is_zero_approx()
-				or movement.distance_squared_to(_last_sent_move) >= .25)
-		if buttons or changed or Engine.get_physics_frames() % 2 == 0:
-			_last_sent_move = movement
-			_relay.send(Online.input(round_id, _action_sequence, movement, buttons, heading, throw_range, pitch))
-	elif buttons:
-		_action.rpc_id(1, round_id, _action_sequence, movement, buttons, heading, throw_range, pitch)
-	elif Engine.get_physics_frames() % 2 == 0:
-		_move.rpc_id(1, round_id, _action_sequence, movement, heading, throw_range, pitch)
+		_relay.send(Online.input(round_id, _action_sequence, movement, buttons | grab, heading, throw_range, pitch))
+	elif ordered:
+		_action.rpc_id(1, round_id, _action_sequence, movement, buttons | grab, heading, throw_range, pitch)
+	else:
+		_move.rpc_id(1, round_id, _action_sequence, movement, heading, throw_range, pitch, grab)
 
 @rpc("any_peer", "call_remote", "reliable", 1)
 func _action(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, throw_range: float, pitch:float) -> void:
-	_apply_input(number, sequence, dir, buttons, look, throw_range, 0, pitch)
+	_apply_input(number, sequence, dir, buttons, look, throw_range, 0, pitch, true)
 
 @rpc("any_peer", "call_remote", "unreliable_ordered", 2)
-func _move(number: int, sequence: int, dir: Vector2, look: Vector2, throw_range: float, pitch:float) -> void:
-	_apply_input(number, sequence, dir, 0, look, throw_range, 0, pitch)
+func _move(number: int, sequence: int, dir: Vector2, look: Vector2, throw_range: float, pitch:float, grab:int) -> void:
+	_apply_input(number, sequence, dir, grab & GRAB_MASK, look, throw_range, 0, pitch)
 
 func _restore_ice_sight(f:Game.Fighter,tag:int,ray:Vector3,target_game:Game = null) -> void:
 	var g := game if target_game == null else target_game
@@ -1178,7 +1195,7 @@ func _restore_ice_sight(f:Game.Fighter,tag:int,ray:Vector3,target_game:Game = nu
 		f.facing=Game.flat(axis).normalized()
 		f.attack_pitch=Game.elevation(axis)
 
-func _apply_input(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, throw_range: float, id: int = 0, pitch:=0.) -> void:
+func _apply_input(number: int, sequence: int, dir: Vector2, buttons: int, look: Vector2, throw_range: float, id: int = 0, pitch:=0., ordered:=false) -> void:
 	if not id:
 		id = multiplayer.get_remote_sender_id()
 	if mode != HOST or not seats.has(id) or number != round_id or not game.active:
@@ -1188,11 +1205,15 @@ func _apply_input(number: int, sequence: int, dir: Vector2, buttons: int, look: 
 	if absf(dir.x) > 1.01 or absf(dir.y) > 1.01 or look.length_squared() > 1.02:
 		return
 	var ice_tag:=buttons & ICE_FRAME_BITS
+	var grab := buttons & GRAB_MASK
+	if grab == GRAB_MASK:
+		return
+	buttons &= ~GRAB_MASK
 	var target_action:=buttons in POINT_ACTIONS
 	if not target_action:
 		buttons &= ACTIONS
 	var accepted := int(_accepted_actions.get(id, 0))
-	if buttons:
+	if buttons or ordered:
 		if sequence <= accepted:
 			return
 		_accepted_actions[id] = sequence
@@ -1224,7 +1245,7 @@ func _apply_input(number: int, sequence: int, dir: Vector2, buttons: int, look: 
 	var caster:=target_game.players[slot]
 	if buttons & Game.SKILL_UP and caster.skin==3 and caster.cast_pending and caster.ice_held:
 		_restore_ice_sight(caster,ice_tag,ray,target_game)
-	target_game.control(slot, Vector3(dir.x, 0, dir.y), buttons, ray, clampf(throw_range, 3.0, 13.0))
+	target_game.control(slot, Vector3(dir.x, 0, dir.y), buttons | grab, ray, clampf(throw_range, 3.0, 13.0))
 
 func _has_clients() -> bool:
 	# Only the LAN host occupies a local seat.

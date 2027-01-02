@@ -1,8 +1,8 @@
 extends RefCounted
-## Single source of truth for network protocol v17 opcodes, limits, and frame
+## Single source of truth for network protocol v18 opcodes, limits, and frame
 ## classification shared by online.gd, room.gd, snapshot_codec.gd, and authority.gd.
 
-const VERSION := 17
+const VERSION := 18
 const MAX_PACKET_BYTES := 4096
 const FRAME_PREFIX_BYTES := 6
 
@@ -31,7 +31,10 @@ const DRAFT_REROLL := 17
 const LOADOUT_SYNC := 18
 
 const KICK_BYTES := 11
-const INPUT_BYTES := 36
+# Prior 16 button bits include ice frame tags and point actions. Keep them
+# intact and append one byte for the persistent grab intent (0/1/2).
+const INPUT_GRAB_OFFSET := 36
+const INPUT_BYTES := INPUT_GRAB_OFFSET + 1
 const CUE_BYTES := 35
 const DRAFT_PICK_BYTES := 9
 

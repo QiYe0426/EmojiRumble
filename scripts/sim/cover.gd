@@ -24,6 +24,10 @@ const LEDGE_REACH:=.70
 const LEDGE_OFFSET:=.62
 const LEDGE_STEP:=.68
 const LEDGE_CLEARANCE:=.18
+const KICK_SPEED:=8.0
+const KICK_RISE:=12.0
+const KICK_PUSH_TIME:=.10
+const WALL_CONTACT_SLOP:=.001
 
 static func _ledge_height_ok(rise:float) -> bool:
 	# The feet and the lip arrive from float32 positions.
@@ -54,14 +58,17 @@ static func _ledge_route(p:Vector3,lip:Vector3,inward:Vector3,shore:bool) -> Led
 	ledge.inward=inward
 	return ledge
 
-static func ledge_at(p:Vector3,desired:Vector3) -> Ledge:
+static func _grip_intent(dot:float,manual:bool) -> bool:
+	return dot>-.50 if manual else dot>=.55
+
+static func ledge_at(p:Vector3,desired:Vector3,manual:=false) -> Ledge:
 	if p.y<=Ground.SEA_LEVEL or not p.is_finite() or not desired.is_finite(): return null
 	var intent:=Vector3(desired.x,0.,desired.z).normalized()
-	if intent.is_zero_approx(): return null
+	if not manual and intent.is_zero_approx(): return null
 	if not on_island(p):
 		var radial:=Vector3(p.x,0.,p.z)
 		var inward:=-radial.normalized()
-		if radial.length()>Ground.RADIUS+LEDGE_REACH+.00001 or intent.dot(inward)<.55: return null
+		if radial.length()>Ground.RADIUS+LEDGE_REACH+.00001 or not _grip_intent(intent.dot(inward),manual): return null
 		var lip:=-inward*Ground.RADIUS
 		lip.y=Ground.height_at(lip.x,lip.z)
 		if not _ledge_height_ok(lip.y-p.y): return null
@@ -75,11 +82,40 @@ static func ledge_at(p:Vector3,desired:Vector3) -> Ledge:
 		var gap:=offset.length()
 		if gap<BODY_RADIUS-.001 or gap>LEDGE_REACH+.00001: continue
 		var inward:=offset/gap
-		if intent.dot(inward)<.55: continue
+		if not _grip_intent(intent.dot(inward),manual): continue
 		var lip:=Vector3(nearest.x,box.end.y,nearest.z)
 		var ledge:=_ledge_route(p,lip,inward,false)
 		if ledge: return ledge
 	return null
+
+# Sweep the protected push-off, using the full launch velocity as a
+# conservative headroom check. A held shoreline grip can launch out to sea.
+static func kick_clear(p:Vector3,inward:Vector3) -> bool:
+	if not p.is_finite() or p.y<=Ground.SEA_LEVEL or not inward.is_finite(): return false
+	if not inward.is_normalized() or absf(inward.y)>.001: return false
+	if on_island(p) and (floor_at(p,p.y+TOP_SLOP,BODY_RADIUS)>=p.y-.001 or rift_exit(p).y>p.y+.001):
+		return false
+	var target:=p+(Vector3.UP*KICK_RISE-inward*KICK_SPEED)*KICK_PUSH_TIME
+	var motion:=move_body(p,target,false)
+	return not motion.ceiling_hit and not motion.grounded and motion.p.distance_squared_to(target)<.000001
+
+# Only a touching leg can plant on a wall. A handhold has extra reach, and
+# the island rim itself is a recovery ledge, not another wall below it.
+static func kick_wall(p:Vector3,desired:Vector3) -> Vector3:
+	if not p.is_finite() or not desired.is_finite() or not on_island(p): return Vector3.ZERO
+	var best:=Vector3.ZERO
+	for box:AABB in Forts.BLOCKS:
+		if p.y>=box.end.y-TOP_SLOP or p.y+BODY_HEIGHT*.5<=box.position.y: continue
+		if not within(box,p,BODY_RADIUS+WALL_CONTACT_SLOP): continue
+		var nearest:=p.clamp(box.position,box.end)
+		var offset:=Vector3(nearest.x-p.x,0.,nearest.z-p.z)
+		var gap:=offset.length()
+		if absf(gap-BODY_RADIUS)>WALL_CONTACT_SLOP: continue
+		var inward:=offset/gap
+		# In a concave corner prefer the face we are trying to leave.
+		if best!=Vector3.ZERO and desired.dot(inward)>=desired.dot(best): continue
+		if kick_clear(p,inward): best=inward
+	return best
 
 static func on_island(p:Vector3) -> bool:
 	return p.x*p.x+p.z*p.z <= Ground.RADIUS*Ground.RADIUS

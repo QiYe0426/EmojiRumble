@@ -279,7 +279,11 @@ func _receive(client: Client, data: PackedByteArray) -> void:
 			client.reject("rate")
 			return
 		arena.room.receive_frame(data)
-	elif client.joined and op == Online.INPUT and data.size() == Online.INPUT_BYTES:
+	elif client.joined and op == Online.INPUT and data.size() == Protocol.INPUT_BYTES:
+		# v18 keeps held grab intent out of the action/ice tag word.
+		if data[Protocol.INPUT_GRAB_OFFSET] > 2:
+			client.reject("invalid")
+			return
 		arena.room.receive_frame(data)
 	elif client.joined and op == Online.BEGIN and data.size() == 6:
 		arena.start(client.id, data.decode_u32(2))

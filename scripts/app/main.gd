@@ -852,6 +852,7 @@ func set_mouse_capture(capture: bool) -> void:
 	camera_rig.reset_look()
 	if not capture:
 		input_ctrl.ranking_open = false
+		input_ctrl.clear_ledge_input()
 		input_ctrl.cancel_preview(self)
 		controls.held.clear()
 	if is_automated:
@@ -1019,7 +1020,20 @@ func activate(action: String) -> void:
 
 
 func _activate_parameterized(action: String) -> void:
-	if action.begins_with("kick:") and page == "lobby" and popup == "":
+	if popup in ["settings", "pause"] and action.get_slice(":", 0) in ["grab_mode", "ledge_mode"]:
+		var value := action.get_slice(":", 1)
+		if not value.is_valid_int():
+			return
+		var mode := value.to_int()
+		if action.begins_with("grab_mode:") and mode in LocalControls.GrabMode.values():
+			controls.grab_mode = mode
+		elif action.begins_with("ledge_mode:") and mode in LocalControls.LedgeMode.values():
+			controls.ledge_mode = mode
+		else:
+			return
+		if controls.save_to(settings_path) != OK:
+			status = "无法写入设置，改动仅本次有效"
+	elif action.begins_with("kick:") and page == "lobby" and popup == "":
 		var slot := action.get_slice(":", 1).to_int()
 		var token := action.get_slice(":", 2).to_int()
 		if token <= 0 or room.kick_token(slot) != token:
@@ -1066,6 +1080,21 @@ func _activate_parameterized(action: String) -> void:
 			game.pick_augment(me, aug_id)
 
 
+func _send_guest_input(dir: Vector3) -> void:
+	var caster := game.players[me]
+	if game.countdown <= 0. and popup == "" and game.winner < 0:
+		world_sync.remember_guest_input(caster, dir, input_ctrl.keys)
+	else:
+		world_sync.clear_guest_motion()
+	var buttons := input_ctrl.movement_buttons(controls)
+	var releasing_ice := (buttons & Game.SKILL_UP) != 0 and caster.skin == 3 and caster.cast_pending
+	if releasing_ice and camera_rig.ice_draw_clock >= 0.:
+		room.send_controls(dir, buttons, camera_rig.ice_draw_axis, throw_distance(), camera_rig.ice_draw_clock)
+		camera_rig.clear_ice_draw()
+	else:
+		room.send_controls(dir, buttons, Game.skill_axis(caster) if releasing_ice else crosshair_axis(), throw_distance())
+
+
 func _physics_process(dt: float) -> void:
 	if room.is_hextech() and page in ["game", "over"]:
 		_physics_process_hextech(dt)
@@ -1102,19 +1131,9 @@ func _physics_process(dt: float) -> void:
 	input_ctrl.commit_point(self)
 	var dir := input_ctrl.build_move_and_turn(self, dt)
 	if room.mode == Room.GUEST:
-		if game.countdown <= 0. and popup == "" and game.winner < 0:
-			world_sync.remember_guest_input(game.players[me], dir, input_ctrl.keys)
-		else:
-			world_sync.clear_guest_motion()
-		var caster := game.players[me]
-		var releasing_ice := (input_ctrl.keys & Game.SKILL_UP) != 0 and caster.skin == 3 and caster.cast_pending
-		if releasing_ice and camera_rig.ice_draw_clock >= 0.:
-			room.send_controls(dir, input_ctrl.keys, camera_rig.ice_draw_axis, throw_distance(), camera_rig.ice_draw_clock)
-			camera_rig.clear_ice_draw()
-		else:
-			room.send_controls(dir, input_ctrl.keys, Game.skill_axis(caster) if releasing_ice else crosshair_axis(), throw_distance())
+		_send_guest_input(dir)
 	else:
-		game.control(me, dir, input_ctrl.keys, crosshair_axis(), throw_distance())
+		game.control(me, dir, input_ctrl.movement_buttons(controls), crosshair_axis(), throw_distance())
 		game.tick(dt)
 		_net_frame += 1
 		if _net_frame % 2 == 0 or game.winner >= 0:
@@ -1164,17 +1183,7 @@ func _physics_process_hextech(dt: float) -> void:
 		input_ctrl.process_skill_input(self, game.players[me])
 		input_ctrl.commit_point(self)
 		var dir := input_ctrl.build_move_and_turn(self, dt)
-		if game.countdown <= 0. and popup == "" and game.winner < 0:
-			world_sync.remember_guest_input(game.players[me], dir, input_ctrl.keys)
-		else:
-			world_sync.clear_guest_motion()
-		var caster := game.players[me]
-		var releasing_ice := (input_ctrl.keys & Game.SKILL_UP) != 0 and caster.skin == 3 and caster.cast_pending
-		if releasing_ice and camera_rig.ice_draw_clock >= 0.:
-			room.send_controls(dir, input_ctrl.keys, camera_rig.ice_draw_axis, throw_distance(), camera_rig.ice_draw_clock)
-			camera_rig.clear_ice_draw()
-		else:
-			room.send_controls(dir, input_ctrl.keys, Game.skill_axis(caster) if releasing_ice else crosshair_axis(), throw_distance())
+		_send_guest_input(dir)
 		input_ctrl.keys = 0
 		var count := ceili(game.countdown)
 		if count < _count:
@@ -1227,7 +1236,7 @@ func _physics_process_hextech(dt: float) -> void:
 		input_ctrl.process_skill_input(self, game.players[me])
 		input_ctrl.commit_point(self)
 		var dir := input_ctrl.build_move_and_turn(self, dt)
-		room.tournament.control(me, dir, input_ctrl.keys, crosshair_axis(), throw_distance())
+		room.tournament.control(me, dir, input_ctrl.movement_buttons(controls), crosshair_axis(), throw_distance())
 	input_ctrl.keys = 0
 	room.step_hextech(dt, false)
 	if room.hex_stage in [HexTournament.Stage.FIGHT, HexTournament.Stage.FINISHED]:

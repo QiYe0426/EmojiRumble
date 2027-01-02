@@ -28,7 +28,8 @@ static func nearest(game, f: Fighter, max_dist: float, facing_bias: float) -> in
 
 static func think(game, f: Fighter, dt: float) -> void:
 	if f.ledge != 0:
-		f.desired = f.facing
+		if f.ledge == 1:
+			game.control(f.id, f.facing, game.JUMP, f.facing)
 		return
 	f.bot_special -= dt
 	if f.target >= 0 and (game.players[f.target].stealth > 0.0 or not game.visible_to(f, game.players[f.target].p)):

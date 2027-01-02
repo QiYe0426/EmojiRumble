@@ -1,5 +1,5 @@
 extends RefCounted
-## Binary serializer, deserializer, and strict validator for protocol v17.
+## Binary serializer, deserializer, and strict validator for protocol v18.
 ## Supports sparse arena active_mask (parallel Hextech arenas), unlimited
 ## Demolitionist bombs, Hextech tournament state sync, and augment loadouts.
 
@@ -49,7 +49,7 @@ static func pack_snapshot(game: Game, sweep_id: int) -> PackedByteArray:
 	w.f16(game.sweep_left)
 	w.f16(game.draft_left)
 
-	# --- Active Fighters (only seats set in active_mask, 178 bytes each) ---
+	# --- Active Fighters (183 bytes each + 1 while touching or kicking) ---
 	for slot in Game.MAX_SEATS:
 		if mask & (1 << slot):
 			_write_fighter(w, game.players[slot])
@@ -129,11 +129,12 @@ static func _write_fighter(w: ByteStream.Writer, f: Game.Fighter) -> void:
 		| (int(f.bolt > 0.0) << 11)
 		| (int(f.ice_cracked) << 12)
 		| (int(f.vortex_cycle) << 13)
+		| (int(f.wall_kick_used) << 14)
 	)
 	w.u16(flags)
 	w.u8((f.strike_kind & 3) | ((f.combo & 3) << 2) | ((f.cast_hits & 15) << 4))
 
-	# Timers & strike geometry (66B)
+	# Timers & strike geometry (68B)
 	w.f32(f.strike_reach)
 	w.f32(f.travel)
 	w.f16(f.dead)
@@ -171,7 +172,7 @@ static func _write_fighter(w: ByteStream.Writer, f: Game.Fighter) -> void:
 	w.half_vec3(f.reaction_dir)
 	w.half_vec3(f.ko_dir)
 	w.half_vec3(f.ko_start)
-	w.half_vec3(f.ledge_top)
+	w.half_vec3(f.ledge_top if f.ledge else Vector3.ZERO)
 	w.vec3(f.impact_dir)
 	w.half_vec3(f.pull_vector)
 	w.half_vec3(f.strike_offset)
@@ -188,6 +189,16 @@ static func _write_fighter(w: ByteStream.Writer, f: Game.Fighter) -> void:
 	w.f16(f.ice_charge)
 	w.u8(f.ice_steps)
 	w.u8(f.blink_serial)
+
+	# 60 Hz clocks for the guest's kick cue, hang warning and movement preview.
+	var touch_ticks := roundi(f.wall_touch * 60.0)
+	var push_ticks := roundi(f.kick_push * 60.0)
+	w.u8(touch_ticks)
+	w.u8(roundi(f.hang_elapsed * 60.0))
+	w.u8(push_ticks)
+	if touch_ticks or push_ticks:
+		# Independent of aim. A full circle in 256 steps keeps axes exact.
+		w.u8(roundi(atan2(f.wall_inward.z, f.wall_inward.x) * 256.0 / TAU) & 255)
 
 
 static func _parse_snapshot(data: PackedByteArray) -> Dictionary:
@@ -403,6 +414,13 @@ static func _read_fighter_dict(r: ByteStream.Reader, slot: int, count: int) -> D
 	var ice_charge := r.f16()
 	var ice_steps := r.u8()
 	var blink_serial := r.u8()
+	var wall_touch := r.u8() / 60.0
+	var hang_elapsed := r.u8() / 60.0
+	var kick_push := r.u8() / 60.0
+	var wall_inward := Vector3.ZERO
+	if wall_touch > 0.0 or kick_push > 0.0:
+		var angle := r.u8() * TAU / 256.0
+		wall_inward = Vector3(cos(angle), 0.0, sin(angle))
 
 	if not r.ok or pitch_raw == -32768 or not HeroRegistry.valid_id(skin):
 		return {}
@@ -411,6 +429,8 @@ static func _read_fighter_dict(r: ByteStream.Reader, slot: int, count: int) -> D
 	if carried_by_plus == slot + 1 or carrying_plus == slot + 1:
 		return {}
 	if reaction_plus > HeroRegistry.count() or ledge > 2 or (meta & 3) > 2:
+		return {}
+	if wall_touch > Game.WALL_WINDOW or hang_elapsed > Game.HANG_LIMIT or kick_push > Game.KICK_PUSH_TIME:
 		return {}
 	if devil_energy > Game.VORTEX_COST or vortex_left < 0.0 or vortex_left > Game.VORTEX_DURATION + 0.05:
 		return {}
@@ -434,6 +454,7 @@ static func _read_fighter_dict(r: ByteStream.Reader, slot: int, count: int) -> D
 		"held": held_plus - 1, "carried_by": carried_by_plus - 1,
 		"carrying": carrying_plus - 1, "ice_thrower": ice_thrower_plus - 1,
 		"reaction_skin": reaction_plus - 1, "ledge": ledge,
+		"wall_touch": wall_touch, "hang_elapsed": hang_elapsed, "kick_push": kick_push, "wall_inward": wall_inward,
 		"flags": flags, "meta": meta,
 		"strike_reach": strike_reach, "travel": travel,
 		"dead": dead, "shield": shield, "dash": dash, "cooldown": cooldown,
@@ -511,6 +532,10 @@ static func apply_snapshot(game: Game, data: PackedByteArray, sweep_id_in: int, 
 		f.ice_thrower = d.ice_thrower
 		f.reaction_skin = d.reaction_skin
 		f.ledge = d.ledge
+		f.wall_touch = d.wall_touch
+		f.hang_elapsed = d.hang_elapsed
+		f.kick_push = d.kick_push
+		f.wall_inward = d.wall_inward
 		var fl: int = d.flags
 		f.grounded = bool(fl & 1)
 		f.human = bool(fl & 2)
@@ -526,6 +551,7 @@ static func apply_snapshot(game: Game, data: PackedByteArray, sweep_id_in: int, 
 		f.bolt = 1.0 if fl & 2048 else 0.0
 		f.ice_cracked = bool(fl & 4096)
 		f.vortex_cycle = bool(fl & 8192)
+		f.wall_kick_used = bool(fl & 16384)
 		var m: int = d.meta
 		f.strike_kind = m & 3
 		f.combo = (m >> 2) & 3

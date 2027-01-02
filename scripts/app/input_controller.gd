@@ -26,17 +26,26 @@ var binding_candidate := 0
 
 var _picked_skill := 0
 var _picked_point := Vector3.ZERO
+var _move_axes := Vector2.INF
+var _move_world := Vector3.ZERO
+var _vault_pressed := false
+var _drop_held := false
 
 
 func reset_combat(w) -> void:
-	choosing_storm = false
-	_picked_skill = 0
+	clear_focus_state()
 	step_spot = Vector3.INF
-	ranking_open = false
 	cancel_preview(w)
 
 
+func clear_ledge_input() -> void:
+	_move_axes = Vector2.INF
+	_vault_pressed = false
+	_drop_held = false
+
+
 func clear_focus_state() -> void:
+	clear_ledge_input()
 	choosing_storm = false
 	_picked_skill = 0
 	ranking_open = false
@@ -155,7 +164,18 @@ func handle_input(w, event: InputEvent) -> void:
 				w.cycle_spectate(-1)
 		return
 	if (event is InputEventKey and not event.echo) or event is InputEventMouseButton:
-		match w.controls.input_action(event):
+		var action: String = w.controls.input_action(event)
+		match action:
+			"forward", "left", "right", "backward":
+				# A release and a fresh press can arrive in one physics step.
+				_move_axes = Vector2.INF
+				# An approach key held through contact must not climb or drop.
+				if w.controls.ledge_mode == LocalControls.LedgeMode.SEPARATE:
+					var hanging: bool = w.game.players[w.me].ledge == 1
+					if action == "forward" and event.pressed and hanging:
+						_vault_pressed = true
+					elif action == "backward":
+						_drop_held = event.pressed and hanging
 			"punch": keys |= Game.DOWN if event.pressed else Game.UP
 			"dash": keys |= Game.DASH
 			"jump": keys |= Game.JUMP
@@ -370,8 +390,20 @@ func update_preview(w, f: Game.Fighter, axis: Vector3) -> void:
 	preview_targets = mask
 
 
+func movement_buttons(controls: LocalControls) -> int:
+	# Held flags travel with movement, separate from one-shot button edges
+	# and from the point-encoded skill commands.
+	match controls.grab_mode:
+		LocalControls.GrabMode.MANUAL:
+			return keys | (Game.MANUAL_GRAB if controls.down("grab_edge") else Game.NO_GRAB)
+		LocalControls.GrabMode.OFF:
+			return keys | Game.NO_GRAB
+	return keys
+
+
 func build_move_and_turn(w, dt: float) -> Vector3:
 	if w.popup != "":
+		clear_ledge_input()
 		return Vector3.ZERO
 	var steer := float(w.controls.down("turn_right")) - float(w.controls.down("turn_left"))
 	var tilt := float(w.controls.down("tilt_down")) - float(w.controls.down("tilt_up"))
@@ -379,6 +411,31 @@ func build_move_and_turn(w, dt: float) -> Vector3:
 		w.camera_rig.request_turn(w, Vector2(steer * 3.65, tilt * 1.9) * dt)
 	w.camera_rig.advance_ice_look(w, dt)
 	var side := float(w.controls.down("right")) - float(w.controls.down("left"))
+	var fighter: Game.Fighter = w.game.players[w.me]
+	if w.controls.ledge_mode == LocalControls.LedgeMode.SEPARATE and fighter.ledge == 1:
+		# Both profiles feed the same simulation and ordered network actions.
+		# Use the wall normal, independent of camera orbit. Jump wins a tie.
+		var vault := _vault_pressed
+		_vault_pressed = false
+		var inward := fighter.facing.normalized()
+		if keys & Game.JUMP:
+			return (-inward + inward.cross(Vector3.UP) * side).normalized()
+		if vault:
+			keys |= Game.JUMP
+			return Vector3.ZERO
+		return -inward if _drop_held and w.controls.down("backward") else Vector3.ZERO
+	_vault_pressed = false
+	_drop_held = false
+	if w.controls.ledge_mode == LocalControls.LedgeMode.SEPARATE and fighter.ledge == 2:
+		# A later direction change cannot reinterpret a dedicated vault.
+		return Vector3.ZERO
 	var ahead := float(w.controls.down("forward")) - float(w.controls.down("backward"))
+	# Turning the camera to watch an opponent must not turn a held approach
+	# into a request to drop. A new movement chord uses the current camera.
+	var axes := Vector2(side, ahead)
+	if fighter.ledge != 0 and axes == _move_axes:
+		return _move_world
+	_move_axes = axes
 	var forward: Vector3 = w.view_forward()
-	return (forward * ahead + forward.cross(Vector3.UP) * side).normalized()
+	_move_world = (forward * ahead + forward.cross(Vector3.UP) * side).normalized()
+	return _move_world

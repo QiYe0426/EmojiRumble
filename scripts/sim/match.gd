@@ -47,6 +47,10 @@ const SLAM_RADIUS := 3.85
 const DIVE_WINDUP := 0.23
 const DIVE_RECOVERY := 0.34
 const WALL_STUN_BONUS := 1.0
+const HANG_LIMIT := 2.0
+const WALL_WINDOW := 0.10
+const KICK_PUSH_TIME := Cover.KICK_PUSH_TIME
+const VAULT_CORRECTION := 0.05
 const BLEED_TIME := RageHero.BLEED_TIME
 const HUNT_TIME := RageHero.HUNT_TIME
 const HUNT_FINISH := RageHero.HUNT_FINISH
@@ -105,6 +109,9 @@ const SKILL_UP := 128
 const THROW_BTN := 512
 const DIVE := 1024
 const CANCEL := 2048
+# Held grab preference, separate from the low 16 bits of action/aim tags.
+const NO_GRAB := 1 << 16
+const MANUAL_GRAB := 1 << 17
 const THROW_DOT := 0.65
 
 # Legacy convenience tables (single truth lives in HeroRegistry; use hero(id) for new code)
@@ -815,7 +822,7 @@ func ice_step(id: int, point: Vector3, upper: bool) -> bool:
 	f.v = Vector3.ZERO
 	f.dash = 0.0
 	f.recoil_velocity = Vector3.ZERO
-	f.grounded = true
+	f.restore_footing()
 	f.ice_steps -= 1
 	f.blink_serial = (f.blink_serial + 1) & 255
 	f.skill_buffer = 0.0
@@ -1010,6 +1017,7 @@ func control(id: int, dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, 
 	if buttons & CANCEL:
 		cancel_inputs(f)
 		return
+	f.grab_input = buttons & (NO_GRAB | MANUAL_GRAB)
 	if buttons & UP and f.holding:
 		f.holding = false
 		f.release_buffered = f.charge_armed and f.charging and hard_controlled(f)
@@ -1030,7 +1038,8 @@ func control(id: int, dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, 
 	if f.ledge != 0:
 		f.desired = flat(dir).limit_length(1.0)
 		if f.ledge == 1 and buttons & JUMP:
-			f.jump_buffer = 0.17
+			f.wall_jump_pressed = true
+			f.wall_jump_dir = f.desired
 		return
 	var h := f.hero()
 	if buttons & SKILL and h.can_counter_cast(f) and f.skill_cd <= 0.0 and countdown <= 0.0 \
@@ -1061,6 +1070,8 @@ func control(id: int, dir: Vector3, buttons: int, look: Vector3 = Vector3.ZERO, 
 		f.item_buffer = 0.18
 	if buttons & JUMP:
 		f.jump_buffer = 0.17
+		f.wall_jump_pressed = true
+		f.wall_jump_dir = f.desired
 	if buttons & DASH and f.cooldown <= 0.16:
 		f.dash_buffer = 0.19
 		f.dash_steer = f.desired.normalized() if f.desired.length_squared() > 0.01 else f.aim
@@ -1081,6 +1092,8 @@ func _immediate(f: Fighter) -> void:
 		f.item_buffer = 0.0
 		_use_item(f)
 	if f.dash_buffer > 0.0 and f.cooldown <= 0.0:
+		f.wall_touch = 0.0
+		f.kick_push = 0.0
 		f.dash_buffer = 0.0
 		f.cancel_dive()
 		f.dash_dir = f.dash_steer
@@ -1110,6 +1123,8 @@ func _counter_cast(f: Fighter) -> void:
 
 func _special(f: Fighter) -> void:
 	var h := f.hero()
+	f.wall_touch = 0.0
+	f.kick_push = 0.0
 	if h.on_special_press(self, f):
 		return
 	set_reaction(f)
@@ -1198,6 +1213,7 @@ func _punch_input(f: Fighter, dt: float) -> void:
 
 func _advance_control(f: Fighter, dt: float) -> void:
 	f.ledge_lock = _remaining(f.ledge_lock, dt)
+	f.kick_push = _remaining(f.kick_push, dt)
 	f.stun = _remaining(f.stun, dt)
 	f.wall_stun = _remaining(f.wall_stun, dt)
 	f.bleeding = _remaining(f.bleeding, dt)
@@ -1240,23 +1256,77 @@ func _advance_control(f: Fighter, dt: float) -> void:
 static func release_ledge(f: Fighter) -> void:
 	f.ledge = 0
 	f.ledge_lock = 0.30
+	f.ledge_top = Vector3.ZERO
+	f.ledge_start = Vector3.ZERO
+	f.ledge_time = 0.0
+	f.release_delay = 0.0
+	f.release_blocked = false
+	f.wall_jump_pressed = false
+	f.wall_touch = 0.0
 	f.jump_buffer = 0.0
 	f.v = Vector3.ZERO
 
 
+static func _wall_ready(f: Fighter) -> bool:
+	return not f.grounded and f.v.y <= 0.0 and f.ledge_lock <= 0.0 and not hard_controlled(f) \
+		and f.dash <= 0.0 and not f.diving and f.dive_windup <= 0.0 and f.carrying < 0 and f.carried_by < 0 \
+		and f.ice_flight <= 0.0 and not f.rift_record and f.cast <= 0.0 and f.fist <= 0.0 \
+		and not f.charge_armed and not f.punch_pending and f.hitstop <= 0.0 and f.pull_step <= 0.0
+
+
+static func _outward(dir: Vector3, inward: Vector3) -> bool:
+	return dir.length_squared() >= 0.04 and dir.normalized().dot(inward) <= -0.5
+
+
+func _kick(f: Fighter, inward: Vector3, dir: Vector3) -> bool:
+	if f.wall_kick_used or not Cover.kick_clear(f.p, inward):
+		return false
+	release_ledge(f)
+	f.wall_kick_used = true
+	f.wall_inward = inward
+	f.kick_push = KICK_PUSH_TIME
+	f.grace = 0.0
+	f.recoil_velocity = Vector3.ZERO
+	f.v = Vector3.UP * Cover.KICK_RISE + (dir.slide(inward) - inward) * Cover.KICK_SPEED
+	emit_cue(STEP, f.p, f.id, f.jumps)
+	return true
+
+
+# Only a fresh press can use a wall. Air jumps still use the ordinary buffer.
+func _try_wall_jump(f: Fighter) -> void:
+	if not f.wall_jump_pressed:
+		return
+	f.wall_jump_pressed = false
+	if f.wall_kick_used or not _wall_ready(f) or f.dive_buffer > 0.0:
+		return
+	var direction := f.wall_jump_dir if f.wall_jump_dir.length_squared() >= 0.04 else f.desired
+	var inward := Cover.kick_wall(f.p, direction)
+	if inward == Vector3.ZERO and f.wall_touch > 0.0:
+		inward = f.wall_inward
+	if _outward(f.wall_jump_dir, inward):
+		_kick(f, inward, f.wall_jump_dir)
+	elif _outward(f.desired, inward):
+		_kick(f, inward, f.desired)
+
+
 func _grab_ledge(f: Fighter) -> void:
-	if f.ledge_lock > 0.0 or f.v.y > 0.0 or f.desired.length_squared() < 0.04 or hard_controlled(f):
+	if not _wall_ready(f):
+		f.wall_touch = 0.0
 		return
-	if f.dash > 0.0 or f.diving or f.carrying >= 0 or f.ice_flight > 0.0 or f.rift_record or f.cast > 0.0 or f.fist > 0.0 or f.charge_armed:
+	if not f.wall_kick_used:
+		var inward := Cover.kick_wall(f.p, f.desired)
+		if inward != Vector3.ZERO:
+			f.wall_inward = inward
+			f.wall_touch = WALL_WINDOW
+	var manual := f.grab_input == MANUAL_GRAB
+	if f.grab_input & NO_GRAB or f.hang_elapsed >= HANG_LIMIT or (not manual and f.desired.length_squared() < 0.04):
 		return
-	var grip := Cover.ledge_at(f.p, f.desired)
+	var grip := Cover.ledge_at(f.p, f.desired, manual)
 	if not grip or f.v.dot(grip.inward) < -2.0:
 		return
 	var direction := f.desired
-	var jump := f.jump_buffer
 	f.clear_buffers()
 	f.desired = direction
-	f.jump_buffer = jump
 	f.facing = grip.inward
 	f.attack_pitch = 0.0
 	f.v = Vector3.ZERO
@@ -1273,17 +1343,31 @@ func _grab_ledge(f: Fighter) -> void:
 
 func _climb(f: Fighter, dt: float) -> void:
 	if f.ledge == 1:
-		var push := f.desired.dot(f.facing)
-		if push < -0.35:
-			release_ledge(f)
-			f.v = -f.facing * 2.0 + Vector3.DOWN * 2.0
+		var away := _outward(f.desired, f.facing)
+		if f.desired.length_squared() < 0.04:
+			f.release_blocked = false
+		if f.wall_jump_pressed:
+			f.wall_jump_pressed = false
+			# A movement heartbeat may follow a press in the same server tick.
+			if away or _outward(f.wall_jump_dir, f.facing):
+				if _kick(f, f.facing, f.desired if away else f.wall_jump_dir):
+					return
+				f.release_blocked = true
+			else:
+				f.ledge = 2
+				f.ledge_time = 0.0
+		if f.ledge == 1:
+			f.release_delay = f.release_delay + dt if away and not f.release_blocked else 0.0
+			f.hang_elapsed = minf(HANG_LIMIT, f.hang_elapsed + dt)
+			if f.release_delay + 0.00001 >= WALL_WINDOW or f.hang_elapsed + 0.00001 >= HANG_LIMIT:
+				if f.hang_elapsed + 0.00001 >= HANG_LIMIT:
+					f.hang_elapsed = HANG_LIMIT
+				release_ledge(f)
+				f.v = -f.facing * 2.0 + Vector3.DOWN * 2.0
 			return
-		f.ledge_time = f.ledge_time + dt if push >= 0.55 else 0.0
-		if f.jump_buffer <= 0.0 and f.ledge_time + 0.00001 < 0.25:
+	elif f.ledge_time <= VAULT_CORRECTION + 0.00001 and _outward(f.desired, f.facing):
+		if _kick(f, f.facing, f.desired):
 			return
-		f.jump_buffer = 0.0
-		f.ledge = 2
-		f.ledge_time = 0.0
 	f.ledge_time += dt
 	var crest := f.ledge_top + Vector3.UP * Cover.LEDGE_CLEARANCE
 	var rise := crest.y - f.ledge_start.y
@@ -1299,9 +1383,7 @@ func _climb(f: Fighter, dt: float) -> void:
 	if f.ledge_time >= lift + 0.15:
 		f.p = f.ledge_top
 		release_ledge(f)
-		f.grounded = true
-		f.grace = 0.11
-		f.jumps = f.stats.max_jumps
+		f.restore_footing()
 
 
 func _walk(f: Fighter, dt: float) -> void:
@@ -1337,8 +1419,10 @@ func _walk(f: Fighter, dt: float) -> void:
 	if f.ledge != 0:
 		if not hard_controlled(f):
 			_climb(f, dt)
-			return
-		release_ledge(f)
+			if f.kick_push <= 0.0:
+				return
+		else:
+			release_ledge(f)
 	if f.cast > 0.0 and f.charge_armed and f.holding and not hard_controlled(f):
 		_build_charge(f, dt)
 	var h := f.hero()
@@ -1375,6 +1459,8 @@ func _walk(f: Fighter, dt: float) -> void:
 			_special(f)
 			if f.skin == HeroRegistry.Id.ICE and f.cast_pending:
 				h.on_cast_tick(self, f, dt)
+		_try_wall_jump(f)
+		f.wall_touch = _remaining(f.wall_touch, dt)
 		if f.jump_buffer > 0.0 and f.jumps > 0 and f.cast <= 0.0:
 			f.cancel_dive()
 			f.v.y = f.stats.jump_impulse if f.jumps == f.stats.max_jumps else f.stats.air_jump_impulse
@@ -1390,6 +1476,8 @@ func _walk(f: Fighter, dt: float) -> void:
 			f.dive_buffer = 0.0
 			f.jab_buffer = 0.0
 			f.diving = true
+			f.wall_touch = 0.0
+			f.kick_push = 0.0
 			f.dive_windup = DIVE_WINDUP
 			f.dive_power = clampf(elev / 4.0, 0.0, 1.0)
 			f.dash = 0.0
@@ -1420,6 +1508,8 @@ func _walk(f: Fighter, dt: float) -> void:
 			if f.dash_followup > 0.0:
 				horizontal = horizontal.limit_length(speed * 1.12)
 			var velocity := horizontal.move_toward(desired, 42.0 * dt) if f.lunge > 0.06 else steer_velocity(horizontal, desired, f.grounded, dt)
+			if f.kick_push > 0.0:
+				velocity = velocity.slide(f.wall_inward) - f.wall_inward * Cover.KICK_SPEED
 			f.v = velocity + Vector3.UP * f.v.y
 		if not f.diving and f.cast <= 0.0:
 			_punch_input(f, dt)
@@ -1456,8 +1546,7 @@ func _walk(f: Fighter, dt: float) -> void:
 			f.v = f.v.slide(motion.wall_normal)
 	if f.grounded:
 		f.v.y = 0.0
-		f.grace = 0.11
-		f.jumps = f.stats.max_jumps
+		f.restore_footing()
 		if f.diving:
 			combat.slam(f)
 		if not _on_pad(f.p, PAD_RADIUS):
@@ -1476,6 +1565,8 @@ func _walk(f: Fighter, dt: float) -> void:
 			knock_out(f)
 		elif not pulled and not motion.ceiling_hit:
 			_grab_ledge(f)
+		else:
+			f.wall_touch = 0.0
 	if f.ice_flight > 0.0:
 		combat.check_flight(f, prev, dt)
 
@@ -1816,13 +1907,13 @@ func _spawn(f: Fighter, a: float) -> void:
 	f.attacker = -1
 	f.last_hit = 0.0
 	f.hit_path.clear()
-	f.jumps = f.stats.max_jumps
-	f.grounded = true
+	f.restore_footing()
 	f.ledge = 0
 	f.ledge_top = Vector3.ZERO
 	f.ledge_start = Vector3.ZERO
 	f.ledge_time = 0.0
 	f.ledge_lock = 0.0
+	f.grab_input = 0
 	f.grace = 0.10
 	f.dash = 0.0
 	f.cooldown = 0.0
@@ -1967,6 +2058,7 @@ func tick(dt: float) -> void:
 		if not f.human and f.frozen <= 0.0 and f.pull_left <= 0.0 and f.paralysis <= 0.0:
 			BotAI.think(self, f, dt)
 		_walk(f, dt)
+		f.wall_jump_pressed = false
 		if winner >= 0:
 			return
 	_separate()

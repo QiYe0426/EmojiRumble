@@ -346,8 +346,35 @@ func _slot_status(ui, game: Game, f: Game.Fighter, status: String) -> void:
 		ui.text("中毒  +7%", Vector2(166, 303), 24, Color("c6ff34"), 6, INK, true)
 	if f.ledge != 0:
 		if f.ledge == 1:
-			ui.box(Vector2(720, 650), Vector2(294, 46), INK, 20, 2, AQUA)
-			ui.fitted("%s 上拉  ·  反向松手" % root.controls.primary("jump"), Vector2(720, 650), 266, 22, AQUA)
+			var controls: LocalControls = root.controls
+			var jump := controls.primary("jump")
+			var separate := controls.ledge_mode == LocalControls.LedgeMode.SEPARATE
+			var left := maxf(0., Game.HANG_LIMIT - f.hang_elapsed)
+			var tone := LEMON if left <= .4 else AQUA
+			var hint := "%s 翻越" % jump
+			if separate:
+				hint = ("松开再按 %s 翻越" if controls.down("forward") else "%s 翻越") % controls.primary("forward")
+			if f.wall_kick_used:
+				hint += "  ·  蹬墙已用"
+			elif Game.Cover.kick_clear(f.p, f.facing):
+				if separate:
+					hint += "  ·  %s 蹬墙（%s/%s 斜蹬）" % [jump, controls.primary("left"), controls.primary("right")]
+				else:
+					hint += "  ·  向外 + %s 蹬墙" % jump
+			hint += "  ·  按住 %s 松手" % controls.primary("backward") if separate else "  ·  按住向外松手"
+			ui.box(Vector2(720, 646), Vector2(552, 60), INK, 20, 2, tone)
+			ui.fitted(hint, Vector2(720, 638), 516, 21, tone)
+			ui.box(Vector2(720, 661), Vector2(500, 6), Color("365573"), 3)
+			var width := 500. * clampf(left / Game.HANG_LIMIT, 0., 1.)
+			if width > 0.:
+				ui.box(Vector2(470 + width * .5, 661), Vector2(width, 6), tone, 3)
+			if left <= .4:
+				ui.text("即将滑落", Vector2(720, 596), 22, LEMON, 5, INK, true)
+		return
+	if f.wall_touch > 0. and not f.wall_kick_used and not f.charging and not Game.hard_controlled(f):
+		var cue := Vector2(720, 650)
+		ui.box(cue, Vector2(264, 46), INK, 20, 2, AQUA)
+		ui.fitted("向外 + %s 蹬墙跳" % root.controls.primary("jump"), cue, 238, 22, AQUA)
 		return
 	if status != "" or f.stun > 0 or f.cast > 0.065 or f.cast_pending or f.diving or f.dive_recovery > 0:
 		return
@@ -963,7 +990,7 @@ func _draw_banners_and_pops(ui, game: Game, f: Game.Fighter, id: int, cam: Camer
 		ui.text(b.text, anchor, 21 + roundi(10 * exp(-age * 11)), col, 5, Color(INK, col.a), true)
 	if not spectating and f.dead <= 0. and game.winner < 0 and game.countdown <= 0. and root.popup == "":
 		_crosshair(ui, f, compact_sight)
-	if spectating or game.clock < dur - 4.5 or f.ledge != 0 or f.charging or f.carrying >= 0 or f.cast_pending or f.dead > 0 or game.nearby_ice(f, true):
+	if spectating or game.clock < dur - 4.5 or f.ledge != 0 or f.wall_touch > 0. or f.charging or f.carrying >= 0 or f.cast_pending or f.dead > 0 or game.nearby_ice(f, true):
 		return
 	ui.box(Vector2(720, 646), Vector2(668, 42), Color(0.04, 0.11, 0.23, 0.87), 20)
 	var controls: LocalControls = root.controls

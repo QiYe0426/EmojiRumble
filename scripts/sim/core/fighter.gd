@@ -50,6 +50,16 @@ var ledge_top := Vector3.ZERO
 var ledge_start := Vector3.ZERO
 var ledge_time := 0.0
 var ledge_lock := 0.0
+var grab_input := 0
+var hang_elapsed := 0.0
+var release_delay := 0.0
+var release_blocked := false
+var wall_kick_used := false
+var wall_touch := 0.0
+var wall_inward := Vector3.ZERO
+var kick_push := 0.0
+var wall_jump_pressed := false
+var wall_jump_dir := Vector3.ZERO
 
 # Match scoring & KO tracking
 var hp := 0
@@ -249,8 +259,26 @@ func clear_ice_sights() -> void:
 	ice_snapshot = null
 
 
+func restore_footing() -> void:
+	grounded = true
+	jumps = stats.max_jumps
+	grace = 0.11
+	wall_kick_used = false
+	hang_elapsed = 0.0
+	wall_touch = 0.0
+	wall_inward = Vector3.ZERO
+	kick_push = 0.0
+	wall_jump_pressed = false
+	release_delay = 0.0
+	release_blocked = false
+
+
 func clear_buffers() -> void:
 	desired = Vector3.ZERO
+	grab_input = 0
+	wall_jump_pressed = false
+	wall_touch = 0.0
+	kick_push = 0.0
 	if not charge_armed:
 		holding = false
 	jab_buffer = 0.0
