@@ -27,6 +27,7 @@ var _ice_frame := false
 var _reacted := false
 var _thaw:SkillReaction.Thaw
 var _foot_planted := false
+var _wall_cue: MeshInstance3D
 
 # Per-frame scratchpad shared across pose sub-methods (allocated once per actor).
 class PoseState:
@@ -614,6 +615,7 @@ func _ground_slope() -> Vector3:
 
 
 func reset_reaction() -> void:
+	reset_wall_pose()
 	_ice_frame=false
 	_thaw=null
 	_held_pose=false
@@ -1127,7 +1129,111 @@ func _apply_action_overlays(pose: PoseInput) -> void:
 		wall_stun, s.charging and _last_skin == 3)
 
 
-func grip_ledge(top:Vector3,inward:Vector3,velocity:Vector3) -> void:
+func _make_wall_cue() -> MeshInstance3D:
+	# A double chevron by the feet stays legible against both sand and stone.
+	var marker := MeshInstance3D.new()
+	marker.name = "WallCue"
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.vertex_color_use_as_albedo = true
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var mesh := ImmediateMesh.new()
+	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES, mat)
+	for y: float in [-.08, .08]:
+		for s: float in [-1., 1.]:
+			for border in [true, false]:
+				var h := .062 if border else .036
+				var x := (.21 if border else .18) * s
+				var z := .0 if border else .006
+				var tip := Vector3(0., y + .061, z)
+				var end := Vector3(x, y - .051, z)
+				mesh.surface_set_color(Color("112447") if border else Color("47ffe2"))
+				for point in [tip + Vector3.UP*h, end + Vector3.UP*h, end - Vector3.UP*h,
+						tip + Vector3.UP*h, end - Vector3.UP*h, tip - Vector3.UP*h]:
+					mesh.surface_add_vertex(point)
+	mesh.surface_end()
+	marker.mesh = mesh
+	marker.material_override = mat
+	marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(marker)
+	return marker
+
+
+func reset_wall_pose() -> void:
+	if model:
+		model.reset_wall()
+	if _wall_cue:
+		_wall_cue.hide()
+
+
+func wall_pose(f: Rules.Fighter, local: bool) -> void:
+	var inward := f.wall_inward
+	var touch := f.wall_touch
+	var push := f.kick_push
+	var show_cue := local and touch > 0.0
+	if show_cue and not _wall_cue:
+		_wall_cue = _make_wall_cue()
+	if _wall_cue:
+		_wall_cue.visible = show_cue
+		if show_cue:
+			var right := Rules.flat(get_viewport().get_camera_3d().global_basis.x).normalized()
+			var offset := right if right.dot(inward) <= 0. else -right
+			_wall_cue.position = Vector3.UP * .82 + offset * 1.09 - inward * .16
+	var lip := Vector3.ZERO
+	if f.ledge > 0:
+		grip_ledge(f.ledge_top, f.facing, f.v, f.stats.body_scale)
+		lip = f.ledge_top - f.facing * Rules.Cover.LEDGE_STEP
+		lip = _rig.basis.transposed() * (lip - position) / f.stats.body_scale
+	else:
+		if not f.grounded and model.clip == &"Jump" and f.ledge_lock <= 0. and f.dash <= 0.:
+			_approach_wall(f.stats.body_scale)
+		if (touch > 0. or push > 0.) and not inward.is_zero_approx():
+			_brace_foot(inward, touch, push)
+	model.blend_wall(_rig.rotation.y, lip)
+
+
+func _approach_wall(size: float) -> void:
+	# The forward swing of Jump reaches past the collision capsule. Raise
+	# the palms along solid faces before the catch, without reserving a grab.
+	for box: AABB in Rules.Cover.Forts.BLOCKS:
+		if not Rules.Cover.within(box, position, 1.3 * size):
+			continue
+		var rise := (box.end.y - position.y) / size
+		var overlap := smoothstep(.0, .76, rise) * smoothstep(.0, .58, 1.75 - (box.position.y - position.y) / size)
+		if overlap <= 0.:
+			continue
+		var offset := Rules.flat(position.clamp(box.position, box.end) - position) / size
+		var normal := _rig.basis.transposed() * offset.normalized()
+		var near := (1. - smoothstep(.54, 1.3, offset.length())) * smoothstep(.1, .8, normal.z) * overlap
+		if near <= 0.:
+			continue
+		_head.position -= normal * (.21 * near)
+		_head.rotate_x(-.14 * near)
+		for i in 2:
+			var hand := _fists[i]
+			var side := -1. if i == 0 else 1.
+			var target := normal * (offset.length() - .215) + Vector3.UP.cross(normal) * side * .57
+			target.y = clampf(rise - .23, .75, 1.29) + side * .06
+			hand.position = hand.position.lerp(target, near)
+
+
+func _brace_foot(inward: Vector3, touch: float, push: float) -> void:
+	var normal := _rig.basis.transposed() * inward
+	var weight := smoothstep(0., .065, maxf(touch, push))
+	var reach := .34 + .23 * (1. - push / Rules.KICK_PUSH_TIME) if push > 0. else .34
+	var side := Vector3.UP.cross(normal)
+	var spread := 1. if _shoes[1].position.dot(side) > _shoes[0].position.dot(side) else -1.
+	for i in 2:
+		var shoe := _shoes[i]
+		var lateral := spread if i == 1 else -spread
+		var target := normal * reach + side * lateral * .29 + Vector3.UP * (.48 if i == 0 else .29)
+		shoe.position = shoe.position.lerp(target, weight)
+		shoe.rotation = shoe.rotation.lerp(Vector3(-.91, atan2(normal.x, normal.z), .16 * lateral), weight)
+	_head.position -= normal * (.12 * weight)
+
+
+func grip_ledge(top:Vector3,inward:Vector3,velocity:Vector3,body_scale:=1.) -> void:
 	# Anchor the hands to the world-space lip as the physical body rises.
 	# The landing on a sloping shore can be higher or lower than its rim.
 	var lip:=top-inward*Rules.Cover.LEDGE_STEP
@@ -1140,23 +1246,25 @@ func grip_ledge(top:Vector3,inward:Vector3,velocity:Vector3) -> void:
 			if absf(box.end.y-top.y)<.03 and Rules.Cover.within(box,top):
 				support=box
 				break
-	var height:=lip.y-position.y
+	var height:=(lip.y-position.y)/body_scale
 	var depth:=(lip-position).dot(inward)
-	var across:=1.-smoothstep(-Rules.Cover.LEDGE_STEP,Rules.Cover.LEDGE_OFFSET,depth)
+	var across:=clampf((Rules.Cover.LEDGE_OFFSET-depth)/(Rules.Cover.LEDGE_OFFSET+Rules.Cover.LEDGE_STEP),0.,1.)
 	var wall:=smoothstep(1.53,2.08,height)
 	var lift:=smoothstep(.0,5.,velocity.y)
 	var tuck:=1.-smoothstep(-.22,1.28,height)
-	model.seek(&"Climb", fposmod(_phase / 4.3 + .36 * position.y, 1.6))
+	# Sample by progress relative to the lip. A high bridge and a low crate
+	# should not pick unrelated frames of the climbing cycle.
+	model.seek(&"Climb", .24 + .48*tuck + .65*across)
 	var swing:=sin(_phase*1.32)
 	var stride:=sin(height*5.4)*lift
-	var weight:=1.-smoothstep(.13,1.,across)
+	var settle:=smoothstep(.0,1.,across)
 	# Keep the cheek outside the wall. Tip forward over the planted hands
 	# once the chin clears the edge and draw a knee up to the landing.
 	var lean:=smoothstep(.12,.94,tuck)
 	var head:=Vector3(.045*stride,.96+.024*swing-.10*tuck,-.235+.49*lean)
-	_head.position=_head.position.lerp(head,weight)
-	_head.rotation=_head.rotation.lerp(Vector3(-.28+.93*lean,.05*stride,.048*swing+.07*stride),.69*weight)
-	_head.scale=_head.scale.lerp(Vector3(.69,.70-.09*tuck,.67),weight)
+	_head.position=head.lerp(Vector3(0.,.99,.04),settle)
+	_head.rotation=_head.rotation.lerp(Vector3(-.28+.93*lean-.54*settle,.05*stride,.048*swing+.07*stride),.82)
+	_head.scale=Vector3(.69,.70-.09*tuck+.055*settle,.67)
 	for i in 2:
 		var side:=float(2*i-1)
 		var hand:=_fists[i]
@@ -1167,16 +1275,28 @@ func grip_ledge(top:Vector3,inward:Vector3,velocity:Vector3) -> void:
 			grip.y=Terrain.height_at(grip.x,grip.z)
 		elif support.has_volume():
 			grip=(grip+inward*.11).clamp(support.position,support.end)
-		var rim:=_rig.basis.transposed()*(grip-position)+Vector3.UP*.155
+		var rim:=_rig.basis.transposed()*(grip-position)/body_scale+Vector3.UP*.155
 		var brace:=Vector3(rim.x,1.57+side*(.12+.15*stride),rim.z-.24)
-		hand.position=hand.position.lerp(rim.lerp(brace,wall),weight)
-		hand.scale=hand.scale.lerp(Vector3(.255,.18+.07*wall,.247-.04*wall),weight)
+		# Press down on the rim until the torso clears it, then sweep out
+		# to balance the landing. Stagger the leading and trailing foot.
+		var release:=smoothstep(.06+.04*side,.94+.06*side,across)
+		var reach:=Vector3(side*.85,.79,.31)
+		hand.position=rim.lerp(brace,wall).lerp(reach,release)
+		hand.position.x+=.125*side*sin(PI*release)
+		hand.scale=Vector3(.255,.18+.07*wall,.247-.04*wall).lerp(Vector3.ONE*.25,release)
 		var foot:=_shoes[i]
 		var step:=side*(.12+.11*stride)
 		var knee:=tuck*(.36+side*.17)
 		var sole:=Vector3(side*(.31+.15*tuck),.24+step+knee,-.14+.09*swing+side*.17+.48*knee)
-		foot.position=foot.position.lerp(sole,weight*(.58+.42*tuck))
-		foot.rotation=foot.rotation.lerp(Vector3(.45-.89*knee,.18*side,.11*side),weight)
+		var plant:=smoothstep(.02 if i==1 else .21,.81 if i==1 else 1.,across)
+		foot.position=foot.position.lerp(sole,.58+.42*tuck).lerp(Vector3(side*.4,.17,.14+.09*side),plant)
+		foot.rotation=Vector3(.45-.89*knee,.18*side,.11*side).lerp(Vector3(.0,.12*side,.0),plant)
+		# One shoe bears against a solid face. Leave both feet free under
+		# the bridge deck where the wall stops short of the toes.
+		if i==1 and support.has_volume():
+			var contact:=smoothstep(.47,.94,height)*smoothstep(.0,.24,position.y+.32*body_scale-support.position.y)
+			foot.position.z=lerpf(foot.position.z,depth/body_scale-.205,contact)
+			foot.rotation.x=lerpf(foot.rotation.x,-.89,contact)
 
 
 func _gather_dive(u: float) -> void:

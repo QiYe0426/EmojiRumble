@@ -244,6 +244,7 @@ func _sync_fighter(w, f: Game.Fighter, viewer: Game.Fighter, first_snapshot: boo
 	if not f.active or hidden or f.dead > 0. or f.skin != 3:
 		w.ice_foci[f.id].reset()
 	if not f.active or hidden or concealed(w, f):
+		a.reset_wall_pose()
 		if not f.active or hidden:
 			a.set_stealth(false)
 			a.visible = false
@@ -295,6 +296,7 @@ func _sync_fighter(w, f: Game.Fighter, viewer: Game.Fighter, first_snapshot: boo
 			w.smoke.trace(f.id, a.position + a.basis.y, dt)
 		return
 	knockouts.erase(f.id)
+	var previous_position := a.position
 	a.rotation = Vector3.ZERO
 	a.scale = Vector3.ONE
 	var between := subframe if f.hitstop <= 0. else 0.0
@@ -387,10 +389,10 @@ func _sync_fighter(w, f: Game.Fighter, viewer: Game.Fighter, first_snapshot: boo
 	actor_pose.hitstop = f.hitstop > 0
 	actor_pose.frozen = f.frozen > 0.
 	actor_pose.cast_pitch = f.attack_pitch
+	a.model.begin_wall(f, a.rig.rotation.y, previous_position - a.position, dt, blink or entering or first_snapshot)
 	a.apply_pose(actor_pose)
 	_show_reaction(a, f, dt)
-	if f.ledge > 0:
-		a.grip_ledge(f.ledge_top, f.facing, f.v)
+	a.wall_pose(f, f.id == viewer_id and not spectating)
 	if f.skin == 3 and game.winner < 0 and w.finale <= SweepCut.BANNER:
 		w.ice_foci[f.id].sample(f, a, w.t)
 	var bs: float = f.stats.body_scale

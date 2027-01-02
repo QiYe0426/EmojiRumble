@@ -39,6 +39,7 @@ var _report_age := POINTER_PAIR_WINDOW
 var _ice_look := Vector2.ZERO
 var _ice_view := 0.0
 var _ledge_view := 0.0
+var _ledge_tilt := 0.0
 var _ice_parallax := Vector2.ZERO
 var _pivot_y := 0.0
 var _rise := 0.0
@@ -56,6 +57,7 @@ var _devil_follow := Vector3.ZERO
 func reset_combat() -> void:
 	_ice_view = 0.0
 	_ledge_view = 0.0
+	_ledge_tilt = 0.0
 	ice_burst = 0.0
 	ice_power = 0.0
 	_ice_look = Vector2.ZERO
@@ -427,21 +429,25 @@ func update(w, dt: float) -> void:
 	pivot += _devil_follow
 	var first_person := smoothstep(0.0, 1.0, _ice_view)
 	pivot = pivot.lerp(f.p + Vector3.UP * 1.08, first_person)
-	var hanging := 0.0
+	var tilt := 0.0
 	if f.ledge > 0:
 		var depth := (f.ledge_top - follow).dot(f.facing)
 		var across := smoothstep(0.0, Cover.LEDGE_STEP + Cover.LEDGE_OFFSET, depth)
-		_ledge_view = 1.0 if snap else minf(1.0, _ledge_view + dt * 8.0)
-		hanging = _ledge_view * across
+		_ledge_view = across if snap else minf(across, _ledge_view + dt * 8.0)
 		# Only raise the orbit when it looks back across the lip. Keep the
 		# player's yaw and movement axes free, even at the edge of the island.
 		var over_lip := -view_forward().dot(f.facing)
 		var clearance := atan2(maxf(.6, f.ledge_top.y - follow.y) * over_lip, .36)
-		var tilt := maxf(0.0, maxf(-.16, clearance) - pitch)
-		frame = frame * Basis(Vector3.RIGHT, -tilt * hanging)
-		pivot = pivot.lerp(follow + Vector3.UP * 1.08, hanging)
+		tilt = maxf(0.0, maxf(-.16, clearance) - pitch) * _ledge_view
 	else:
-		_ledge_view = 0.0
+		# A kick or drop can end a grip while the camera is still above the lip.
+		_ledge_view = 0.0 if snap else move_toward(_ledge_view, 0.0, dt * 7.0)
+	_ledge_tilt = tilt if snap else move_toward(_ledge_tilt, tilt, dt * 5.4)
+	_ledge_tilt = minf(_ledge_tilt, maxf(0., Game.MAX_ELEVATION - pitch))
+	if _ledge_tilt > 0.0:
+		frame = frame * Basis(Vector3.RIGHT, -_ledge_tilt)
+	var hanging := _ledge_view
+	pivot = pivot.lerp(follow + Vector3.UP * 1.08, hanging)
 	# Keep the player low in the frame. Look over the near ridge even when
 	# backing into a hill, by raising the entire sight line, never clipping it.
 	var near := 0.0

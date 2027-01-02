@@ -24,6 +24,13 @@ var _jumping := false
 var _ribbon_hand := [0, 1]
 var _ribbon_offset := [Vector3.ZERO, Vector3.ZERO]
 
+enum Wall { FREE, BRACE, GRIP }
+var _wall := Wall.FREE
+var _wall_from: Array[Transform3D] = []
+var _wall_age := 0.
+var _wall_yaw := 0.
+var _pushing_off := false
+
 
 func _init(skin: int, paints: Array[ShaderMaterial]) -> void:
 	super(skin, paints)
@@ -67,6 +74,82 @@ func _mix(i: int, weight: float) -> void:
 		parts[i].transform = _solved[i]
 	elif weight > 0.:
 		parts[i].transform = parts[i].transform.interpolate_with(_solved[i], weight)
+
+
+func reset_wall() -> void:
+	_wall = Wall.FREE
+	_wall_from.clear()
+
+
+# Save the actual displayed pose, even if a kick interrupts the catch.
+# The gameplay root and the direction used for hit tests never interpolate.
+func begin_wall(f: Game.Fighter, yaw: float, offset: Vector3, dt: float, snap: bool) -> void:
+	var next := Wall.GRIP if f.ledge != 0 else (Wall.BRACE if f.wall_touch > 0. else Wall.FREE)
+	if next == Wall.FREE and _wall == Wall.FREE and _wall_from.is_empty():
+		return
+	if snap or dt <= 0. or Game.hard_controlled(f) or f.hitstop > 0. or f.cast > 0. or f.fist > 0. \
+			or f.punch_pending or f.charge_armed or f.dash > 0. or f.diving or f.carrying >= 0:
+		_wall_from.clear()
+	elif next != _wall:
+		# The shoreline can seat the pivot farther out than the last falling
+		# frame. Absorb the horizontal correction in the pose, not the camera.
+		var shift := Vector3.ZERO
+		if next == Wall.GRIP and offset.length_squared() < 1.:
+			shift = Game.flat(offset).rotated(Vector3.UP, -yaw) / f.stats.body_scale
+		_wall_from.resize(parts.size())
+		for i in parts.size():
+			_wall_from[i] = parts[i].transform
+			_wall_from[i].origin += shift
+		_wall_age = 0.
+		_wall_yaw = yaw
+		_pushing_off = f.kick_push > 0.
+	_wall = next
+	_wall_age += dt
+
+
+func blend_wall(yaw: float, lip: Vector3) -> void:
+	if _wall_from.is_empty():
+		return
+	var catching := _wall == Wall.GRIP
+	var duration := .18 if catching else (.085 if _wall == Wall.BRACE else .14)
+	if _wall_age >= duration:
+		_wall_from.clear()
+		return
+	# The gloves reach first. The face dips under the load and the trailing
+	# feet swing in last. On release the planted shoe drives the push-off.
+	var t := _wall_age / duration
+	var turn := angle_difference(yaw, _wall_yaw)
+	for i in parts.size():
+		var hand := i == 1 or i == 2
+		var foot := i >= 3
+		var u := smoothstep(0., 1., t)
+		if catching:
+			if hand:
+				u = smoothstep(0., .55 if i == 1 else .61, t)
+			elif foot:
+				u = smoothstep(.09, 1., t)
+			else:
+				u = smoothstep(0., .78, t)
+		elif foot and _pushing_off:
+			u = smoothstep(0., .46, t)
+		var part := parts[i]
+		var twist := Transform3D(Basis(Vector3.UP, turn * (1. - u)), Vector3.ZERO)
+		part.transform = twist * _wall_from[i].interpolate_with(part.transform, u)
+		if catching:
+			if hand:
+				part.position.y += .16 * sin(PI * u)
+				# Go up the face before curling over the top. Fade the limit
+				# out so corners and sloped shoreline anchors stay exact.
+				var reach := smoothstep(lip.y - .16, lip.y + .12, part.position.y)
+				var clear := minf(part.position.z, lip.z - .16)
+				var curl := smoothstep(0., .30, t) * (1. - maxf(reach, u*u*u))
+				part.position.z = lerpf(part.position.z, clear, curl)
+			elif foot:
+				part.position.z += .17 * sin(PI * u)
+			else:
+				part.position.y -= .11 * sin(PI * smoothstep(.17, 1., t))
+		elif hand and _wall == Wall.FREE:
+			part.position.x += (-.12 if i == 1 else .12) * sin(PI * u)
 
 
 func _offset(delta: Vector3) -> void:
