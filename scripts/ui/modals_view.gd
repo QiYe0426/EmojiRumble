@@ -20,56 +20,30 @@ const SHADE := IslandSkin.SHADE
 const SLOT_SHADOW := Color("080f30")
 const TRACK_LEFT := 468.0
 const TRACK_RIGHT := 972.0
-const WEB_FORM_SHIFT := 32.0
 
-
-func _logo(ui) -> void:
-	ui.draw_set_transform(Vector2(332, 240 + sin(ui.root.t * 2.6) * 3.0), -0.082)
-	ui.star(Vector2(-197, 42), 32, LEMON, -1.9, 4, 9)
-	ui.star(Vector2(204, 49), 26, Color("ff7972"), -1.2, 5, 8)
-	ui.star(Vector2(178, 96), 15, PAPER, -1.2, 4, 6)
-	for line in 2:
-		var s := "疯狂 emoji" if line == 0 else "乱斗"
-		var p := Vector2(0, -78) if line == 0 else Vector2(0, 54)
-		var sz := 94 if line == 0 else 144
-		ui.text(s, p + Vector2(0, 10), sz, INK, 27, INK, true)
-		ui.text(s, p + Vector2(0, 7), sz, BLUE if line == 0 else Color("ff873a"), 10, INK, true)
-		ui.text(s, p, sz, PAPER if line == 0 else LEMON, 6, INK, true)
-	ui.draw_set_transform(Vector2.ZERO, 0)
+var _title := preload("res://scripts/ui/title_view.gd").new()
 
 
 func draw_title(ui) -> void:
-	_logo(ui)
-	ui.button("solo", Vector2(335, 480), Vector2(400, 90), "单人乱斗", LEMON, 38, "play")
-	ui.button("online", Vector2(335, 598), Vector2(400, 84), "好友联机", PAPER, 32, "room")
-	ui.button("settings", Vector2(781, 55), Vector2(180, 57), "选项", PAPER, 23, "sensitivity")
-	ui.round_button("help", Vector2(948, 55))
-	ui.round_button("mute", Vector2(1022, 55))
-	ui.round_button("screen", Vector2(1096, 55))
+	_title.draw(ui)
 
 
 func draw_identity(ui) -> void:
 	var root = ui.root
-	var editable: bool = root.page in ["home", "select", "lobby"] and root.popup == ""
-	var binding_form: bool = root.popup in ["bindings", "capture", "swap_binding", "reset_bindings"]
-	var compact: bool = binding_form or root.page in ["game", "over"]
-	var center := Vector2(1283, 33 if binding_form else (39 if compact else 55))
-	var extent := Vector2(258, 47 if compact else 58)
-	if editable:
-		ui.hits["nickname"] = Rect2(center - extent * 0.5, extent)
+	var center := Vector2(1283, 55)
+	var extent := Vector2(258, 58)
+	ui.hits["nickname"] = Rect2(center - extent * 0.5, extent)
 	ui.box(center + Vector2(0, 4), extent, SLOT_SHADOW, 26)
-	var hot: bool = editable and ui.hovered == "nickname"
-	ui.box(center, extent, INK, 26, 3, LEMON if hot else PAPER)
+	ui.box(center, extent, INK, 26, 3, LEMON if ui.hovered == "nickname" else PAPER)
 	var skin: int = ui.portrait_skin(root.me)
-	ui.face(center - Vector2(102 if compact else 97, 0), 16 if compact else 19, skin, PAPER, 2)
+	ui.face(center - Vector2(97, 0), 19, skin, PAPER, 2)
 	var label: String = root.nickname if root.nickname != "" else "设置昵称"
-	ui.fitted(label, center + Vector2(4 if editable else 20, -1), 157 if editable else 184, 20, PAPER)
-	if editable:
-		ui.draw_set_transform(center + Vector2(100, 0), PI * 0.25)
-		ui.box(Vector2(0, -3), Vector2(9, 18), LEMON, 2)
-		ui.draw_line(Vector2(-5, -7), Vector2(5, -7), INK, 2)
-		ui.draw_colored_polygon(PackedVector2Array([Vector2(-4, 8), Vector2(4, 8), Vector2(0, 13)]), LEMON)
-		ui.draw_set_transform(Vector2.ZERO, 0)
+	ui.fitted(label, center + Vector2(4, -1), 157, 20, PAPER)
+	ui.draw_set_transform(center + Vector2(100, 0), PI * 0.25)
+	ui.box(Vector2(0, -3), Vector2(9, 18), LEMON, 2)
+	ui.draw_line(Vector2(-5, -7), Vector2(5, -7), INK, 2)
+	ui.draw_colored_polygon(PackedVector2Array([Vector2(-4, 8), Vector2(4, 8), Vector2(0, 13)]), LEMON)
+	ui.draw_set_transform(Vector2.ZERO, 0)
 
 
 func _nickname_modal(ui) -> void:
@@ -77,7 +51,7 @@ func _nickname_modal(ui) -> void:
 	var first: bool = root.nickname.is_empty()
 	ui.modal("", 398, 574)
 	var badge := Vector2(720, 211)
-	ui.face(badge, 48, 0, INK, 6)
+	ui.face(badge, 48, ui.portrait_skin(root.me), INK, 6)
 	for side in [-1, 1]:
 		ui.star(badge + Vector2(side * 80, -4), 19, LEMON, -1.35, 4, 7)
 		ui.star(badge + Vector2(side * 110, 18), 10, AQUA, -1.6, 4, 5)
@@ -91,57 +65,58 @@ func _nickname_modal(ui) -> void:
 	ui.button("save_nickname", Vector2(796, 537), Vector2(286, 60), "进入游戏" if first else "保存昵称", LEMON, 26)
 
 
-func _mode_switch(ui, y: float) -> void:
-	var root = ui.root
-	var hex: bool = root.game_mode == Game.Mode.HEXTECH
-	ui.box(Vector2(720, y), Vector2(550, 58), Color("e1effd"), 22)
+func _mode_switch(ui, y: float, x: float = 720.) -> void:
+	var hex: bool = ui.root.game_mode == Game.Mode.HEXTECH
+	ui.box(Vector2(x, y), Vector2(550, 62), Color("d8eeec"), 22)
 	for m in 2:
 		var is_hex := m == 1
 		var chosen := hex == is_hex
 		var key := "mode:%d" % m
-		var center := Vector2(584 if m == 0 else 856, y)
+		var center := Vector2(x + (136 if is_hex else -136), y)
 		if chosen:
-			ui.box(center, Vector2(268, 48), Color("4f2d8c") if is_hex else INK, 18, 2 if is_hex else 0, LEMON)
+			ui.box(center, Vector2(268, 52), Color("513581") if is_hex else INK, 18)
+			IslandSkin.check_mark(ui, center - Vector2(80, 0), 12.)
 		else:
-			ui.hits[key] = Rect2(center - Vector2(134, 24), Vector2(268, 48))
+			ui.hits[key] = Rect2(center - Vector2(134, 26), Vector2(268, 52))
 			if ui.hovered == key:
-				ui.box(center, Vector2(268, 48), Color("cde6ff"), 18)
+				ui.box(center, Vector2(268, 52), Color("b1e7df"), 18)
 		var label := "海克斯乱斗" if is_hex else "经典乱斗"
-		var tone := LEMON if chosen and is_hex else (PAPER if chosen else BLUE)
-		if is_hex:
-			ui.star(center - Vector2(74, 0), 10, tone, -PI * 0.5, 4)
-		ui.text(label, center + Vector2(8 if is_hex else 0, -1), 22, tone, 0, INK, true)
+		ui.text(label, center + Vector2(12 if chosen else 0, -1), 23, PAPER if chosen else BLUE, 0, INK, true)
 
 
-func _player_count(ui, y: int) -> void:
+func _player_count(ui, y: int, x: float = 720.) -> void:
 	var root = ui.root
 	var hex: bool = root.game_mode == Game.Mode.HEXTECH
-	ui.box(Vector2(720, y), Vector2(550, 84), INK, 26)
-	ui.text("游玩人数", Vector2(516, y - 1), 23, PAPER, 0, INK, true)
-	var counts: PackedInt32Array = PackedInt32Array([4, 6]) if hex else PackedInt32Array([2, 3, 4, 5, 6])
+	ui.box(Vector2(x, y), Vector2(550, 84), INK, 26)
+	ui.text("游玩人数", Vector2(x - 204, y - 1), 23, PAPER, 0, INK, true)
+	var counts := [4, 6] if hex else [2, 3, 4, 5, 6]
+	var step := 380. / counts.size()
 	for idx in counts.size():
-		var n := counts[idx]
+		var n: int = counts[idx]
 		var key := "count:%d" % n
-		var at := Vector2(692 + idx * 144, y) if hex else Vector2(624 + idx * 76, y)
-		var btn_w := 118.0 if hex else 62.0
-		ui.hits[key] = Rect2(at - Vector2(btn_w * 0.5 + 4, 34), Vector2(btn_w + 8, 68))
+		var at := Vector2(x - 134 + (idx + .5) * step, y)
+		var btn_w := step - 14.
+		ui.hits[key] = Rect2(at - Vector2(btn_w * .5 + 4, 34), Vector2(btn_w + 8, 68))
 		var chosen: bool = n == root.player_count
 		var hot: bool = key == ui.hovered
 		at.y += 2 if ui.pressed == key else (-3 if hot else 0)
-		ui.box(at + Vector2(0, 4), Vector2(btn_w, 56), Color("09183a"), 17)
-		ui.box(at, Vector2(btn_w, 56), LEMON if chosen else Color("31557e"), 17, 2 if hot or chosen else 0, PAPER if hot else Color("ffbd22"))
-		ui.text("%d 人" % n if hex else str(n), at - Vector2(0, 1), 27 if hex else 30, INK if chosen else PAPER, 0, INK, true)
+		ui.box(at + Vector2(0, 4), Vector2(btn_w, 56), Color("dc892a") if chosen else Color("091e35"), 17)
+		ui.box(at, Vector2(btn_w, 56), LEMON if chosen else Color("315d7a"), 17, 3 if hot else 0, PAPER)
+		ui.text("%d 人" % n if hex else str(n), at - Vector2(0, 1), 25 if hex else 29, INK if chosen else PAPER, 0, INK, true)
 
 
 func _solo_menu(ui) -> void:
 	var hex: bool = ui.root.game_mode == Game.Mode.HEXTECH
-	ui.modal("单人乱斗", 476, 698, 56)
-	ui.round_button("back", Vector2(1007, 224))
-	_mode_switch(ui, 294)
-	var sub := "3 回合海克斯乱斗 · 前两回合分场混战，终局全员决胜" if hex else "你将与 %d 位电脑对手同场乱斗" % (ui.root.player_count - 1)
-	ui.fitted(sub, Vector2(720, 354), 560, 20, Color("5a349e") if hex else BLUE)
+	ui.modal("单人乱斗", 518, 698, 56)
+	ui.round_button("back", Vector2(1007, 202))
+	_mode_switch(ui, 278)
+	var sub := "共 3 回合，每回合选择海克斯，终局全员决胜" if hex else "把对手打出场得 1 分，先得 %d 分获胜" % Game.LIMIT
+	ui.fitted(sub, Vector2(720, 344), 560, 21, Color("5a349e") if hex else BLUE)
 	_player_count(ui, 424)
-	ui.button("select", Vector2(720, 548), Vector2(388, 68), "选择英雄", LEMON, 29, "play")
+	var detail := "你将与 %d 位电脑对手同场乱斗" % (ui.root.player_count - 1)
+	ui.text(detail, Vector2(720, 497), 20, BLUE)
+	ui.button("select", Vector2(720, 560), Vector2(388, 70), "选择英雄", LEMON, 29, "play")
+	ui.text("上下切换模式    ·    左右调整人数    ·    回车继续", Vector2(720, 628), 17, Color("47647c"))
 
 
 func _sensitivity(ui, y: float) -> void:
@@ -301,28 +276,31 @@ func _network_menu(ui) -> void:
 	var root = ui.root
 	var online: bool = ui.is_web or root.popup == "online"
 	var hex: bool = root.game_mode == Game.Mode.HEXTECH
-	var shift := WEB_FORM_SHIFT if ui.is_web else 0.0
-	ui.modal("好友联机", 686 - 2 * shift, 698, 42)
-	ui.round_button("back", Vector2(1007, 114 + shift))
-	_mode_switch(ui, 174 if ui.is_web else 160)
-	_player_count(ui, 260 if ui.is_web else 244)
+	var shift: float = ui.WEB_FORM_SHIFT if ui.is_web else 0.
+	var join_x: float = ui.JOIN_CENTER.x
+	var host_x := 481.
+	ui.modal("好友联机", 556 - 2 * shift, 1116, 53)
+	ui.round_button("back", Vector2(1218, 181 + shift))
 	if not ui.is_web:
-		ui.box(Vector2(720, 328), Vector2(554, 58), Color("e1effd"), 22)
-		_network_tab(ui, "online", 584, "房间号", 328.0)
-		_network_tab(ui, "lan", 856, "局域网", 328.0)
-	ui.button("online_host" if online else "host", Vector2(720, 404 - shift), Vector2(550, 64), "创建海克斯房间" if hex else "创建房间", LEMON, 27, "room")
-	for side in [-1, 1]:
-		ui.draw_line(Vector2(720 + side * 92, 456 - shift), Vector2(720 + side * 269, 456 - shift), Color("c8dced"), 2, true)
-	ui.text("或加入好友房间", Vector2(720, 456 - shift), 18, Color("587597"))
-	ui.button("online_join" if online else "join", Vector2(909, 505 - shift), Vector2(172, 64), "加入房间", AQUA, 24)
-	var hint := "创建后，把房间号发给好友即可联机" if online else "请先和好友连接同一个局域网"
-	var error: bool = root.status != ""
-	ui.room_note(root.status if error else hint, 579 - shift, Color("bf3050") if error else BLUE)
-	ui.box(Vector2(720, 646 - shift), Vector2(550, 64), Color("e8f4ff"), 21)
+		ui.box(Vector2(720, 261), Vector2(554, 58), Color("d8eeec"), 22)
+		_network_tab(ui, "online", 584, "房间号", 261.)
+		_network_tab(ui, "lan", 856, "局域网", 261.)
+	# Creating configures the next game. Joining only needs a code or an IP.
+	ui.draw_line(Vector2(793, 324 - shift), Vector2(793, 592 - shift), Color("bfdfda"), 3.)
+	_mode_switch(ui, 352 - shift, host_x)
+	_player_count(ui, 457 - shift, host_x)
+	ui.button("online_host" if online else "host", Vector2(host_x, 561 - shift), Vector2(550, 69),
+			"创建海克斯房间" if hex else "创建房间", LEMON, 27, "room")
+	ui.text("空位由电脑补齐", Vector2(host_x, 632 - shift), 19, BLUE)
 	for i in 3:
-		ui.face(Vector2(520 + i * 34, 646 - shift), 19, [1, 0, 5][i], PAPER, 3)
-	var desc := "创建 %d 人海克斯房间，电脑补齐空位" % root.player_count if hex else "创建 %d 人房间，电脑补齐空位" % root.player_count
-	ui.text(desc, Vector2(777, 645 - shift), 20)
+		ui.face(Vector2(join_x + (i - 1) * 53, 348 - shift), 29., [1, 0, 5][i], PAPER, 3.)
+	var hint := "输入好友发来的房间号" if online else "输入同一局域网的房主 IP"
+	ui.text(hint, Vector2(join_x, 403 - shift), 22, INK)
+	ui.button("online_join" if online else "join", Vector2(join_x, 561 - shift), Vector2(ui.JOIN_WIDTH, 69), "加入房间", AQUA, 27)
+	ui.text("模式和人数由房主设置", Vector2(join_x, 632 - shift), 19, BLUE)
+	if root.status != "":
+		ui.box(Vector2(720, 632 - shift), Vector2(1052, 48), Color("ffe1d9"), 16)
+		ui.room_note(root.status, 632 - shift, Color("a32a38"), 1000.)
 
 
 func _connecting(ui) -> void:
@@ -400,6 +378,13 @@ func draw_overlay(ui, lobby_view, hud_view) -> void:
 	match root.popup:
 		"kick":
 			_confirm_kick(ui)
+		"leave_room":
+			var disband: bool = host and not root.room.online
+			ui.modal("解散房间？" if disband else "退出房间？", 316, 606, 64)
+			var note := "解散后，其他玩家也会退出房间" if disband else "退出后将返回主页"
+			ui.text(note, Vector2(720, 392), 22, INK)
+			ui.button("back", Vector2(600, 479), Vector2(202, 60), "取消", PAPER, 24)
+			ui.button("home", Vector2(840, 479), Vector2(202, 60), "解散房间" if disband else "退出房间", Color("ff9f8d"), 24)
 		"nickname":
 			_nickname_modal(ui)
 		"solo":
@@ -423,7 +408,7 @@ func draw_overlay(ui, lobby_view, hud_view) -> void:
 			_sensitivity(ui, 263)
 			ui.button("back", Vector2(720, 360), Vector2(354, 68), "点击继续战斗" if ui.is_web else "继续战斗", LEMON, 28)
 			var exit_label := "退出房间" if root.room.online else ("解散房间" if host else "返回主页")
-			ui.button("home", Vector2(720, 458), Vector2(354, 66), exit_label, PAPER, 25)
+			ui.button("leave_room" if host or guest else "home", Vector2(720, 450), Vector2(354, 66), exit_label, PAPER, 25)
 			ui.round_button("mute", Vector2(462, 562))
 			ui.round_button("screen", Vector2(978, 562))
 			ui.button("help", Vector2(620, 562), Vector2(185, 56), "玩法与按键", AQUA, 21)

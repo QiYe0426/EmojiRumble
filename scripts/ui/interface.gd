@@ -27,6 +27,8 @@ const TRACK_LEFT := 468.0
 const TRACK_RIGHT := 972.0
 const STEP_COUNT := 56  # 0.20 through 3.00 in 0.05 increments.
 const WEB_FORM_SHIFT := 32.0
+const JOIN_CENTER := Vector2(1032, 462)
+const JOIN_WIDTH := 394.
 
 var root: Node
 var ip := LineEdit.new()
@@ -41,6 +43,10 @@ var pops: Array[Dictionary] = []
 var pulse := PackedFloat32Array()
 var point_age := PackedFloat32Array()
 var hovered := ""
+var home_choice := "solo"
+var _rendered_page := ""
+var _rendered_popup := ""
+var _last_click := ""
 var pressed := ""
 var circle := PackedVector2Array()
 var is_web := OS.has_feature("web")
@@ -86,8 +92,8 @@ func _setup_form_fields() -> void:
 	for field in [ip, code, nickname]:
 		add_child(field)
 		field.visible = false
-		field.position = Vector2(445, 472 - (WEB_FORM_SHIFT if is_web else 0.0))
-		field.size = Vector2(358, 66)
+		field.size = Vector2(JOIN_WIDTH, 66)
+		field.position = JOIN_CENTER - field.size * .5 - Vector2(0, WEB_FORM_SHIFT if is_web else 0.)
 		field.add_theme_font_override("font", font)
 		field.add_theme_font_size_override("font_size", 25)
 		field.add_theme_color_override("font_color", INK)
@@ -104,12 +110,14 @@ func _setup_form_fields() -> void:
 			style.content_margin_left = 16
 			style.content_margin_right = 16
 			field.add_theme_stylebox_override(state, style)
+	ip.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	ip.max_length = 45
 	ip.placeholder_text = "输入房主 IP"
 	ip.text_changed.connect(func(_s: String) -> void: root.status = "")
 	ip.text_submitted.connect(func(_s: String) -> void: root.activate("join"))
 	code.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	code.max_length = 6
+	# Allow a formatted paste such as “123 456” before filtering the digits.
+	code.max_length = 64
 	code.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
 	code.placeholder_text = "6 位数字房间号"
 	code.add_theme_font_size_override("font_size", 30)
@@ -175,9 +183,10 @@ func _code_changed(value: String) -> void:
 			digits += String.chr(n)
 			if i < code.caret_column:
 				caret += 1
+	digits = digits.left(6)
 	if digits != value:
 		code.text = digits
-		code.caret_column = caret
+		code.caret_column = mini(caret, digits.length())
 	code.add_theme_color_override("caret_color", Color.TRANSPARENT if digits.is_empty() else INK)
 
 
@@ -211,6 +220,7 @@ func clear_transient() -> void:
 	pops.clear()
 	hits.clear()
 	pressed = ""
+	home_choice = "solo"
 
 
 func update_health(game: Game, dt: float) -> void:
@@ -232,16 +242,14 @@ func float_text(s: String, p: Vector3, col: Color) -> void:
 
 
 func hit_test(p: Vector2) -> String:
-	var hex_r := LobbyView.hex_radius_for(Game.hero_count())
+	# Two pointer events can arrive before the next redraw. Never dispatch an
+	# action belonging to the page or dialog that just closed.
+	if root.page != _rendered_page or root.popup != _rendered_popup:
+		return ""
 	for key in hits:
 		var bounds: Rect2 = hits[key]
-		if not bounds.has_point(p):
-			continue
-		if key.begins_with("skin") and root.page in ["select", "lobby"]:
-			var offset := (bounds.get_center() - p).abs()
-			if offset.y + offset.x / sqrt(3.0) > hex_r:
-				continue
-		return key
+		if bounds.has_point(p):
+			return key
 	return ""
 
 
@@ -272,6 +280,8 @@ func _gui_input(event: InputEvent) -> void:
 				_finish_slider()
 			return
 		hovered = hit_test(event.position)
+		if root.page == "home" and root.popup == "" and hovered in ["solo", "online"]:
+			home_choice = hovered
 		if hovered == "slider":
 			mouse_default_cursor_shape = Control.CURSOR_HSIZE
 		else:
@@ -279,6 +289,10 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		var over := hit_test(event.position)
 		if event.pressed:
+			# A double click on the home shortcut must not create a room.
+			if event.double_click and _last_click == "online" and over == "online_host":
+				pressed = ""
+				return
 			pressed = over
 			if over == "slider":
 				_slide(event.position.x)
@@ -287,11 +301,14 @@ func _gui_input(event: InputEvent) -> void:
 			_finish_slider()
 		else:
 			if over != "" and over == pressed:
+				_last_click = over
 				if over == "reset_sensitivity":
 					root.set_sensitivity(1.0)
 				elif over == "random_nickname":
 					_random_nickname()
 				else:
+					if root.page == "home" and root.popup == "" and over in ["solo", "online"]:
+						home_choice = over
 					root.activate(over)
 			pressed = ""
 
@@ -690,11 +707,17 @@ func _paint_forts(image: Image, scale_px: float) -> void:
 
 
 func _draw() -> void:
+	if root.page != _rendered_page or root.popup != _rendered_popup:
+		_rendered_page = root.page
+		_rendered_popup = root.popup
+		hovered = ""
+		pressed = ""
+		mouse_default_cursor_shape = Control.CURSOR_ARROW
 	if root.page not in ["select", "lobby"]:
 		_lobby.clear_preview()
 	hits.clear()
 	_name_field()
-	if root.page == "home":
+	if root.page == "home" and root.popup == "":
 		_modals.draw_title(self)
 	elif root.page == "game":
 		var hex_overlay: bool = root.room.is_hextech() and root.room.hex_stage in [HexTournament.Stage.DRAFT, HexTournament.Stage.ROUND_BANNER]
@@ -714,7 +737,7 @@ func _draw() -> void:
 			if root.game.phase == Game.MatchPhase.Phase.AUGMENT_DRAFT and root.popup == "":
 				_draft.draw_draft(self, root.game, root.me)
 	_modals.draw_overlay(self, _lobby, _hud)
-	if root.page != "game" or (root.popup != "" and root.victory.winner < 0 and root.sweep_cut.age < 0.):
+	if root.page in ["home", "select", "lobby"] and root.popup == "":
 		_modals.draw_identity(self)
 	if root.launch_notice_until > Time.get_ticks_msec():
 		var at := Vector2(720, 151)

@@ -203,11 +203,17 @@ func _handle_menu_key(w, code: Key) -> bool:
 			w.finish_match()
 		elif w.page == "game":
 			w.activate("pause")
-		elif w.page != "home":
+		elif w.page == "select":
+			w.activate("setup")
+		elif w.page == "lobby":
+			w.activate("leave_room")
+		elif w.page == "over":
 			w.activate("home")
 	elif w.popup == "solo":
 		if code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
 			w.activate("select")
+		elif code in [KEY_UP, KEY_W, KEY_DOWN, KEY_S]:
+			w.activate("mode:0" if w.game_mode == Game.Mode.HEXTECH else "mode:1")
 		elif code in [KEY_LEFT, KEY_A, KEY_RIGHT, KEY_D]:
 			if w.game_mode == Game.Mode.HEXTECH:
 				w.activate("count:%d" % (6 if w.player_count == 4 else 4))
@@ -232,8 +238,17 @@ func _handle_menu_key(w, code: Key) -> bool:
 				w.activate("augment:pick:%d" % w.room.hex_my_offer[idx])
 				return true
 			return false
-		if w.page == "home" and code in [KEY_ENTER, KEY_SPACE, KEY_KP_ENTER]:
-			w.activate("solo")
+		if w.page == "home":
+			if code in [KEY_ENTER, KEY_SPACE, KEY_KP_ENTER]:
+				# The opening key must not also submit the newly focused room field.
+				w.get_viewport().set_input_as_handled()
+				w.activate(w.ui.home_choice)
+				return true
+			elif code in [KEY_UP, KEY_DOWN, KEY_W, KEY_S]:
+				w.ui.hovered = ""
+				w.ui.home_choice = "online" if w.ui.home_choice == "solo" else "solo"
+			elif code in [KEY_LEFT, KEY_A, KEY_RIGHT, KEY_D]:
+				w.activate("prev" if code in [KEY_LEFT, KEY_A] else "next")
 		elif w.page in ["select", "lobby"]:
 			if code == KEY_A or code == KEY_LEFT:
 				w.activate("prev")

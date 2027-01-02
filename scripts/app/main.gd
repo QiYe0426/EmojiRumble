@@ -895,6 +895,10 @@ func activate(action: String) -> void:
 			_step_skin(1)
 		"hero_up", "hero_down":
 			_step_skin(-3 if action == "hero_up" else 3)
+		"setup":
+			if page == "select":
+				_home()
+				popup = "solo"
 		"solo":
 			popup = "solo"
 		"select":
@@ -987,7 +991,12 @@ func activate(action: String) -> void:
 					popup = "pause" if page == "game" else "settings"
 				_:
 					if popup != "nickname" or not nickname.is_empty():
-						popup = "pause" if popup == "help" and page == "game" else ""
+						popup = "pause" if popup in ["help", "leave_room"] and page == "game" else ""
+		"leave_room":
+			if room.mode != Room.SINGLE and room.voter_count() > 1:
+				popup = "leave_room"
+			else:
+				_home()
 		"home":
 			_home()
 		"mute":
