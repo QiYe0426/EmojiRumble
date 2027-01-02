@@ -1,6 +1,5 @@
 extends RefCounted
-## LOL-inspired Hextech augment selection overlay & round transition banner,
-## styled in EmojiRumble's bright arcade-cartoon visual language.
+## Augment selection and round transitions, with the same controls as the lobby.
 
 const Game = preload("res://scripts/sim/match.gd")
 const HexTournament = preload("res://scripts/sim/hex_tournament.gd")
@@ -9,17 +8,18 @@ const AugmentRegistry = preload("res://scripts/sim/augments/augment_registry.gd"
 const AugmentCatalog = preload("res://scripts/sim/augments/catalog.gd")
 const Room = preload("res://scripts/net/room.gd")
 
-const INK := Color("142b51")
-const BLUE := Color("2c68c7")
-const PAPER := Color("fcfeff")
-const LEMON := Color("ffe054")
-const AQUA := Color("62e9f9")
-const CORAL := Color("ff6371")
-const NIGHT := Color("0e1940")
-const CARD_BG := Color("13244f")
-const ICE := Color("addefa")
-const SLOT_SHADOW := Color("080f30")
-const DIM := Color(0.024, 0.052, 0.145, 0.80)
+const IslandSkin = preload("res://scripts/ui/island_skin.gd")
+const INK := IslandSkin.INK
+const BLUE := IslandSkin.BLUE
+const PAPER := IslandSkin.PAPER
+const LEMON := IslandSkin.LEMON
+const AQUA := IslandSkin.AQUA
+const CORAL := IslandSkin.CORAL
+const NIGHT := Color("10344b")
+const CARD_BG := Color("19455e")
+const ICE := Color("b5f1eb")
+const SLOT_SHADOW := Color("06263799")
+const DIM := Color("0b334acc")
 const CARD_ACCENT := AQUA
 
 
@@ -226,11 +226,12 @@ static func draw_augment_icon(ui, code: String, c: Vector2, r: float, accent: Co
 func _draw_backdrop(ui) -> void:
 	var root = ui.root
 	ui.draw_rect(Rect2(Vector2.ZERO, Vector2(1440, 810)), DIM)
-	# Subtle arcade horizon grid + sparkles matching lobby_view aesthetic
-	for i in range(-12, 13):
-		ui.draw_line(Vector2(720 + i * 54, 580), Vector2(720 + i * 136, 810), Color(AQUA, 0.075), 1.5, true)
-	for y in [585, 610, 646, 696, 760]:
-		ui.draw_line(Vector2(0, y), Vector2(1440, y), Color(AQUA, 0.065), 1.5, true)
+	# Pick up the sunburst behind the character preview.
+	var center := Vector2(720., 400.)
+	for i in 20:
+		var a: float = i * TAU / 20. + root.t * .03
+		ui.draw_colored_polygon(PackedVector2Array([center, center + Vector2.from_angle(a) * 900.,
+				center + Vector2.from_angle(a + .12) * 900.]), Color(AQUA, .05))
 	for i in 18:
 		var p := Vector2(84 + (211 * i) % 1272, 62 + (i * 157) % 660)
 		var sz := 3.5 + 1.8 * sin(root.t * 2.5 + i * 2.3)
@@ -335,23 +336,23 @@ func draw_draft_hex(ui, room: Room, slot: int) -> void:
 		var accent := CARD_ACCENT
 		var p := center + shift
 
-		# Layered cartoon card shadow & glow
-		ui.box(center + Vector2(0, 12), Vector2(card_w + 6, card_h + 6), SLOT_SHADOW, 32)
+		var frame := LEMON if hot else accent
+		IslandSkin.board(ui, p, Vector2(card_w, card_h), PAPER, 32)
 		if hot:
-			ui.box(p, Vector2(card_w + 14, card_h + 14), Color(LEMON, 0.25), 35)
-		ui.box(p, Vector2(card_w, card_h), CARD_BG, 30, 5 if hot else 4, LEMON if hot else accent)
-
-		# Upper angled light band
-		var top_y := p.y - card_h * 0.5
-		ui.box(Vector2(p.x, top_y + 92), Vector2(card_w - 22, 162), accent.lerp(NIGHT, 0.72), 22)
-
-		# Hotkey badge top-right
-		var key_pos := Vector2(p.x + card_w * 0.5 - 38, top_y + 34)
-		ui.box(key_pos, Vector2(34, 30), LEMON if hot else Color("284478"), 10, 2, INK)
-		ui.text(str(i + 1), key_pos - Vector2(0, 1), 18, INK if hot else PAPER, 0, INK, true)
+			ui.box(p, Vector2(card_w, card_h), Color.TRANSPARENT, 32, 5, LEMON)
+		var top_y := p.y - card_h * .5
+		var window := Vector2(p.x, top_y + 93)
+		ui.box(window, Vector2(card_w - 26, 160), CARD_BG, 22)
+		for side in [-1, 1]:
+			ui.star(window + Vector2(91 * side, 14 * side), 11., frame, -.1, 4)
+			ui.star(window + Vector2(111 * side, 14 * side - 16), 5., PAPER, -.1, 4)
+		var key_pos := Vector2(p.x + card_w * .5 - 43, top_y + 40)
+		ui.box(key_pos + Vector2(0, 3), Vector2(38, 33), NIGHT, 10)
+		ui.box(key_pos, Vector2(38, 33), frame, 10, 2, INK)
+		ui.text(str(i + 1), key_pos - Vector2(0, 1), 20, INK, 0, INK, true)
 
 		# Hexagonal emblem medallion
-		var hex_center := Vector2(p.x, top_y + 104)
+		var hex_center := window
 		if hot:
 			_draw_hex(ui, hex_center, 66.0, Color(LEMON, 0.24))
 		_draw_hex(ui, hex_center + Vector2(0, 5), 58.0, SLOT_SHADOW)
@@ -360,23 +361,18 @@ func draw_draft_hex(ui, room: Room, slot: int) -> void:
 		draw_augment_icon(ui, def.code, hex_center, 40.0, accent)
 
 		# Title + divider
-		ui.fitted(def.title, Vector2(p.x, p.y - 16), card_w - 44, 31, LEMON if hot else PAPER, 0, true)
-		ui.draw_line(Vector2(p.x - 110, p.y + 12), Vector2(p.x + 110, p.y + 12), Color(accent, 0.55), 2.5, true)
-		ui.star(Vector2(p.x, p.y + 12), 7.0, accent, 0.0, 4)
+		ui.fitted(def.title, Vector2(p.x, p.y - 16), card_w - 44, 31, INK, 0, true)
+		ui.draw_line(Vector2(p.x - 110, p.y + 12), Vector2(p.x + 110, p.y + 12), Color(BLUE, 0.35), 2.5, true)
+		ui.star(Vector2(p.x, p.y + 12), 7.0, BLUE, 0.0, 4)
 
 		# Multi-line wrapped description
-		_draw_wrapped(ui, def.description, Vector2(p.x, p.y + 78), card_w - 52, 20, PAPER, 29.0)
+		_draw_wrapped(ui, def.description, Vector2(p.x, p.y + 78), card_w - 52, 20, INK, 29.0)
 
-		# Bottom choose CTA
+		# Keep the whole card clickable, including its action label.
 		var cta_pos := Vector2(p.x, p.y + 174)
-		var cta_col := LEMON if hot else accent
-		ui.box(cta_pos + Vector2(0, 5), Vector2(228, 52), INK, 22)
-		ui.box(cta_pos, Vector2(228, 52), cta_col.lightened(0.08) if hot else cta_col, 22, 3, INK)
+		ui.box(cta_pos + Vector2(0, 5), Vector2(238, 54), INK, 22)
+		ui.box(cta_pos, Vector2(238, 54), frame, 22, 3, INK)
 		ui.text("选择此海克斯", cta_pos - Vector2(0, 1), 22, INK, 0, INK, true)
-
-		if hot:
-			ui.star(p + Vector2(-card_w * 0.5 + 14, -card_h * 0.5 + 12), 11, LEMON, -PI * 0.5, 4)
-			ui.star(p + Vector2(card_w * 0.5 - 14, card_h * 0.5 - 14), 10, AQUA, -PI * 0.5, 4)
 
 	_draw_picked_strip(ui, picked)
 

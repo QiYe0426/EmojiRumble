@@ -13,14 +13,15 @@ const LobbyView = preload("res://scripts/ui/lobby_view.gd")
 const ModalsView = preload("res://scripts/ui/modals_view.gd")
 const AugmentDraftView = preload("res://scripts/ui/augment_draft_view.gd")
 
-const INK := Color("142b51")
-const BLUE := Color("2c68c7")
-const PAPER := Color("fcfeff")
-const LEMON := Color("ffe054")
-const AQUA := Color("62e9f9")
-const CORAL := Color("ff6371")
-const DIM := Color(0.026, 0.067, 0.19, 0.56)
-const SHADE := Color(0.018, 0.053, 0.16, 0.26)
+const IslandSkin = preload("res://scripts/ui/island_skin.gd")
+const INK := IslandSkin.INK
+const BLUE := IslandSkin.BLUE
+const PAPER := IslandSkin.PAPER
+const LEMON := IslandSkin.LEMON
+const AQUA := IslandSkin.AQUA
+const CORAL := IslandSkin.CORAL
+const DIM := Color("092f4a99")
+const SHADE := IslandSkin.SHADE
 const C := Vector2(720, 405)
 const TRACK_LEFT := 468.0
 const TRACK_RIGHT := 972.0
@@ -352,7 +353,7 @@ func fitted(s: String, center: Vector2, limit: float, size_px: int, color: Color
 	var width := -2.0 * text_offset(s, size_px, chunky).x
 	if width > limit:
 		size_px = maxi(12, floori(size_px * limit / width))
-	text(s, center, size_px, color, border, INK, chunky)
+	text(s, center, size_px, color, border, Color(INK, color.a), chunky)
 
 
 func star(p: Vector2, r: float, fill: Color, rot: float = -PI / 2, rays: int = 5, edge: float = 0) -> void:
@@ -410,23 +411,15 @@ func portrait_glint(p: Vector2, r: float, age: float) -> void:
 
 
 func button(key: String, pos: Vector2, extent: Vector2, label: String, color: Color, fs: int, icon: String = "") -> void:
-	hits[key] = Rect2(pos - extent * 0.5, extent)
-	var hot := hovered == key
-	var is_pressed := pressed == key
-	var p := pos + Vector2(0, 4 if is_pressed else (-3 if hot else 0))
-	var r := mini(roundi(extent.y * 0.42), 30)
-	var depth := 7 if extent.y >= 78 else 5
-	box(pos + Vector2(0, depth + 3), extent, SHADE, r)
-	box(pos + Vector2(0, depth), extent, INK, r)
-	box(p, extent, color.lightened(0.11) if hot else color, r, 4)
+	var p := IslandSkin.button_face(self, key, pos, extent, color)
 	var shift := 0
 	if icon == "play":
-		var a := p + Vector2(-111, 1)
+		var a := p + Vector2(text_offset(label, fs, true).x - 15, 1)
 		draw_colored_polygon(PackedVector2Array([a + Vector2(-10, -16), a + Vector2(-10, 16), a + Vector2(14, 0)]), INK)
 		shift = 17
 	elif icon == "room":
 		for side in [-1, 1]:
-			var c := p + Vector2(-80 + side * 9, -6)
+			var c := p + Vector2(text_offset(label, fs, true).x - 16 + side * 9, -6)
 			draw_circle(c, 6.5, INK, true, -1, true)
 			box(c + Vector2(0, 15), Vector2(17, 12), INK, 5)
 		shift = 16
@@ -476,10 +469,9 @@ func round_button(id: String, p: Vector2) -> void:
 func modal(title: String, h: float, w: float = 650, title_y: float = 65) -> void:
 	hits.clear()
 	draw_rect(Rect2(Vector2.ZERO, Vector2(1440, 810)), DIM)
-	box(C + Vector2(0, 10), Vector2(w, h), INK, 42)
-	box(C, Vector2(w, h), PAPER, 42, 5)
+	IslandSkin.board(self, C, Vector2(w, h))
 	if title != "":
-		text(title, Vector2(720, 405 - h / 2 + title_y), 42, INK, 0, INK, true)
+		IslandSkin.title(self, title, Vector2(720, 405 - h / 2 + title_y), w - 142.)
 
 
 func room_note(message: String, y: float, color: Color, width: float = 570.0) -> void:

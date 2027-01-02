@@ -15,12 +15,13 @@ const Pick = preload("res://scripts/sim/ability_target.gd")
 const Room = preload("res://scripts/net/room.gd")
 const LocalControls = preload("res://scripts/app/local_controls.gd")
 
-const INK := Color("142b51")
-const PAPER := Color("fcfeff")
-const LEMON := Color("ffe054")
-const AQUA := Color("62e9f9")
-const CORAL := Color("ff6371")
-const SHADE := Color(0.018, 0.053, 0.16, 0.26)
+const IslandSkin = preload("res://scripts/ui/island_skin.gd")
+const INK := IslandSkin.INK
+const PAPER := IslandSkin.PAPER
+const LEMON := IslandSkin.LEMON
+const AQUA := IslandSkin.AQUA
+const CORAL := IslandSkin.CORAL
+const SHADE := IslandSkin.SHADE
 const NIGHT := Color("0e1940")
 const ICE := Color("addefa")
 const SLOT_SHADOW := Color("080f30")
@@ -383,15 +384,22 @@ func _action_meter(ui, x: int, key: String, label: String, cooldown: float, dura
 		color: Color, active: bool = false) -> void:
 	var center := Vector2(x, ACTION_Y + 5)
 	var fill := 1.0 - clampf(cooldown / duration, 0., 1.)
-	var key_size := 38 if key.length() > 1 else 27
+	var lit := active or cooldown <= 0.
+	var cap := center + Vector2(-33, -8)
+	var cap_size := Vector2(52 if key.length() > 1 else 36, 32)
 	ui.box(center + Vector2(0, 4), Vector2(146, 74), SLOT_SHADOW, 20)
-	ui.box(center, Vector2(146, 74), INK, 20, 2, color if active else Color("43648c"))
-	ui.box(center + Vector2(-34, -6), Vector2(key_size + 6, 31), color if active or fill >= 1. else Color("355374"), 9)
-	ui.fitted(key, center + Vector2(-34, -7), key_size + 2, 17, INK if active or fill >= 1. else PAPER, 0, true)
-	ui.text(label, center + Vector2(25, -6), 20, color if active else PAPER)
-	ui.box(center + Vector2(0, 21), Vector2(112, 5), Color("355374"), 3)
+	ui.box(center, Vector2(146, 74), INK, 20, 2, color if active else Color("48708a"))
+	ui.box(cap + Vector2(0, 3), cap_size, color.darkened(.36) if lit else NIGHT, 10)
+	ui.box(cap, cap_size, color if lit else Color("365571"), 10)
+	ui.fitted(key, cap - Vector2(0, 1), cap_size.x - 6, 19, INK if lit else PAPER, 0, true)
+	ui.text(label, center + Vector2(28, -8), 21, color if active else PAPER)
+	var width := 70. if cooldown > 0. else 114.
+	var start := center + Vector2(-57, 20)
+	ui.box(start + Vector2(width * .5, 0), Vector2(width, 7), Color("40637d"), 4)
 	if fill > 0.:
-		ui.box(center + Vector2(56 * (fill - 1), 21), Vector2(112 * fill, 5), color, 3)
+		ui.box(start + Vector2(width * fill * .5, 0), Vector2(width * fill, 7), color, 4)
+	if cooldown > 0.:
+		ui.text("%.1fs" % maxf(.1, cooldown), center + Vector2(39, 19), 16, PAPER)
 
 
 func _match_point_stars(ui, p: Vector2, age: float) -> void:
@@ -431,7 +439,7 @@ func _battle_roster(ui, game: Game, me: int) -> void:
 			continue
 		var length := STEP * n
 		var at := Vector2(C.x + side * (99. + length * .5), 61)
-		ui.box(at, Vector2(length, 108), Color(INK, .88), 19)
+		ui.box(at, Vector2(length, 108), Color(INK, .92), 22, 2, INK)
 		for i in n:
 			var f := active_fighters[left - 1 - i if side < 0 else left + i]
 			var p := Vector2(C.x + side * (155. + i * STEP), 37)
@@ -441,7 +449,7 @@ func _battle_roster(ui, game: Game, me: int) -> void:
 			var own := f.id == me
 			var out := f.dead > 0.
 			var point := game.is_match_point(f)
-			var rim := LEMON if own or point else (CORAL if out else Color("ccedff"))
+			var rim: Color = LEMON if own or point else (CORAL if out else PAPER)
 			if point:
 				ui.draw_circle(p, 30., Color(LEMON, .24 + .07 * sin(root.t * 4.)), true, -1, true)
 			ui.face(p, 24., f.skin, rim, 3. if own or point else 2.)
@@ -456,9 +464,9 @@ func _battle_roster(ui, game: Game, me: int) -> void:
 				_match_point_stars(ui, p, ui.point_age[f.id])
 			if own:
 				var tag := p + Vector2(23, -17)
-				ui.draw_circle(tag, 12., INK, true, -1, true)
-				ui.draw_circle(tag, 10., LEMON, true, -1, true)
-				ui.text("我", tag, 13, INK, 0, INK, true)
+				ui.draw_circle(tag, 14., INK, true, -1, true)
+				ui.draw_circle(tag, 12., LEMON, true, -1, true)
+				ui.text("我", tag, 15, INK, 0, INK, true)
 			_roster_name(ui, root.player_name(f.id), p + Vector2(0, 37), own)
 			var badge := p + Vector2(0, 61)
 			ui.box(badge, Vector2(100 if point else 78, 24), SLOT_SHADOW, 12, 2 if own else 0, rim)
@@ -471,27 +479,34 @@ func _battle_roster(ui, game: Game, me: int) -> void:
 				ui.text("复活中", badge, 15, Color("ffaaa6"), 0, INK, true)
 			else:
 				ui.fitted("%d%%" % f.hp, badge, 53. if point else 68., 19, ui.percent_color(f), 0, true)
-	var timer := Vector2(C.x, 50)
-	var remaining := ceili(game.clock)
-	ui.box(timer + Vector2(0, 4), Vector2(188, 72), SLOT_SHADOW, 28)
-	ui.box(timer, Vector2(188, 72), INK, 28, 2, Color("527498"))
-	ui.text("%02d:%02d" % [floori(remaining / 60.), remaining % 60], timer - Vector2(0, 1), 38, LEMON if remaining <= 15 else PAPER, 0, INK, true)
+	var clock_pos := Vector2(C.x, 42)
+	var remaining := maxi(0, ceili(game.clock))
+	var urgent := remaining <= 15
+	ui.box(Vector2(C.x, 61), Vector2(186, 108), INK, 24)
+	ui.box(clock_pos, Vector2(176, 60), LEMON if urgent else PAPER, 20)
+	ui.text("%02d:%02d" % [floori(remaining / 60.), remaining % 60], clock_pos - Vector2(0, 1), 40, INK, 0, INK, true)
+	var goal := "先得 %d 分获胜" % game.ruleset.target_score
+	var tone: Color = AQUA
 	if root.room.is_hextech() and game.ruleset.round_index > 0:
 		var r_idx := game.ruleset.round_index
-		var r_text := "终局大混战" if r_idx >= 3 else "第 %d / 3 回合" % r_idx
-		var r_col := LEMON if r_idx >= 3 else AQUA
-		ui.box(Vector2(C.x, 104), Vector2(148, 28), NIGHT, 13, 2, r_col)
-		ui.text(r_text, Vector2(C.x, 103), 16, r_col, 0, INK, true)
+		var round_name := "终局大混战" if r_idx >= 3 else "第 %d/3 回合" % r_idx
+		goal = "%s · %d 分" % [round_name, game.ruleset.target_score]
+		if r_idx >= 3:
+			tone = LEMON
+	ui.fitted(goal, Vector2(C.x, 92), 168, 18, tone, 0, true)
 
 
 func _ranking_hint(ui, game: Game) -> void:
 	var root = ui.root
 	var p := MAP_CENTER + Vector2(0, MAP_RADIUS + 39.)
 	var active: bool = root.ranking_open
-	ui.box(p, Vector2(158, 42), INK, 21, 2 if active else 0, AQUA)
-	ui.box(p - Vector2(43, 0), Vector2(46, 25), AQUA if active else PAPER, 7)
-	ui.text("Tab", p - Vector2(43, 0), 16, INK, 0, INK, true)
-	ui.text("松开收起" if active else "实时排行", p + Vector2(27, 0), 18, PAPER)
+	ui.box(p, Vector2(166, 44), INK, 22, 2 if active else 0, AQUA)
+	var cap := p + Vector2(-45, 1 if active else -1)
+	if not active:
+		ui.box(cap + Vector2(0, 3), Vector2(48, 26), Color("9bbcc9"), 8)
+	ui.box(cap, Vector2(48, 26), AQUA if active else PAPER, 8)
+	ui.text("Tab", cap, 17, INK, 0, INK, true)
+	ui.text("松开收起" if active else "实时排行", p + Vector2(27, 0), 19, PAPER)
 	if root.room.mode != Room.SINGLE:
 		var total := 0
 		for g in game.players:
@@ -551,17 +566,21 @@ func draw_live_table(ui, game: Game, me: int) -> void:
 func _personal_score(ui, game: Game, f: Game.Fighter, danger: bool) -> void:
 	var at := Vector2(198, 734)
 	ui.box(at + Vector2(0, 4), Vector2(350, 104), SLOT_SHADOW, 36)
-	ui.box(at, Vector2(350, 104), INK, 36, 3 if danger else 0, CORAL)
+	ui.box(at, Vector2(350, 104), INK, 36, 3 if danger else 2, CORAL if danger else Color("48708a"))
 	ui.percent_ring(f, at - Vector2(119, 0))
 	var punch := smoothstep(.18, .42, ui.pulse[f.id])
 	ui.fitted("%d%%" % f.hp, at + Vector2(-15, -2. - punch * 3), 104, 43 + roundi(8 * punch), ui.percent_color(f), 0, true)
-	ui.draw_line(at + Vector2(46, -26), at + Vector2(46, 26), Color("3f5b80"), 2., true)
-	ui.fitted(ui.root.player_name(f.id), at + Vector2(108, -16), 108., 19, PAPER)
+	ui.draw_line(at + Vector2(46, -26), at + Vector2(46, 26), Color("48708a"), 2., true)
+	ui.fitted(ui.root.player_name(f.id), at + Vector2(108, -16), 108., 20, PAPER)
 	var limit := maxi(1, game.ruleset.target_score)
 	var step := 21.0 if limit >= 5 else 28.0
 	var start_x := 108.0 - (limit - 1) * step * 0.5
 	for i in limit:
-		ui.star(at + Vector2(start_x + i * step, 15), 10.8, LEMON if i < f.score else Color("506e94"))
+		var pos := at + Vector2(start_x + i * step, 15)
+		if i < f.score:
+			ui.star_sprite(pos, 13., 0.)
+		else:
+			ui.star(pos, 10.8, Color("54758b"))
 	if danger:
 		ui.box(Vector2(96, 566), Vector2(142, 39), INK, 18, 2, CORAL)
 		ui.face(Vector2(47, 566), 12, 2, LEMON, 1)
