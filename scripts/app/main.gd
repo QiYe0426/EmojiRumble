@@ -101,7 +101,7 @@ var is_web := OS.has_feature("web")
 var is_automated := false
 
 var _lobby_game: Game
-var _backdrop: CanvasLayer
+var _backdrop: MeshInstance3D
 var _deferred_geometry: Array[GeometryInstance3D] = []
 var _home_count := Game.COUNT
 var _home_mode := Game.Mode.CLASSIC
@@ -208,6 +208,8 @@ func _ready() -> void:
 	load_sensitivity()
 	_build_scene_tree()
 	_home()
+	if is_web:
+		_preview_island()
 	_loaded = true
 	if nickname.is_empty():
 		popup = "nickname"
@@ -286,7 +288,6 @@ func _build_scene_tree() -> void:
 	layer.add_child(ui)
 	if is_web:
 		_browser_keys = JavaScriptBridge.get_interface("islandKeys")
-		_preview_island()
 		_name_font.attach(ui.font)
 		_name_font.include_text(nickname)
 		ui.nickname.text_changed.connect(_name_font.include_text)
@@ -297,19 +298,23 @@ func _first_frame() -> void:
 
 
 func _preview_island() -> void:
-	_backdrop = CanvasLayer.new()
-	_backdrop.layer = -2
-	add_child(_backdrop)
-	var image := TextureRect.new()
-	image.texture = load("res://assets/preview.webp")
-	image.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_backdrop.add_child(image)
-	image.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# Draw the baked opening view behind the animated hero in the same 3D pass.
+	# A background CanvasLayer can disappear in WebGL's compatibility renderer.
+	var stage_photo := QuadMesh.new()
+	const DEPTH := 24.
+	var height := 2. * DEPTH * tan(deg_to_rad(camera.fov) * .5)
+	stage_photo.size = Vector2(height * 16. / 9., height)
+	var paint := StandardMaterial3D.new()
+	paint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	paint.albedo_texture = preload("res://assets/preview.webp")
+	stage_photo.material = paint
+	_backdrop = MeshInstance3D.new()
+	_backdrop.mesh = stage_photo
+	_backdrop.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_backdrop.position = Vector3.FORWARD * DEPTH
+	camera.add_child(_backdrop)
 	for node in stage.get_children():
-		if node is WorldEnvironment:
-			node.environment.background_mode = Environment.BG_CANVAS
-			node.environment.background_canvas_max_layer = _backdrop.layer
-		elif node is GeometryInstance3D and node.visible:
+		if node is GeometryInstance3D and node.visible:
 			_deferred_geometry.append(node)
 			node.hide()
 
@@ -317,9 +322,6 @@ func _preview_island() -> void:
 func _show_island() -> void:
 	if _backdrop == null:
 		return
-	for node in stage.get_children():
-		if node is WorldEnvironment:
-			node.environment.background_mode = Environment.BG_SKY
 	for mesh in _deferred_geometry:
 		mesh.show()
 	_deferred_geometry.clear()

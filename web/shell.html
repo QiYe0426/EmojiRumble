@@ -3,25 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#1495cb">
+<meta name="theme-color" content="#148b96">
 <title>疯狂 emoji 乱斗 · 海岛战场</title>
 <!-- asset-start -->
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23ffda32' stroke='%23172b50' stroke-width='3'/%3E%3Cpath d='M11 17l12 7-12 5m42-12-12 7 12 5M12 36q20 35 40 0Z' fill='%23172b50' stroke='%23172b50' stroke-width='4'/%3E%3C/svg%3E">
 <style>
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#102448;color:white;font:700 16px 'Microsoft YaHei',system-ui,sans-serif}
 #canvas{position:absolute;inset:0;display:block;outline:none;touch-action:none;width:100%;height:100%}
-#load{position:fixed;inset:0;display:grid;place-items:center;text-align:center;isolation:isolate;background:radial-gradient(ellipse at 50% 42%,#68e4ee 0,#189ad2 62%,#3061c4);transition:opacity .22s;overflow:hidden}
+#load{position:fixed;inset:0;display:grid;place-items:center;text-align:center;isolation:isolate;background:radial-gradient(ellipse at 50% 34%,#8ceada 0,#32b6ba 52%,#116a89);transition:opacity .22s;overflow:hidden}
 #load::before,#load::after{content:'';position:absolute;inset:-70%;z-index:-1;background:repeating-conic-gradient(from 0deg,#fff1 0deg 10deg,transparent 10deg 20deg);animation:spin 70s linear infinite}
 #load::after{background:radial-gradient(#1561a033 15%,transparent 16%) 0 0/14px 14px;mask-image:linear-gradient(#000,transparent 50%,#000);animation:none}
 @keyframes spin{to{transform:rotate(360deg)}}@keyframes hop{to{transform:translateY(-9%) rotate(5deg)}}
 main{width:min(88vw,580px);filter:drop-shadow(0 5px #18428355)}
 svg{width:clamp(88px,28vh,190px);animation:hop .7s ease-in-out infinite alternate;transform:rotate(-6deg)}
 h1{margin:.04em 0 .6em;font-size:clamp(24px,min(11vh,7.7vw),62px);font-weight:1000;letter-spacing:-.05em;transform:rotate(-3deg);paint-order:stroke fill;-webkit-text-stroke:.15em #142b51;text-shadow:0 .09em #142b51}
-h1 span{color:#ffe04e}#rail{height:21px;width:74%;margin:auto;background:#142b51;border:4px solid #142b51;border-radius:20px;overflow:hidden}
+h1 em{font-style:normal;color:#71ffe2}h1 span{color:#ffdc52}#rail{height:21px;width:74%;margin:auto;background:#142b51;border:4px solid #142b51;border-radius:20px;overflow:hidden}
 #bar{display:block;height:100%;width:0;background:repeating-linear-gradient(-55deg,#ffcd32 0 13px,#ffe760 13px 26px);border-radius:12px;transition:width .11s}
-#hint{font-size:14px;opacity:.9;margin-top:14px}
+#hint{font-size:14px}#label,#hint{background:#133553;color:#fffdf4}#label{border-radius:18px 18px 0 0;padding:12px 12px 6px}#hint{border-radius:0 0 18px 18px;margin-top:0;padding:0 12px 12px;color:#bcfff5}
 #nickname{position:fixed;z-index:2;padding:0 .55em;outline:none;border:.11em solid #a5bfe7;border-radius:.56em;background:#edf5ff;color:#142b51;text-align:center;font:700 20px "Microsoft YaHei",system-ui,sans-serif}
-#nickname:focus{border-color:#2c68c7;background:#fff}
+#nickname:focus{border-color:#116a89;background:#fff}
 #nickname::placeholder{color:#657c9a}
 #label{margin:16px auto 0;font-size:clamp(13px,2.3vh,18px);text-shadow:0 2px #2468a3;letter-spacing:.08em}
 #load.done{opacity:0;pointer-events:none}#retry{color:#12294c;background:#ffe156;border:3px solid #142b51;border-radius:20px;font:inherit;padding:8px 24px;margin-top:14px;cursor:pointer}
@@ -38,12 +38,12 @@ $GODOT_HEAD_INCLUDE
 <g fill="#ffa822"><ellipse cx="60" cy="132" rx="23" ry="15"/><ellipse cx="140" cy="132" rx="23" ry="15"/></g>
 <circle cx="100" cy="72" r="64" fill="#ffb02e"/><circle cx="100" cy="66" r="58" fill="#ffdf39" stroke="none"/>
 <path d="M64 39Q74 27 94 24" fill="none" stroke="#fff397"/>
-<path d="M59 51L84 63L59 69M141 51L116 63L141 69" fill="none" stroke-width="10"/>
-<path d="M60 82Q99 99 140 82C122 133 79 134 60 82Z" fill="#79233d"/>
-<path d="M82 108Q100 97 118 108Q101 126 82 108" stroke="none" fill="#ff768b"/>
+<path d="M62 65Q76 31 89 65 M111 65Q125 31 138 65" fill="none" stroke="#723809" stroke-width="9"/>
+<path d="M55 78Q100 89 145 78C133 135 67 135 55 78Z" fill="#853d09" stroke="#723809" stroke-width="4"/>
+<path d="M59 81Q100 91 141 81Q132 97 100 97Q68 97 59 81" stroke="none" fill="#fffdf4"/>
 <circle cx="27" cy="99" r="22" fill="#ffdc32"/><circle cx="173" cy="82" r="23" fill="#ffdc32"/>
 <path d="M16 94l6-6M163 77l6-6" stroke="#fff59c"/></g></svg>
-<h1>疯狂 emoji <span>乱斗</span></h1>
+<h1>疯狂 <em>emoji</em> <span>乱斗</span></h1>
 <div id="rail"><i id="bar"></i></div>
 <div id="label">正在准备海岛战场…</div>
 <div id="hint">首次加载后，浏览器会保留游戏引擎</div>
